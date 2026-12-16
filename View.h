@@ -46,6 +46,8 @@ typedef struct View {
 	float actual_min_width, actual_min_height;
 	float spacing;
 	EdgeInset padding;
+	float alignment_x;
+	float alignment_y;
 	SizingRule sizing_rule_horizontal, sizing_rule_vertical;
 	enum Axis axis;
 
