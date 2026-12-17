@@ -12,6 +12,7 @@ add_executable(
 	Button.c 
 	Label.c
 	View.c
+	Font.c
 	utils.c
 	math.c
 )

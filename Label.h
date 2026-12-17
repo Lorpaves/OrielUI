@@ -24,7 +24,8 @@ typedef struct Label {
 } Label ;
 
 
-Label *label_init(char *name, char *text);
+Label *label_create(char *name, char *text);
+void label_init(Label *label, char *name, char *text);
 
 void label_wrap_lines(Label* label, float width);
 

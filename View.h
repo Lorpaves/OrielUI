@@ -38,6 +38,7 @@ typedef struct View {
 	View *next_sibling;
 
 	char *name;
+	ViewType type;
 
 	float x, y;
 	float width, height;

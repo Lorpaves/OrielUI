@@ -2,15 +2,20 @@
 #include "View.h"
 #include "math.h"
 #include "utils.h"
+#include <_stdio.h>
 #include <float.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "Font.h"
 
 float label_get_min_width(Label *label) {
 
 	if (label == NULL) { return 0; }
 	const char *text = label->text;
+	if (text == NULL || label->font == NULL) {
+		return 0;
+	}
 	size_t text_len = SDL_strlen(text);
 	size_t start_index = 0;
 	size_t remaining = text_len;
@@ -79,6 +84,9 @@ float label_get_min_width(Label *label) {
 }
 static Size fitting_size(View *view, float width, float height) {
 	Label *label = TO_VIEW(view, Label);
+	if (label->text == NULL || label->font == NULL) {
+		return (Size){.width = 0, .height = 0};
+	}
 	int t_w = 0;
 	int t_h = 0;
 	if (width == FLT_MAX) {
@@ -87,10 +95,6 @@ static Size fitting_size(View *view, float width, float height) {
 		}
 	} else {
 		Label *label = TO_VIEW(view, Label);
-		float min_width = label_get_min_width(label);
-		view->min_width = min_width;
-		// TODO: we need setup min width.
-		// TODO: we don't need TTF get string size because we have custom line spacng..
 		if	(TTF_GetStringSizeWrapped(label->font, label->text, SDL_strlen(label->text), width, &t_w, &t_h)) {
 			return (Size){ .width = t_w, .height = t_h };
 		}
@@ -104,6 +108,9 @@ static Size fitting_size(View *view, float width, float height) {
 
 
 void label_wrap_lines(Label* label, float width) {
+	if (label == NULL || label->text == NULL) {
+		return;
+	}
 	size_t start_index = 0;
 	int line_count = 0;
 	char *text = label->text;
@@ -155,6 +162,12 @@ void label_wrap_lines(Label* label, float width) {
 }
 
 static float view_get_min_width(View* view) {
+	if (view == NULL) {
+		return 0;
+	}
+	if (view->type != VIEW_TYPE_LABEL) {
+		return 0;
+	}
 	Label *label = TO_VIEW(view, Label);
 	if (label) {
 		return label_get_min_width(label);
@@ -162,17 +175,21 @@ static float view_get_min_width(View* view) {
 	return 0;
 }
 
-Label *label_init(char *name, char *text) {
+Label *label_create(char *name, char *text) {
 
 	Label *label = calloc(1, sizeof(Label));
 
 	if (!label) { return NULL; }
-
+	label_init(label, name, text);
+	return label;
+}
+void label_init(Label *label, char *name, char *text) {
 	label->text = text;
 	view_init(&label->base, name);
+	label->font = font_manager->base_font;
 	label->base.get_min_width = view_get_min_width;
+	label->base.type = VIEW_TYPE_LABEL;
 	label->base.sizing_rule_horizontal = SIZING_RULE_FIT;
+	label->base.sizing_rule_vertical = SIZING_RULE_FIT;
 	label->base.fitting_size = fitting_size;
-	label->max_lines = 1;
-	return label;
 }

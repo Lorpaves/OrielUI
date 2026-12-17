@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include "../View.h"
 
-static void assert_float_eq(float actual, float expected, const char *label) {
+static void _assert_eq(float actual, float expected, const char *label) {
     if (fabsf(actual - expected) > 0.01f) {
         fprintf(stderr, "FAIL [%s]: actual = %.3f, expected = %.3f\n",
                 label, actual, expected);
@@ -42,12 +42,12 @@ static void test_align_horizontal_basic(void) {
 
     view_align_view(&root);
 
-    assert_float_eq(root.x, 0.0f, "h_basic root.x");
-    assert_float_eq(root.y, 0.0f, "h_basic root.y");
-    assert_float_eq(c1.x, 10.0f, "h_basic c1.x");
-    assert_float_eq(c1.y, 15.0f, "h_basic c1.y");
-    assert_float_eq(c2.x, 70.0f, "h_basic c2.x");
-    assert_float_eq(c2.y, 15.0f, "h_basic c2.y");
+    _assert_eq(root.x, 0.0f, "h_basic root.x");
+    _assert_eq(root.y, 0.0f, "h_basic root.y");
+    _assert_eq(c1.x, 10.0f, "h_basic c1.x");
+    _assert_eq(c1.y, 15.0f, "h_basic c1.y");
+    _assert_eq(c2.x, 70.0f, "h_basic c2.x");
+    _assert_eq(c2.y, 15.0f, "h_basic c2.y");
 
     printf("PASS: %s\n", __func__);
 }
@@ -82,20 +82,20 @@ static void test_align_horizontal_center_and_end(void) {
     root.alignment_y = 0.5f;
     view_align_view(&root);
 
-    assert_float_eq(c1.x, 70.0f, "h_center c1.x");
-    assert_float_eq(c1.y, 40.0f, "h_center c1.y");
-    assert_float_eq(c2.x, 150.0f, "h_center c2.x");
-    assert_float_eq(c2.y, 30.0f, "h_center c2.y");
+    _assert_eq(c1.x, 70.0f, "h_center c1.x");
+    _assert_eq(c1.y, 40.0f, "h_center c1.y");
+    _assert_eq(c2.x, 150.0f, "h_center c2.x");
+    _assert_eq(c2.y, 30.0f, "h_center c2.y");
 
     // 右下对齐（验证不穿出 padding）
     root.alignment_x = 1.0f;
     root.alignment_y = 1.0f;
     view_align_view(&root);
 
-    assert_float_eq(c1.x, 130.0f, "h_end c1.x");
-    assert_float_eq(c1.y, 70.0f, "h_end c1.y");
-    assert_float_eq(c2.x, 210.0f, "h_end c2.x");
-    assert_float_eq(c2.y, 50.0f, "h_end c2.y");
+    _assert_eq(c1.x, 130.0f, "h_end c1.x");
+    _assert_eq(c1.y, 70.0f, "h_end c1.y");
+    _assert_eq(c2.x, 210.0f, "h_end c2.x");
+    _assert_eq(c2.y, 50.0f, "h_end c2.y");
 
     printf("PASS: %s\n", __func__);
 }
@@ -129,10 +129,10 @@ static void test_align_vertical(void) {
 
     view_align_view(&root);
 
-    assert_float_eq(c1.x, 60.0f, "v_align c1.x");
-    assert_float_eq(c1.y, 120.0f, "v_align c1.y");
-    assert_float_eq(c2.x, 40.0f, "v_align c2.x");
-    assert_float_eq(c2.y, 180.0f, "v_align c2.y");
+    _assert_eq(c1.x, 60.0f, "v_align c1.x");
+    _assert_eq(c1.y, 120.0f, "v_align c1.y");
+    _assert_eq(c2.x, 40.0f, "v_align c2.x");
+    _assert_eq(c2.y, 180.0f, "v_align c2.y");
 
     printf("PASS: %s\n", __func__);
 }
@@ -182,14 +182,14 @@ static void test_align_nested_absolute(void) {
 
     view_align_view(&root);
 
-    assert_float_eq(header.x, 10.0f, "nested header.x");
-    assert_float_eq(header.y, 10.0f, "nested header.y");
-    assert_float_eq(body.x, 10.0f, "nested body.x");
-    assert_float_eq(body.y, 60.0f, "nested body.y");
-    assert_float_eq(left.x, 80.0f, "nested left.x");
-    assert_float_eq(left.y, 125.0f, "nested left.y");
-    assert_float_eq(right.x, 190.0f, "nested right.x");
-    assert_float_eq(right.y, 145.0f, "nested right.y");
+    _assert_eq(header.x, 10.0f, "nested header.x");
+    _assert_eq(header.y, 10.0f, "nested header.y");
+    _assert_eq(body.x, 10.0f, "nested body.x");
+    _assert_eq(body.y, 60.0f, "nested body.y");
+    _assert_eq(left.x, 80.0f, "nested left.x");
+    _assert_eq(left.y, 125.0f, "nested left.y");
+    _assert_eq(right.x, 190.0f, "nested right.x");
+    _assert_eq(right.y, 145.0f, "nested right.y");
 
     printf("PASS: %s\n", __func__);
 }
@@ -204,8 +204,8 @@ static void test_align_edge_cases(void) {
     empty.x = 99.0f;
     empty.y = 99.0f;
     view_align_view(&empty);
-    assert_float_eq(empty.x, 0.0f, "edge empty.x");
-    assert_float_eq(empty.y, 0.0f, "edge empty.y");
+    _assert_eq(empty.x, 0.0f, "edge empty.x");
+    _assert_eq(empty.y, 0.0f, "edge empty.y");
 
     View single_parent = {0};
     single_parent.axis = AXIS_HORIZONTAL;
@@ -222,8 +222,8 @@ static void test_align_edge_cases(void) {
     view_add_subview(&single_parent, &only_child);
     view_align_view(&single_parent);
 
-    assert_float_eq(only_child.x, 30.0f, "edge only_child.x");
-    assert_float_eq(only_child.y, 40.0f, "edge only_child.y");
+    _assert_eq(only_child.x, 30.0f, "edge only_child.x");
+    _assert_eq(only_child.y, 40.0f, "edge only_child.y");
 
     printf("PASS: %s\n", __func__);
 }

@@ -653,9 +653,13 @@ void view_layout(View *view) {
 	view_grow_shrink_width(view);
 
 	// 3. wrap lines if it's a label 
-	if (TO_VIEW(view, Label))  {
-		Label *lb = TO_VIEW(view, Label);
-		label_wrap_lines(lb, lb->base.width);
+	if (view->type == VIEW_TYPE_LABEL) {
+		printf("label: wrap lines. \n");
+		if (TO_VIEW(view, Label))  {
+			printf("label: wrap lines. \n");
+			Label *lb = TO_VIEW(view, Label);
+			label_wrap_lines(lb, lb->base.width);
+		}
 	}
 	
 	// 4. calculate each view's height and add to the parent.
