@@ -69,5 +69,6 @@ void view_fit_width(View *view);
 void view_grow_shrink_width(View *view);
 void view_fit_height(View *view);
 void view_grow_shrink_height(View *view);
+void view_align_view(View *view);
 void view_layout(View *view);
 

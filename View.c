@@ -569,6 +569,81 @@ void view_grow_shrink_height(View *view) {
 	}
 }
 
+void view_align_view(View *view) {
+	if (view == NULL) { return; }
+	if (view->parent == NULL) {
+		view->x = 0; 
+		view->y = 0;
+	}
+	if (view->first_child) {
+		float padding_left = view->padding.left;
+		float padding_top = view->padding.top;
+		float x = view->x + padding_left;
+		float y = view->y + padding_top;
+		switch (view->axis) {
+			case AXIS_HORIZONTAL:
+				{
+					View *subv = view->first_child;
+					float content_width = view->width - view->padding.left - view->padding.right;
+					float content_height = view->height - view->padding.top - view->padding.bottom;
+					float subvs_width = 0;
+					float subv_x = 0;
+					int child_count = 0;
+					while (subv) {
+						subvs_width += subv->width;
+						subv->x = subv_x;
+						subv->y = y;
+						subv_x += subv->width + view->spacing;
+						child_count += 1;
+						subv = subv->next_sibling;
+					}
+					
+					subvs_width += (float)maxf(child_count - 1, 0) * view->spacing;
+					x += (content_width - subvs_width) * view->alignment_x;
+					
+					subv = view->first_child;
+					while (subv) {
+						subv->x += x;
+						subv->y += (content_height - subv->height) * view->alignment_y;
+						subv = subv->next_sibling;
+					}
+					break; 
+				}
+			case AXIS_VERTICAL:
+				{
+					View *subv = view->first_child;
+					float content_height = view->height - view->padding.top - view->padding.bottom;
+					float content_width = view->width - view->padding.left - view->padding.right;
+					float subvs_height = 0;
+					float subv_y = 0;
+					int child_count = 0;
+					while (subv) {
+						subvs_height += subv->height;
+						subv->x = x;
+						subv->y = subv_y;
+						subv_y += subv->height + view->spacing;
+						child_count += 1;
+						subv = subv->next_sibling;
+					}
+					subvs_height += (float)maxf(0, child_count - 1) * view->spacing;
+					y += (content_height - subvs_height) * view->alignment_y;
+					subv = view->first_child;
+					while (subv) {
+						subv->x += (content_width - subv->width) * view->alignment_x;
+						subv->y += y;
+						subv = subv->next_sibling;
+					}
+					break; 
+				}
+		}
+	} 
+	View *subv = view->first_child;
+	while (subv) {
+		view_align_view(subv);
+		subv = subv->next_sibling;
+	}
+
+}
 
 void view_layout(View *view) {
 	// 1. calculate each view's fitting size and add to the parent.
@@ -586,6 +661,9 @@ void view_layout(View *view) {
 	// 4. calculate each view's height and add to the parent.
 	view_fit_height(view);
 
-	// 5. grow and shrink subview's height;
+	// 5. grow and shrink subview's height
 	view_grow_shrink_height(view);
+
+	// 6. align views from top to bottom
+	view_align_view(view);
 }

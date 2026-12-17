@@ -3,6 +3,7 @@
 #include "test_view_fit_height.h"
 #include "test_view_grow_shrink_width.h"
 #include "test_view_grow_shrink_height.h"
+#include "test_view_align.h"
 
 void test(){
 	// test_horizontal_grow_width();
@@ -15,5 +16,6 @@ void test(){
 	//
 	// test_label_min_width();
 	// test_view_fit_height();
-	run_grow_shrink_height_tests();
+	// run_grow_shrink_height_tests();
+	test_view_align();
 }
