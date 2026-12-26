@@ -6,34 +6,44 @@ struct ScreenUniform {
 	float2 size; // 窗口宽、高
 };
 
-struct ViewGeometryIn {
-	float4 rect;  // x, y, w, h
-	float4 color; // r, g, b, a
-	float z;     // z index
-	float4 corner_radius; // 圆角
-	float _pad[3];  // 字节对齐
+struct ViewIn {
+	float4 rect;           // x, y, w, h
+	float4 color;          // 背景颜色 RGBA
+	float4 corner_radius;  // 左上、右上、右下、左下
+	float4 border_color;   // 边框颜色 RGBA
+
+	float z;               // 深度
+	float border_width;    // 边框宽度
+	float opacity;         // 整体透明度
+	float _pad;            // 内存对齐
 };
-struct ViewGeometryOut {
-	float4 pos [[position]]; // 像素坐标
-	float4 color;		  // 像素颜色
-	float2 local_pos; // 当前像素点相对于窗口中心的坐标
-	float2 half_size; // 窗口一半大小
-	float4 corner_radius;			// 视图矩形圆角
+struct ViewOut {
+	float4 pos [[position]]; // 裁剪空间坐标
+	float4 color;            // 背景颜色
+	float4 border_color;     // 边框颜色
+	float4 corner_radius;    // 左上、右上、右下、左下
+
+	float2 local_pos;        // 相对于视图中心的坐标
+	float2 half_size;        // 视图宽高的一半
+
+	float border_width;      // 边框宽度
+	float opacity;           // 整体透明度
 };
 
 float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 	float2 side = (p.x > 0.0) ? corner_radius.yz : corner_radius.xw; // x>0位于右边
 	float r = (p.y > 0.0) ? side.y : side.x; // y>0位于下边
+	r = clamp(r, 0.0, min(half_size.x, half_size.y)); // 限制圆角半径
 	float2 c = half_size - r;
 	float2 q = abs(p) - c;
-	return min(0, max(q.x, q.y)) + length(max(q, 0.0)) - r;
+	return min(0.0, max(q.x, q.y)) + length(max(q, 0.0)) - r;
 }
 
 // vertex shader for view geometry
-vertex ViewGeometryOut vs_view_geo(
+vertex ViewOut vs_view_geo(
 	uint vertex_idx [[ vertex_id ]],
-	uint view_idx [[ view_id ]],
-	constant ViewGeometryIn *geos [[ buffer(0) ]],
+	uint view_idx [[ instance_id ]],
+	constant ViewIn *geos [[ buffer(0) ]],
 	constant ScreenUniform &screen [[ buffer(1) ]]
 ) {
 	// the rect's vertex location, two triangle
@@ -41,35 +51,49 @@ vertex ViewGeometryOut vs_view_geo(
 		{0, 0}, {1, 0}, {0, 1},
 		{1, 0}, {1, 1}, {0, 1}
 	};
-	ViewGeometryIn geo = geos[view_idx];
-	float2 size = geo.rect.zw;
+	ViewIn view = geos[view_idx];
+	float2 size = view.rect.zw;
 	float2 half_size = size * 0.5;
 	// calc pixel location 
-	float2 p = geo.rect.xy + corners[vertex_idx] * size;
+	float2 p = view.rect.xy + corners[vertex_idx] * size;
 
 	float2 norm = p / screen.size;
 	float2 ndc = float2(2.0 * norm.x - 1.0, 1.0 - 2.0 * norm.y);
-	ViewGeometryOut out;
-	out.pos = float4(ndc, geo.z, 1.0);
-	out.color = geo.color;
+	ViewOut out;
+	out.pos = float4(ndc, view.z, 1.0);
+	out.color = view.color;
 	out.local_pos = (corners[vertex_idx] - 0.5) * size;
 	out.half_size = half_size;
 	float l = min(half_size.x, half_size.y);
-	out.corner_radius = min(geo.corner_radius, l);
+	out.corner_radius = min(view.corner_radius, l);
 
 	return out;
 }
 // fragment shader for view geometry
-fragment fs_view_geo(ViewGeometryOut in [[ stage_in ]]) {
+fragment float4 fs_view(ViewOut in [[stage_in]]) {
 	float d = sd_rounded_box(in.local_pos, in.half_size, in.corner_radius);
+	float aa = max(fwidth(d) * 0.5, 0.0001);
+	
 	// don't draw anything if the pixel outside of the view
-	if (d > 0.5) {
+	if (d >= aa) {
 		discard_fragment();
 	}
 
-	// 抗锯齿
-	float alpha = 1.0 - smoothstep(-0.5, 0.5, d);
-	return float4(in.color.rgb, in.color.a * alpha);
+	float outer = 1.0 - smoothstep(-aa, aa, d);
+	float inner = 1.0 - smoothstep(-aa, aa, d + in.border_width);
+	float border = outer - inner;
+
+	float border_alpha = in.border_color.a * border;
+	float bg_alpha = in.color.a * (outer - border_alpha);
+
+	float alpha = bg_alpha + border_alpha;
+
+	if (alpha <= 0.0 || in.opacity <= 0.0) {
+		discard_fragment();
+	}
+
+	float3 rgb = (in.color.rgb * bg_alpha + in.border_color.rgb * border_alpha) / alpha;
+	return float4(rgb, alpha * in.opacity);
 }
 
 struct ViewShadowIn {
@@ -80,9 +104,8 @@ struct ViewShadowIn {
 	float opacity; 
 	float z;
 	float4 corner_radius;
-	float2 offset;
 	float _pad;
-}
+};
 
 struct ViewShadowOut {
 	float4 pos [[position]];
@@ -93,7 +116,7 @@ struct ViewShadowOut {
 	float blur_radius;
 	float opacity;
 	float2 offset;
-}
+};
 
 vertex ViewShadowOut vs_view_shadow(
     uint vertex_idx [[vertex_id]],

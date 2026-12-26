@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 
 typedef struct View View ;
+
 typedef enum ViewType {
 	VIEW_TYPE_VIEW,
 	VIEW_TYPE_BUTTON,
@@ -30,6 +31,13 @@ typedef struct Size {
 	float width, height;
 } Size ;
 
+typedef struct Shadow {
+	SDL_Color color;
+	float radius;
+	float offset_x, offset_y;
+	float opacity;
+} Shadow;
+
 typedef struct View {
   View *parent;
 	View *first_child;
@@ -51,6 +59,8 @@ typedef struct View {
 	float alignment_y;
 	SizingRule sizing_rule_horizontal, sizing_rule_vertical;
 	enum Axis axis;
+
+	Shadow shadow;
 
 	Size SDLCALL (*fitting_size)(View* view, float width, float height);
 	float SDLCALL (*get_min_width)(View *view);
