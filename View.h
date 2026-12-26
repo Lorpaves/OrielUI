@@ -59,6 +59,7 @@ typedef struct View {
 
 } View;
 
+// MARK: ---LifeCycle---
 View *view_create(char *name);
 void view_init(View* view, char *name);
 void view_remove_subview(View *self, View *subview);
@@ -66,6 +67,7 @@ void view_add_subview(View *self, View *subview);
 void view_insert_subview_left(View *self,  View *subview, View *target_view);
 void view_insert_subview_right(View *self, View *subview, View* target_view);
 
+// MARK: ---Layout---
 void view_fit_width(View *view);
 void view_grow_shrink_width(View *view);
 void view_fit_height(View *view);
@@ -73,3 +75,6 @@ void view_grow_shrink_height(View *view);
 void view_align_view(View *view);
 void view_layout(View *view);
 
+
+// MARK: ---Render----
+void view_draw(View *view);
