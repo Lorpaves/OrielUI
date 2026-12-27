@@ -69,6 +69,7 @@ typedef struct LinePlacement {
 	int offset;        // 当前这段文字在行内的起点
 	float glyph_scale; // emoji 图像缩放到实际大小的比例，普通文字为 1
 	int emoji_ascent;  // emoji 顶部到基线的距离，普通文字为 0，使用字体自身的数值
+	int emoji_x, emoji_y; // 不同字体的 emoji 图像大小和留白不同，移动到方形区域的正中
 	int shift;         // SDL_ttf 为高出的笔画下移的距离
 	float scale;
 	SDL_FColor color;
@@ -121,8 +122,8 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 			}
 			int ascent = line->emoji_ascent ? line->emoji_ascent : TTF_GetFontAscent(glyph->glyph_font);
 			origin = (SDL_FPoint){(float)x, (float)y};
-			corner.x = (float)(line->left + new_x);
-			corner.y = (float)(line->baseline - ascent - line->shift + (int)SDL_lroundf((float)y * k));
+			corner.x = (float)(line->left + new_x + line->emoji_x);
+			corner.y = (float)(line->baseline - ascent - line->shift + line->emoji_y + (int)SDL_lroundf((float)y * k));
 		}
 		vertices[i] = (TextVertex){
 			.pos = {
@@ -175,13 +176,32 @@ static bool add_emoji(Renderer *r, const TextRun *run, float scale) {
 	return true;
 }
 
+// 按图像的实际范围缩放，让它正好放进边长为 size 的方形。
+static void place_emoji(LinePlacement *line, const TTF_Text *text, int size, int ascent) {
+	SDL_Rect bounds = {0};
+	for (int i = 0; i < text->internal->num_ops; i++) {
+		const TTF_DrawOperation *op = &text->internal->ops[i];
+		if (op->cmd != TTF_DRAW_COMMAND_COPY) continue;
+		if (SDL_RectEmpty(&bounds)) bounds = op->copy.dst;
+		else SDL_GetRectUnion(&bounds, &op->copy.dst, &bounds);
+	}
+	int longest = SDL_max(bounds.w, bounds.h);
+	float k = longest ? (float)size / (float)longest : 1;
+	line->glyph_scale = k;
+	line->emoji_ascent = ascent;
+	line->emoji_x = (int)SDL_lroundf(((float)size - (float)bounds.w * k) / 2 - (float)bounds.x * k);
+	line->emoji_y = (int)SDL_lroundf(((float)size - (float)bounds.h * k) / 2 - (float)bounds.y * k);
+	line->shift = 0;
+}
+
 // 高出第一行的笔画（如越南文的音符）和最后一行取整后多出的一两个像素，与系统一样显示在外面，不裁掉。
 // 文字放不下时仍严格裁剪。
-static SDL_Rect get_line_clip(const Label *label, int line, TTF_Text **texts, Uint32 count, int baseline, SDL_Rect clip, bool fits) {
+static SDL_Rect get_line_clip(const Label *label, int line, TTF_Text **texts, const TextRun *runs, Uint32 count,
+	int baseline, SDL_Rect clip, bool fits) {
 	int above = 0, bottom = clip.y + clip.h;
 	for (Uint32 i = 0; fits && i < count; i++) {
+		if (runs[i].is_emoji) continue; // emoji 的大小已经包含在行高中
 		TTF_Font *font = TTF_GetTextFont(texts[i]);
-		if (!TTF_FontIsScalable(font)) continue; // emoji 的大小已经包含在行高中
 		if (line == 0) above = SDL_max(above, text_get_shift(texts[i]));
 		if (line == label->line_nums - 1) bottom = SDL_max(bottom, baseline - TTF_GetFontDescent(font));
 	}
@@ -241,7 +261,7 @@ static bool SDLCALL label_draw(const View *v, ViewDrawContext *ctx) {
 		}
 
 		int baseline = (int)SDL_lroundf((start_y + line.y + line.ascent) * scale);
-		SDL_Rect line_clip = get_line_clip(label, i, list->lines + first_run, list->line_count - first_run,
+		SDL_Rect line_clip = get_line_clip(label, i, list->lines + first_run, runs, list->line_count - first_run,
 			baseline, clip, label->text_height <= height + 0.5f);
 		if (!SDL_GetRectIntersection(&line_clip, &ctx->clip, &line_clip)) continue;
 
@@ -257,11 +277,11 @@ static bool SDLCALL label_draw(const View *v, ViewDrawContext *ctx) {
 		};
 		for (Uint32 j = first_run; j < list->line_count; j++) {
 			TTF_Text *text = list->lines[j];
-			TTF_Font *text_font = TTF_GetTextFont(text);
-			bool is_emoji = set && !TTF_FontIsScalable(text_font);
-			placement.glyph_scale = is_emoji ? (float)emoji_size / (float)TTF_GetFontAscent(text_font) : 1.0f;
-			placement.emoji_ascent = is_emoji ? emoji_ascent : 0;
-			placement.shift = is_emoji ? 0 : text_get_shift(text);
+			bool is_emoji = runs[j - first_run].is_emoji;
+			placement.glyph_scale = 1;
+			placement.emoji_ascent = placement.emoji_x = placement.emoji_y = 0;
+			placement.shift = text_get_shift(text);
+			if (is_emoji) place_emoji(&placement, text, emoji_size, emoji_ascent);
 			int cursor = 0;
 			SDL_ClearError();
 			TTF_GPUAtlasDrawSequence *seq = TTF_GetGPUTextDrawData(text);

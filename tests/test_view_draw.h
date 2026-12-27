@@ -11,6 +11,7 @@
 #include "../Renderer.h"
 #include "../ScrollView.h"
 #include "../SystemFocus.h"
+#include "../SystemText.h"
 #include "../TextField.h"
 #include "../TextLayout.h"
 #include "../View.h"
@@ -18,6 +19,24 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+// 各平台的默认字体不同，只有 macOS 上的文字大小可以与系统控件的实测值比较。
+#ifdef SDL_PLATFORM_APPLE
+enum { HAS_MAC_FONTS = true };
+#else
+enum { HAS_MAC_FONTS = false };
+#endif
+
+static void ignore_word(void *context, size_t start, size_t end) {
+	(void)context;
+	(void)start;
+	(void)end;
+}
+
+// Linux 和 Windows 上可能没有安装 ICU，这时不能按词典分词。
+static bool has_dictionary(void) {
+	return system_text_find_words("世界", 6, TEXT_BOUNDARY_WORD, ignore_word, NULL);
+}
 
 // 自定义视图在自己的背景之上绘制一块色标。
 static bool SDLCALL draw_marker(const View *view, ViewDrawContext *ctx) {
@@ -890,7 +909,8 @@ static void test_button_click(void) {
 	for (size_t i = 0; i < SDL_arraysize(sizes); i++) {
 		button_init(&button, sizes[i].title);
 		view_layout(&button.base);
-		assert(is_close(button.base.width, sizes[i].width, 1.1f) && button.base.height == 24);
+		assert(!HAS_MAC_FONTS || (is_close(button.base.width, sizes[i].width, 1.1f) && button.base.height == 24));
+		assert(button.base.width > 24 && button.base.height >= 24);
 		button_deinit(&button);
 	}
 
@@ -1335,7 +1355,7 @@ static void test_text_field_keys(void) {
 	root->sizing_rule_horizontal = SIZING_RULE_FIXED;
 	root->width = 400;
 	view_layout(root);
-	assert(root->height == 24 && *field.text == 0); // 与 NSTextField 一致
+	assert((HAS_MAC_FONTS ? root->height == 24 : root->height >= 24) && *field.text == 0); // 与 NSTextField 一致
 	field.on_change = count_change;
 	change_count = 0;
 
@@ -1527,7 +1547,8 @@ static void test_text_field_composition(void) {
 
 static void test_text_field_pointer(void) {
 	TextField field;
-	text_field_init(&field, "Hello, 世界 world");
+	const char *content = has_dictionary() ? "Hello, 世界 world" : "Hello, abcdef world"; // 中间的词都是 6 个字节
+	text_field_init(&field, content);
 	View *root = &field.base;
 	root->sizing_rule_horizontal = SIZING_RULE_FIXED;
 	root->width = 300;
@@ -1535,8 +1556,8 @@ static void test_text_field_pointer(void) {
 
 	// 点击后获得焦点，光标停在最近的位置。
 	click_field(&field, 0, 1);
-	assert(root->focused && field_is(&field, "Hello, 世界 world", 0, 0));
-	click_field(&field, field_x(&field, 7) + 9, 1);
+	assert(root->focused && field_is(&field, content, 0, 0));
+	click_field(&field, field_x(&field, 10) + 1, 1);
 	assert(field.caret == 10 && field.anchor == 10);
 	click_field(&field, 280, 1);
 	assert(field.caret == 19);
@@ -1545,7 +1566,7 @@ static void test_text_field_pointer(void) {
 	assert(field.anchor == 0 && field.caret == 5);
 	click_field(&field, field_x(&field, 5) + 0.5f, 2);
 	assert(field.anchor == 5 && field.caret == 6);
-	click_field(&field, field_x(&field, 9) + 10, 2);
+	click_field(&field, field_x(&field, 10) + 1, 2);
 	assert(field.anchor == 7 && field.caret == 13);
 	click_field(&field, 280, 2);
 	assert(field.anchor == 14 && field.caret == 19);
@@ -1611,7 +1632,7 @@ static void test_text_field_caret(void) {
 	ok = view_prepare_draw(root, &r);
 	// 有焦点：多出光标和焦点框，光标宽 2，以输入的位置为中心。
 	assert(ok && r.view_count == 4 && r.views[2].rect[2] == 2 && r.views[2].rect[0] == root->x + 6 - 1);
-	assert(r.views[2].rect[3] == 16 && r.text_input.wanted && r.text_input.area.x == root->x + 6);
+	assert((!HAS_MAC_FONTS || r.views[2].rect[3] == 16) && r.text_input.wanted && r.text_input.area.x == root->x + 6);
 
 	// 闪烁：显示和隐藏时一直休眠，淡入淡出时逐帧更新。
 	Uint64 start = field.blink_start;
@@ -1684,15 +1705,16 @@ static void test_font_sizes(void) {
 				const float widths[] = {109.4f, 158.8f, 266.6f, 603.9f};
 				int w;
 				bool ok = TTF_GetStringSize(font, "汉汉汉汉汉汉汉汉汉汉", 0, &w, NULL);
-				assert(ok && is_close((float)w, widths[j], 2.5f));
+				assert(ok && (HAS_MAC_FONTS ? is_close((float)w, widths[j], 2.5f) : is_close((float)w, sizes[j] * 10, 1)));
 			}
 			if (set->fallbacks[1]) {
 				// emoji 的大小与系统排版一致，图像由不小于它的一档缩小。高分屏选用足够清晰的大图。
 				const int emoji_heights[] = {14, 20, 28, 64};
 				assert(set->emoji_height == emoji_heights[j]);
-				assert(TTF_GetFontAscent(set->fallbacks[1]) >= set->emoji_height);
+				// Windows 的 emoji 是矢量图，可以放大到任意大小。
+				assert(TTF_FontIsScalable(set->fallbacks[1]) || TTF_GetFontAscent(set->fallbacks[1]) >= set->emoji_height);
 				TTF_Font *retina = renderer_get_font(&r, set->fallbacks[1], 2.0f);
-				assert(retina && TTF_GetFontAscent(retina) >= set->emoji_height * 2);
+				assert(retina && (!HAS_MAC_FONTS || TTF_GetFontAscent(retina) >= set->emoji_height * 2)); // Noto 只有一档大小
 
 				// 按实际大小占用宽度，自然宽度下不折行，少一个像素就会折行。
 				Label label;
@@ -1728,7 +1750,7 @@ static void test_font_sizes(void) {
 	for (size_t i = 0; i < SDL_arraysize(samples); i++) {
 		int w;
 		bool ok = TTF_GetStringSize(font_manager_get_font(samples[i].size, samples[i].weight), samples[i].text, 0, &w, NULL);
-		assert(ok && is_close((float)w, samples[i].width, 1.5f));
+		assert(ok && (!HAS_MAC_FONTS || is_close((float)w, samples[i].width, 1.5f)));
 	}
 	// 不属于 FontManager 的字体不受影响。
 	assert(!font_manager_find_set(font_manager->latin));
@@ -1850,7 +1872,7 @@ static void test_image_orientation(void) {
 	printf("PASS: %s\n", __func__);
 }
 
-// 生成红、绿、蓝三帧，每帧 50 毫秒。
+// 生成红、绿、蓝三帧，每帧 50 毫秒。SDL_image 没有带上这种格式时返回 NULL。
 static SDL_IOStream *create_animation(const char *type) {
 	SDL_Surface *frames[3];
 	int delays[3] = {50, 50, 50};
@@ -1863,9 +1885,10 @@ static SDL_IOStream *create_animation(const char *type) {
 	IMG_Animation animation = {.w = 16, .h = 16, .count = 3, .frames = frames, .delays = delays};
 	SDL_IOStream *stream = SDL_IOFromDynamicMem();
 	bool ok = stream && IMG_SaveAnimationTyped_IO(&animation, stream, false, type);
-	assert(ok);
 	for (int i = 0; i < 3; i++) SDL_DestroySurface(frames[i]);
-	return stream;
+	if (ok) return stream;
+	SDL_CloseIO(stream);
+	return NULL;
 }
 
 // 返回占主导的颜色：0 红、1 绿、2 蓝。
@@ -1880,6 +1903,10 @@ static void test_image_animation(void) {
 	const char *types[] = {"GIF", "WEBP", "APNG"};
 	for (size_t i = 0; i < SDL_arraysize(types); i++) {
 		SDL_IOStream *stream = create_animation(types[i]);
+		if (!stream) {
+			printf("SKIP: %s animation is not supported\n", types[i]);
+			continue;
+		}
 		const void *data = SDL_GetPointerProperty(SDL_GetIOProperties(stream), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL);
 		LoadedImage loaded;
 		bool ok = image_load_memory(data, (size_t)SDL_TellIO(stream), 0, &loaded);
@@ -1964,9 +1991,13 @@ static void test_label_wrapping(void) {
 	Label label;
 	label_init(&label, "The quick brown fox 跳过了懒狗，这是一段");
 	// 中文接着英文填满第一行，不会整段换到下一行。
-	label_wrap_lines(&label, 200);
+	int english;
+	bool ok = TTF_GetStringSize(label.font, "The quick brown fox ", 0, &english, NULL);
+	assert(ok);
+	float limit = (float)english + 55; // 放得下 3 个汉字
+	label_wrap_lines(&label, limit);
 	assert(label.line_nums == 2 && line_is(&label, 0, "The quick brown fox 跳过了"));
-	assert(label.lines[0].width > 180 && label.lines[0].width <= 200);
+	assert(label.lines[0].width > limit - 20 && label.lines[0].width <= limit);
 
 	// 16pt 的汉字宽 15.9，64 放得下 4 个字，差一点就放不下。
 	label.text = "一二三四五六七八";
@@ -2132,18 +2163,26 @@ static void test_languages(void) {
 	char order[256];
 	label_init(&label, "中文 한국어 text");
 	FontSet *set = font_manager_find_set(label.font);
-	if (!font_set_find_extra(set, 0xD55C)) {
+	// 有的系统里中文字体已经包含韩文，这时改用泰文。
+	Uint32 letter = 0xD55C;
+	const char *mixed = "中文 |한국어| text";
+	if (font_has_text_glyph(set, letter)) {
+		label.text = "中文 ไทย text";
+		mixed = "中文 |ไทย| text";
+		letter = 0x0E44;
+	}
+	if (!font_set_find_extra(set, letter)) {
 		printf("SKIP: %s\n", __func__);
 		return;
 	}
-	// 韩文使用系统字体，其余仍由基础字体一起排版。
+	// 其他语言使用单独的字体，其余仍由基础字体一起排版。
 	label_wrap_lines(&label, 1000);
 	join_runs(&label, 0, order);
-	assert(SDL_strcmp(order, "中文 |한국어| text") == 0);
+	assert(SDL_strcmp(order, mixed) == 0);
 	int faces = font_manager->face_count;
 	int count;
 	const TextRun *runs = text_layout_get_runs(label.layout, &label.lines[0], &count);
-	assert(count == 3 && runs[0].font == label.font && runs[1].font != label.font && TTF_FontHasGlyph(runs[1].font, 0xD55C));
+	assert(count == 3 && runs[0].font == label.font && runs[1].font != label.font && TTF_FontHasGlyph(runs[1].font, letter));
 	// 其他字号使用同一种字体，不会再次查找。
 	label_set_font(&label, 23, FONT_WEIGHT_REGULAR);
 	label_wrap_lines(&label, 1000);
@@ -2179,9 +2218,11 @@ static void test_languages(void) {
 	label_init(&label, "ภาษาไทยเป็นภาษา");
 	label_wrap_lines(&label, 1000);
 	full = label.lines[0].width;
-	assert(label.line_nums == 1 && label_get_min_width(&label) < full / 2);
-	label_wrap_lines(&label, full - 1);
-	assert(label.line_nums == 2 && line_is(&label, 0, "ภาษาไทยเป็น") && line_is(&label, 1, "ภาษา"));
+	if (has_dictionary()) {
+		assert(label.line_nums == 1 && label_get_min_width(&label) < full / 2);
+		label_wrap_lines(&label, full - 1);
+		assert(label.line_nums == 2 && line_is(&label, 0, "ภาษาไทยเป็น") && line_is(&label, 1, "ภาษา"));
+	}
 	label_deinit(&label);
 
 	// 音符高出字体时行高不变，绘制时扣除 SDL_ttf 的下移。

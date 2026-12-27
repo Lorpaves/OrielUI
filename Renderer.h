@@ -3,7 +3,7 @@
 #include <SDL3/SDL_video.h>
 #include <SDL3_ttf/SDL_ttf.h>
 
-// 与 view_shader_mac.metal 中的 ViewIn、ViewShadowIn 一一对应。
+// 与着色器（view_shader_mac.metal 和 view_shader.hlsl）中的 ViewIn、ViewShadowIn 一一对应。
 typedef struct {
 	_Alignas(16) float rect[4];
 	float color[4];
@@ -15,7 +15,7 @@ typedef struct {
 
 enum { GRADIENT_DATA_STOPS = 8 };
 
-// 与 Metal 中的 GradientData 一一对应。
+// 与着色器中的 GradientData 一一对应。
 typedef struct {
 	_Alignas(16) float start[2];
 	float end[2];
@@ -40,7 +40,7 @@ typedef struct {
 	SDL_FColor color;
 } TextVertex;
 
-// 圆角裁剪区域，与 Metal 中的 ClipMask 一一对应。
+// 圆角裁剪区域，与着色器中的 ClipMask 一一对应。
 typedef struct {
 	_Alignas(16) float rect[4];
 	float corner_radius[4]; // 左上、右上、右下、左下
@@ -203,12 +203,14 @@ typedef struct RenderFrame {
 	SDL_GPUCommandBuffer *cmd;
 	SDL_GPUTexture *swapchain;
 	SDL_GPURenderPass *pass;
-	int width, height; // 逻辑尺寸
+	float width, height; // 逻辑尺寸
 	SDL_Rect viewport; // 整个窗口，物理像素
 	SDL_Rect region;   // 当前通道覆盖的范围，物理像素
 	SDL_FPoint unit;   // 当前通道每个像素对应的逻辑尺寸
 } RenderFrame;
 
+// 每个逻辑单位对应多少物理像素，即系统的缩放比例。
+float renderer_get_scale(const Renderer *renderer);
 // 等到屏幕的下一次刷新，返回这次刷新的时间（SDL_GetTicksNS 的时间轴）。
 // 在主循环开头、读取输入之前调用，画面才能紧跟输入。返回值可以直接传给 view_update。
 // next_update 为 view_update 给出的时间，在此之前没有输入时会一直休眠，不占用 CPU。传入 0 表示不休眠。

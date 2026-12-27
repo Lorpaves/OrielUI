@@ -15,15 +15,15 @@ typedef struct PatchedFile {
 } PatchedFile;
 
 // MARK: ---Stream---
-static Sint64 SDLCALL get_size(void *userdata) {
+static Sint64 SDLCALL stream_size(void *userdata) {
 	return SDL_GetIOSize(((PatchedFile *)userdata)->file);
 }
 
-static Sint64 SDLCALL seek(void *userdata, Sint64 offset, SDL_IOWhence whence) {
+static Sint64 SDLCALL stream_seek(void *userdata, Sint64 offset, SDL_IOWhence whence) {
 	return SDL_SeekIO(((PatchedFile *)userdata)->file, offset, whence);
 }
 
-static size_t SDLCALL read(void *userdata, void *data, size_t size, SDL_IOStatus *status) {
+static size_t SDLCALL stream_read(void *userdata, void *data, size_t size, SDL_IOStatus *status) {
 	PatchedFile *patched = userdata;
 	Sint64 start = SDL_TellIO(patched->file);
 	size_t count = SDL_ReadIO(patched->file, data, size);
@@ -37,7 +37,7 @@ static size_t SDLCALL read(void *userdata, void *data, size_t size, SDL_IOStatus
 	return count;
 }
 
-static bool SDLCALL close(void *userdata) {
+static bool SDLCALL stream_close(void *userdata) {
 	PatchedFile *patched = userdata;
 	bool ok = SDL_CloseIO(patched->file);
 	for (int i = 0; i < PATCH_COUNT; i++) SDL_free(patched->patches[i].data);
@@ -157,15 +157,15 @@ static TTF_Font *open_file(const char *path, int face, float size, float weight,
 		return NULL;
 	}
 	patched->file = file;
-	SDL_IOStreamInterface interface;
-	SDL_INIT_INTERFACE(&interface);
-	interface.size = get_size;
-	interface.seek = seek;
-	interface.read = read;
-	interface.close = close;
-	SDL_IOStream *stream = SDL_OpenIO(&interface, patched);
+	SDL_IOStreamInterface stream_interface;
+	SDL_INIT_INTERFACE(&stream_interface);
+	stream_interface.size = stream_size;
+	stream_interface.seek = stream_seek;
+	stream_interface.read = stream_read;
+	stream_interface.close = stream_close;
+	SDL_IOStream *stream = SDL_OpenIO(&stream_interface, patched);
 	if (!stream) {
-		close(patched);
+		stream_close(patched);
 		return NULL;
 	}
 

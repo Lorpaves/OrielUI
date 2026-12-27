@@ -6,10 +6,6 @@
 
 FontManager *font_manager;
 
-static const char SYSTEM_FONT[] = "/System/Library/Fonts/SFNS.ttf";
-static const char LATIN_FONT[] = "/System/Library/Fonts/Helvetica.ttc"; // 没有系统界面字体时使用
-static const char EMOJI_FONT[] = "/System/Library/Fonts/Apple Color Emoji.ttc";
-
 // MARK: ---Bitmap---
 
 // SDL_ttf 不缩放位图字体，并把它的字号当作档位下标（Apple Color Emoji 为 20、26、32、40… 像素），
@@ -21,6 +17,7 @@ static int select_strike(TTF_Font *font, int index, int previous) {
 }
 
 bool font_set_bitmap_height(TTF_Font *font, float height) {
+	if (TTF_FontIsScalable(font)) return TTF_SetFontSize(font, height);
 	int index = 0, current = 0;
 	for (;; index++) {
 		int next = select_strike(font, index, current);
@@ -88,13 +85,10 @@ static TTF_Font *open_weight(const char *path, const char *family, float size, F
 	return best;
 }
 
-static TTF_Font *open_latin(float size, FontWeight weight) {
-	TTF_Font *font = font_file_open_variable(SYSTEM_FONT, 0, size, get_weight_value(weight), true);
-	return font ? font : open_weight(LATIN_FONT, NULL, size, weight, NULL);
-}
-
-// 系统显示中文时收紧字距，20pt 起换成更紧凑的标题样式。以下由实测得到，单位为字号的千分之一。
+// 系统显示中文时收紧字距，20pt 起换成更紧凑的标题样式。以下由 macOS 实测得到，单位为字号的千分之一。
+// 其他平台按字体本来的宽度显示。
 static float get_chinese_spacing(float size) {
+#ifdef SDL_PLATFORM_APPLE
 	static const float table[][2] = {
 		{11, -5.8f}, {13, -7.8f}, {16, -7.8f}, {17, -8.8f}, {19.9f, -8.8f},
 		{20, -42.3f}, {22, -47.9f}, {28, -47.9f}, {32, -51.7f}, {40, -54.5f}, {48, -56.4f}
@@ -105,29 +99,77 @@ static float get_chinese_spacing(float size) {
 		if (size <= high[0]) return (low[1] + (high[1] - low[1]) * (size - low[0]) / (high[0] - low[0])) / 1000;
 	}
 	return table[SDL_arraysize(table) - 1][1] / 1000;
+#else
+	(void)size;
+	return 0;
+#endif
 }
 
-// 优先使用苹方，系统没有安装时使用冬青黑体或黑体。
-static bool find_chinese(FontFace *face, FontWeight weight) {
-	static const char *const names[] = {"PingFangSC-Regular", "PingFangSC-Light", "PingFangSC-Semibold"};
-	const char *paths[] = {NULL, "/System/Library/Fonts/Hiragino Sans GB.ttc", weight == FONT_WEIGHT_BOLD
-		? "/System/Library/Fonts/STHeiti Medium.ttc" : "/System/Library/Fonts/STHeiti Light.ttc"};
-	SystemFont found;
-	if (system_text_find_named(names[weight], &found)) paths[0] = found.path;
-	for (size_t i = 0; i < SDL_arraysize(paths); i++) {
-		TTF_Font *font = paths[i] ? open_weight(paths[i], i ? NULL : found.family, 16, weight, &face->index) : NULL;
-		if (!font) continue;
-		TTF_CloseFont(font);
-		face->path = SDL_strdup(paths[i]);
-		return face->path != NULL;
+// 打开 face，每个字的宽度增加字号的 spacing 倍。
+static TTF_Font *open_found_face(const FontFace *face, float size, float spacing) {
+	if (face->variable) {
+		return font_file_open_variable(face->path, face->index, size, get_weight_value(face->weight), face->optical);
 	}
+	return spacing != 0 ? font_file_open_spaced(face->path, face->index, size, spacing) : open_face(face->path, size, face->index);
+}
+
+// 确认 found 可以打开，并填写 face。系统只给出名称时，在文件中查找最接近的粗细。
+static bool resolve_face(FontFace *face, const SystemFont *found, FontWeight weight) {
+	*face = (FontFace){.weight = weight, .index = found->index, .optical = found->optical};
+	const char *family = found->family[0] ? found->family : NULL;
+	TTF_Font *font = NULL;
+	if (found->index >= 0) {
+		font = open_face(found->path, 16, found->index);
+	} else {
+		font = open_weight(found->path, family, 16, weight, &face->index);
+		if (!font && family) font = open_weight(found->path, NULL, 16, weight, &face->index);
+	}
+	if (!font) return false;
+	TTF_CloseFont(font);
+	// 编号的高 16 位是可变字体预设的样式，由系统选定时直接使用。
+	if (face->index >> 16 == 0) {
+		font = font_file_open_variable(found->path, face->index, 16, get_weight_value(weight), found->optical);
+		face->variable = font != NULL;
+		TTF_CloseFont(font);
+	}
+	face->path = SDL_strdup(found->path);
+	face->family = SDL_strdup(found->family);
+	if (face->path && face->family) return true;
+	SDL_free(face->path);
+	SDL_free(face->family);
+	*face = (FontFace){0};
 	return false;
 }
 
-static TTF_Font *open_chinese(float size, FontWeight weight) {
-	FontFace *face = &font_manager->chinese[weight];
-	if (!face->path && !find_chinese(face, weight)) return NULL;
-	return font_file_open_spaced(face->path, face->index, size, get_chinese_spacing(size));
+// 系统界面使用的字体，没有安装时返回 NULL。
+static const FontFace *get_system_face(SystemFontRole role, FontWeight weight) {
+	FontManager *manager = font_manager;
+	FontFace *face = role == SYSTEM_FONT_EMOJI ? &manager->emoji_face
+		: role == SYSTEM_FONT_CHINESE ? &manager->chinese_faces[weight] : &manager->interface_faces[weight];
+	SystemFont found;
+	for (int order = 0; !face->path && !face->missing; order++) {
+		if (!system_text_get_font(role, weight, order, &found)) face->missing = true;
+		else resolve_face(face, &found, weight);
+	}
+	return face->path ? face : NULL;
+}
+
+static TTF_Font *open_system_font(SystemFontRole role, float size, FontWeight weight) {
+	const FontFace *face = get_system_face(role, weight);
+	if (!face) return NULL;
+	return open_found_face(face, size, role == SYSTEM_FONT_CHINESE ? get_chinese_spacing(size) : 0);
+}
+
+// 笔画的大小由字体决定，按 😀 的实际大小换算，让各种 emoji 字体显示得一样大。
+static bool set_emoji_size(TTF_Font *font, float height) {
+	if (!TTF_FontIsScalable(font)) return font_set_bitmap_height(font, height);
+	int left, right, bottom, top, advance;
+	if (!TTF_SetFontSize(font, height * 8) ||
+	    !TTF_GetGlyphMetrics(font, 0x1F600, &left, &right, &bottom, &top, &advance)) return false;
+	// 有的字体只有彩色图层，本身的轮廓为空，这时使用字宽。
+	int longest = SDL_max(right - left, top - bottom);
+	float size = (float)(longest > 0 ? longest : advance) / 8;
+	return TTF_SetFontSize(font, size > 0 ? height * height / size : height);
 }
 
 static void close_set(FontSet *set) {
@@ -149,17 +191,17 @@ static FontSet *create_set(float size, FontWeight weight) {
 	set->weight = weight;
 	set_emoji_metrics(set);
 	// 每个字号的字形和字距都不同，分别打开。布局和绘制都使用同一个回退顺序。
-	set->base = open_latin(size, weight);
+	set->base = open_system_font(SYSTEM_FONT_INTERFACE, size, weight);
 	if (!set->base) goto fail;
-	set->fallbacks[0] = open_chinese(size, weight);
+	set->fallbacks[0] = open_system_font(SYSTEM_FONT_CHINESE, size, weight);
 	const FontSet *first = font_manager->sets;
 	if (!first) {
-		set->fallbacks[1] = TTF_OpenFont(EMOJI_FONT, size);
+		set->fallbacks[1] = open_system_font(SYSTEM_FONT_EMOJI, size, FONT_WEIGHT_REGULAR);
 	} else if (first->fallbacks[1]) {
 		set->fallbacks[1] = TTF_CopyFont(first->fallbacks[1]);
 		if (!set->fallbacks[1]) goto fail;
 	}
-	if (set->fallbacks[1] && !font_set_bitmap_height(set->fallbacks[1], (float)set->emoji_height)) goto fail;
+	if (set->fallbacks[1] && !set_emoji_size(set->fallbacks[1], (float)set->emoji_height)) goto fail;
 
 	for (int i = 0; i < FONT_FALLBACK_COUNT; i++) {
 		if (set->fallbacks[i] && !TTF_AddFallbackFont(set->base, set->fallbacks[i])) goto fail;
@@ -200,57 +242,46 @@ bool font_has_text_glyph(const FontSet *set, Uint32 cp) {
 	return TTF_FontHasGlyph(font_manager->latin, cp) || (set->fallbacks[0] && TTF_FontHasGlyph(set->fallbacks[0], cp));
 }
 
-// 打开 faces 中的第 index 种字体。其他字号已经打开过时共用同一个文件。
+// 打开 faces 中的第 index 种字体。
 static TTF_Font *open_extra(const FontSet *set, int index) {
 	const FontFace *face = &font_manager->faces[index];
-	if (face->variable) {
-		return font_file_open_variable(face->path, face->index, set->size, get_weight_value(face->weight), face->optical);
-	}
-	for (const FontSet *other = font_manager->sets; other; other = other->next) {
+	for (const FontSet *other = face->variable ? NULL : font_manager->sets; other; other = other->next) {
 		if (!other->extras[index]) continue;
-		TTF_Font *font = TTF_CopyFont(other->extras[index]);
+		TTF_Font *font = TTF_CopyFont(other->extras[index]); // 其他字号已经打开过，共用同一个文件
 		if (font && TTF_SetFontSize(font, set->size)) return font;
 		TTF_CloseFont(font);
 		return NULL;
 	}
-	return open_face(face->path, set->size, face->index);
+	return open_found_face(face, set->size, 0);
+}
+
+// 向系统查找，返回 faces 中的位置，没有时返回 -1。
+static int find_face(FontWeight weight, Uint32 cp) {
+	FontManager *manager = font_manager;
+	const FontFace *emoji = get_system_face(SYSTEM_FONT_EMOJI, FONT_WEIGHT_REGULAR);
+	SystemFont found;
+	if (!system_text_find_font(cp, weight, &found) || (emoji && SDL_strcmp(found.path, emoji->path) == 0)) return -1;
+	for (int i = 0; i < manager->face_count; i++) {
+		const FontFace *face = &manager->faces[i];
+		if (face->weight == weight && !SDL_strcmp(face->path, found.path) && !SDL_strcmp(face->family, found.family) &&
+		    (found.index < 0 || face->index == found.index)) return i;
+	}
+	if (manager->face_count == FONT_EXTRA_COUNT || !resolve_face(&manager->faces[manager->face_count], &found, weight)) return -1;
+	return manager->face_count++;
 }
 
 int font_set_find_extra(FontSet *set, Uint32 cp) {
-	SystemFont found;
-	if (!system_text_find_font(cp, set->weight, &found) || SDL_strcmp(found.path, EMOJI_FONT) == 0) return 0;
 	FontManager *manager = font_manager;
-	int index = 0;
-	for (; index < manager->face_count; index++) {
-		const FontFace *face = &manager->faces[index];
-		if (face->weight == set->weight && !SDL_strcmp(face->path, found.path) && !SDL_strcmp(face->family, found.family)) break;
+	size_t slot = (cp * 3 + (Uint32)set->weight) % SDL_arraysize(manager->found);
+	if (manager->found[slot].codepoint != cp || manager->found[slot].weight != set->weight) {
+		manager->found[slot].codepoint = cp;
+		manager->found[slot].weight = set->weight;
+		manager->found[slot].extra = find_face(set->weight, cp) + 1;
 	}
-	if (index == manager->face_count) {
-		if (index == FONT_EXTRA_COUNT) return 0;
-		FontFace face = {.weight = set->weight, .optical = found.optical};
-		TTF_Font *font = open_weight(found.path, found.family, set->size, set->weight, &face.index);
-		if (!font) font = open_weight(found.path, NULL, set->size, set->weight, &face.index);
-		if (!font) return 0;
-		TTF_Font *variable = font_file_open_variable(found.path, face.index, set->size,
-			get_weight_value(set->weight), face.optical);
-		if (variable) {
-			TTF_CloseFont(font);
-			font = variable;
-			face.variable = true;
-		}
-		face.path = SDL_strdup(found.path);
-		face.family = SDL_strdup(found.family);
-		if (!face.path || !face.family) {
-			SDL_free(face.path);
-			SDL_free(face.family);
-			TTF_CloseFont(font);
-			return 0;
-		}
-		manager->faces[manager->face_count++] = face;
-		set->extras[index] = font;
-	}
-	if (!set->extras[index]) set->extras[index] = open_extra(set, index);
-	return set->extras[index] && TTF_FontHasGlyph(set->extras[index], cp) ? index + 1 : 0;
+	int extra = manager->found[slot].extra;
+	if (!extra) return 0;
+	if (!set->extras[extra - 1]) set->extras[extra - 1] = open_extra(set, extra - 1);
+	return set->extras[extra - 1] && TTF_FontHasGlyph(set->extras[extra - 1], cp) ? extra : 0;
 }
 
 // MARK: ---Precise---
@@ -280,6 +311,11 @@ TTF_Font *font_set_get_precise(FontSet *set, int extra) {
 
 // MARK: ---LifeCycle---
 
+static void free_face(FontFace *face) {
+	SDL_free(face->path);
+	SDL_free(face->family);
+}
+
 bool font_manager_init(void) {
 	if (font_manager) return true;
 	if (!TTF_Init()) return false;
@@ -289,9 +325,10 @@ bool font_manager_init(void) {
 		TTF_Quit();
 		return SDL_OutOfMemory();
 	}
-	font_manager->latin = open_latin(16, FONT_WEIGHT_REGULAR);
+	font_manager->latin = open_system_font(SYSTEM_FONT_INTERFACE, 16, FONT_WEIGHT_REGULAR);
 	if (!font_manager->latin) {
 		font_manager_deinit();
+		SDL_SetError("No usable system font");
 		return false;
 	}
 	return true;
@@ -304,12 +341,14 @@ void font_manager_deinit(void) {
 		close_set(set);
 		set = next;
 	}
-	for (int i = 0; i < font_manager->face_count; i++) {
-		SDL_free(font_manager->faces[i].path);
-		SDL_free(font_manager->faces[i].family);
+	for (int i = 0; i < font_manager->face_count; i++) free_face(&font_manager->faces[i]);
+	for (int i = 0; i < 3; i++) {
+		free_face(&font_manager->interface_faces[i]);
+		free_face(&font_manager->chinese_faces[i]);
 	}
-	for (size_t i = 0; i < SDL_arraysize(font_manager->chinese); i++) SDL_free(font_manager->chinese[i].path);
+	free_face(&font_manager->emoji_face);
 	TTF_CloseFont(font_manager->latin);
+	system_text_quit();
 	free(font_manager);
 	font_manager = NULL;
 	TTF_Quit();

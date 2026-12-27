@@ -34,6 +34,7 @@ typedef struct FontFace {
 	FontWeight weight;
 	int index; // 在字体文件中的编号
 	bool variable, optical; // 可变字体，以及是否随字号使用不同的字形
+	bool missing;           // 系统没有这种字体，不再查找
 } FontFace;
 
 typedef struct FontManager {
@@ -41,7 +42,9 @@ typedef struct FontManager {
 	FontFace faces[FONT_EXTRA_COUNT];
 	int face_count;
 	TTF_Font *latin; // 没有回退字体，用来判断一个字符是否属于普通文字
-	FontFace chinese[3]; // 每种粗细对应的中文字体，首次使用时查找
+	FontFace interface_faces[3], chinese_faces[3], emoji_face; // 每种粗细各一种，首次使用时查找
+	// 最近查找过的文字使用哪一种字体，避免反复询问系统。
+	struct { Uint32 codepoint; FontWeight weight; int extra; } found[256];
 } FontManager;
 
 extern FontManager *font_manager;

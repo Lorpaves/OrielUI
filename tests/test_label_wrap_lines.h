@@ -1,4 +1,5 @@
 #include <assert.h>
+#include "test_font.h"
 #include <stdio.h>
 #include "../Label.h"
 #include <math.h>
@@ -26,7 +27,7 @@ void run_wrap_text_tests(void) {
     assert(TTF_Init() && "TTF_Init failed");
 
     // macOS 系统自带字体（如果路径不存在可换成你本地任意 .ttf）
-    TTF_Font *font = TTF_OpenFont("/System/Library/Fonts/Helvetica.ttc", 16.0f);
+    TTF_Font *font = open_test_font(16.0f);
     assert(font != NULL && "Failed to load font");
 
     int line_skip = TTF_GetFontLineSkip(font);

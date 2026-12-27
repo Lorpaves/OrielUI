@@ -51,17 +51,17 @@ static bool SDLCALL guarded_close(void *userdata) {
 
 // data 在关闭之前必须保持有效。guard 在流关闭后失效。
 static SDL_IOStream *open_stream(const void *data, size_t size, GuardedStream **guard) {
-	SDL_IOStreamInterface interface;
-	SDL_INIT_INTERFACE(&interface);
-	interface.size = guarded_size;
-	interface.seek = guarded_seek;
-	interface.read = guarded_read;
-	interface.close = guarded_close;
+	SDL_IOStreamInterface stream_interface;
+	SDL_INIT_INTERFACE(&stream_interface);
+	stream_interface.size = guarded_size;
+	stream_interface.seek = guarded_seek;
+	stream_interface.read = guarded_read;
+	stream_interface.close = guarded_close;
 	GuardedStream *stream = SDL_calloc(1, sizeof *stream);
 	if (!stream) return NULL;
 	stream->data = data;
 	stream->size = size;
-	SDL_IOStream *io = SDL_OpenIO(&interface, stream);
+	SDL_IOStream *io = SDL_OpenIO(&stream_interface, stream);
 	if (!io) SDL_free(stream);
 	else if (guard) *guard = stream;
 	return io;

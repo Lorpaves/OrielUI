@@ -5,7 +5,6 @@
 #include "ScrollView.h"
 #include "math.h"
 #include "utils.h"
-#include <_stdio.h>
 #include <float.h>
 #include <math.h>
 #include <stddef.h>
@@ -766,6 +765,21 @@ static SDL_FRect get_bounds(const SDL_FPoint points[4]) {
 	return (SDL_FRect){x0, y0, x1 - x0, y1 - y0};
 }
 
+// MARK: ---Window---
+float view_get_window_unit(SDL_Window *window) {
+	float scale = window ? SDL_GetWindowDisplayScale(window) : 0, density = window ? SDL_GetWindowPixelDensity(window) : 0;
+	return scale > 0 && density > 0 ? scale / density : 1;
+}
+
+bool view_fit_window(View *root, SDL_Window *window) {
+	int width, height;
+	if (!root || !SDL_GetWindowSize(window, &width, &height)) return false;
+	float unit = view_get_window_unit(window);
+	root->width = (float)width / unit;
+	root->height = (float)height / unit;
+	return true;
+}
+
 // MARK: ---Event---
 bool view_contains(const View *view, SDL_FPoint point) {
 	return point.x >= view->x && point.x < view->x + view->width &&
@@ -821,8 +835,13 @@ static void set_cursor(SDL_SystemCursor shape) {
 
 bool view_handle_event(View *root, const SDL_Event *event) {
 	if (!root) return false;
+	float unit = view_get_window_unit(SDL_GetWindowFromEvent(event));
 	ScrollGesture gesture;
-	if (scroll_gesture_from_event(event, &gesture)) return scroll_view_handle_gesture(root, &gesture);
+	if (scroll_gesture_from_event(event, &gesture)) {
+		gesture.x /= unit;
+		gesture.y /= unit;
+		return scroll_view_handle_gesture(root, &gesture);
+	}
 	if (event->type == SDL_EVENT_KEY_DOWN) return focus_handle_key(root, &event->key);
 	if (event->type == SDL_EVENT_TEXT_INPUT) return focus_handle_text(root, &(TextEvent){.text = event->text.text});
 	if (event->type == SDL_EVENT_TEXT_EDITING) {
@@ -837,11 +856,11 @@ bool view_handle_event(View *root, const SDL_Event *event) {
 	PointerEvent pointer = {.time = SDL_GetTicksNS(), .mod = SDL_GetModState()};
 	SDL_FPoint point;
 	if (event->type == SDL_EVENT_MOUSE_MOTION) {
-		point = (SDL_FPoint){event->motion.x, event->motion.y};
+		point = (SDL_FPoint){event->motion.x / unit, event->motion.y / unit};
 		pointer.held = event->motion.state & SDL_BUTTON_LMASK;
 	} else if ((event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
 			event->button.button == SDL_BUTTON_LEFT) {
-		point = (SDL_FPoint){event->button.x, event->button.y};
+		point = (SDL_FPoint){event->button.x / unit, event->button.y / unit};
 		pointer.held = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
 		pointer.phase = pointer.held ? POINTER_DOWN : POINTER_UP;
 		pointer.clicks = event->button.clicks;
@@ -1188,7 +1207,10 @@ static void update_text_input(Renderer *renderer) {
 	bool wanted = renderer->text_input.wanted;
 	if (wanted) {
 		SDL_FRect area = renderer->text_input.area;
-		SDL_Rect rect = {(int)area.x, (int)area.y, (int)SDL_ceilf(area.w), (int)SDL_ceilf(area.h)};
+		float unit = view_get_window_unit(renderer->window);
+		SDL_Rect rect = {
+			(int)(area.x * unit), (int)(area.y * unit), (int)SDL_ceilf(area.w * unit), (int)SDL_ceilf(area.h * unit)
+		};
 		SDL_SetTextInputArea(renderer->window, &rect, 0);
 	}
 	if (wanted == renderer->text_input.started) return;
@@ -1201,7 +1223,7 @@ bool view_prepare_draw(const View *root, Renderer *renderer) {
 	if (!root || !renderer) return SDL_SetError("Missing root view or renderer");
 	ViewDrawContext ctx = {
 		.renderer = renderer,
-		.scale = renderer->window ? SDL_GetWindowPixelDensity(renderer->window) : 1.0f,
+		.scale = renderer->window ? renderer_get_scale(renderer) : 1.0f,
 		.opacity = 1.0f,
 		.clip = {0, 0, 1 << 24, 1 << 24} // 提交时再与实际窗口求交
 	};

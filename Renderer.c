@@ -14,19 +14,101 @@ _Static_assert(offsetof(ShadowInstance, corner_radius) == 64, "corner_radius");
 _Static_assert(sizeof(GradientData) == 192 && offsetof(GradientData, colors) == 64, "GradientData layout");
 _Static_assert(sizeof(ClipMask) == 48 && offsetof(ClipMask, parent) == 36, "ClipMask layout");
 
-static SDL_GPUShader *create_shader(
-	SDL_GPUDevice *device,
-	const Uint8 *code,
-	size_t size,
-	const char *entry_point,
-	SDL_GPUShaderStage stage, Uint32 samplers
-) {
+// MARK: ---Shader---
+// 每个平台只编入用得到的格式：macOS 为 Metal，Linux 为 Vulkan，Windows 为 D3D12 和 Vulkan。
+// 修改着色器时，view_shader_mac.metal 和 view_shader.hlsl 要保持一致。
+#ifdef SDL_PLATFORM_APPLE
+#include "view_shader_metal.h"
+#endif
+#if !defined(SDL_PLATFORM_APPLE) || defined(VIEW_USE_VULKAN)
+#include "shaders/view_shader_spirv.h"
+#define HAS_SPIRV
+#endif
+#ifdef SDL_PLATFORM_WINDOWS
+#include "shaders/view_shader_dxil.h"
+#define HAS_DXIL
+#endif
 
+#ifdef NDEBUG
+#define GPU_DEBUG false
+#else
+#define GPU_DEBUG true // 检查 GPU 接口的用法是否正确，会影响性能
+#endif
+
+typedef enum {
+	VS_VIEW, FS_VIEW, VS_VIEW_SHADOW, FS_VIEW_SHADOW, VS_TEXT, FS_TEXT, FS_IMAGE, VS_GROUP, FS_GROUP, FS_PRESENT,
+	SHADER_NAME_COUNT
+} ShaderName;
+
+typedef struct {
+	const unsigned char *code;
+	size_t size;
+} ShaderCode;
+
+#define SHADER_CODES(prefix) { \
+	[VS_VIEW] = {prefix##_vs_view, sizeof prefix##_vs_view}, \
+	[FS_VIEW] = {prefix##_fs_view, sizeof prefix##_fs_view}, \
+	[VS_VIEW_SHADOW] = {prefix##_vs_view_shadow, sizeof prefix##_vs_view_shadow}, \
+	[FS_VIEW_SHADOW] = {prefix##_fs_view_shadow, sizeof prefix##_fs_view_shadow}, \
+	[VS_TEXT] = {prefix##_vs_text, sizeof prefix##_vs_text}, \
+	[FS_TEXT] = {prefix##_fs_text, sizeof prefix##_fs_text}, \
+	[FS_IMAGE] = {prefix##_fs_image, sizeof prefix##_fs_image}, \
+	[VS_GROUP] = {prefix##_vs_group, sizeof prefix##_vs_group}, \
+	[FS_GROUP] = {prefix##_fs_group, sizeof prefix##_fs_group}, \
+	[FS_PRESENT] = {prefix##_fs_present, sizeof prefix##_fs_present} \
+}
+
+static const SDL_GPUShaderFormat SHADER_FORMATS = 0
+#ifdef SDL_PLATFORM_APPLE
+	| SDL_GPU_SHADERFORMAT_MSL
+#endif
+#ifdef HAS_SPIRV
+	| SDL_GPU_SHADERFORMAT_SPIRV
+#endif
+#ifdef HAS_DXIL
+	| SDL_GPU_SHADERFORMAT_DXIL
+#endif
+;
+
+// 填写这个设备使用的格式和对应的代码。
+static bool select_shader(SDL_GPUDevice *device, ShaderName name, SDL_GPUShaderCreateInfo *info) {
+	SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device) & SHADER_FORMATS;
+	info->entrypoint = "main";
+	ShaderCode code = {0};
+#ifdef SDL_PLATFORM_APPLE
+	// Metal 的全部函数在同一份源码里，用名称区分。
+	static const char *const entry_points[SHADER_NAME_COUNT] = {
+		"vs_view", "fs_view", "vs_view_shadow", "fs_view_shadow", "vs_text",
+		"fs_text", "fs_image", "vs_group", "fs_group", "fs_present"
+	};
+	if (formats & SDL_GPU_SHADERFORMAT_MSL) {
+		info->format = SDL_GPU_SHADERFORMAT_MSL;
+		info->entrypoint = entry_points[name];
+		code = (ShaderCode){view_shader_metal, sizeof view_shader_metal};
+	}
+#endif
+#ifdef HAS_SPIRV
+	static const ShaderCode spirv[SHADER_NAME_COUNT] = SHADER_CODES(spirv);
+	if (!code.code && formats & SDL_GPU_SHADERFORMAT_SPIRV) {
+		info->format = SDL_GPU_SHADERFORMAT_SPIRV;
+		code = spirv[name];
+	}
+#endif
+#ifdef HAS_DXIL
+	static const ShaderCode dxil[SHADER_NAME_COUNT] = SHADER_CODES(dxil);
+	if (!code.code && formats & SDL_GPU_SHADERFORMAT_DXIL) {
+		info->format = SDL_GPU_SHADERFORMAT_DXIL;
+		code = dxil[name];
+	}
+#endif
+	info->code = code.code;
+	info->code_size = code.size;
+	return code.code || SDL_SetError("GPU device does not support any embedded shader format");
+}
+
+static SDL_GPUShader *create_shader(SDL_GPUDevice *device, ShaderName name, SDL_GPUShaderStage stage, Uint32 samplers) {
 	SDL_GPUShaderCreateInfo info = {0};
-	info.code = code;
-	info.code_size = size;
-	info.entrypoint = entry_point;
-	info.format = SDL_GPU_SHADERFORMAT_MSL;
+	if (!select_shader(device, name, &info)) return NULL;
 	info.stage = stage;
 	info.num_samplers = samplers;
 
@@ -39,13 +121,12 @@ static SDL_GPUShader *create_shader(
 static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
 	SDL_GPUDevice *device,
 	SDL_GPUTextureFormat format,
-	const Uint8 *src, size_t size,
-	const char *vs_name, const char *fs_name, Uint32 samplers
+	ShaderName vertex, ShaderName fragment, Uint32 samplers
 ) {
-	SDL_GPUShader *vs = create_shader(device, src, size, vs_name, SDL_GPU_SHADERSTAGE_VERTEX, 0);
+	SDL_GPUShader *vs = create_shader(device, vertex, SDL_GPU_SHADERSTAGE_VERTEX, 0);
 	if (!vs) return NULL;
 
-	SDL_GPUShader *fs = create_shader(device, src, size, fs_name, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers);
+	SDL_GPUShader *fs = create_shader(device, fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers);
 	if (!fs) {
 		SDL_ReleaseGPUShader(device, vs);
 		return NULL;
@@ -76,34 +157,27 @@ static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
 
 // 为指定的输出格式创建全部管线。present 不为 NULL 时同时创建输出到窗口的管线。
 static bool load_pipelines(
-	SDL_GPUDevice *device, SDL_GPUTextureFormat format, const char *path,
+	SDL_GPUDevice *device, SDL_GPUTextureFormat format,
 	SDL_GPUGraphicsPipeline *pipelines[DRAW_KIND_COUNT], SDL_GPUGraphicsPipeline **present
 ) {
-	static const struct { const char *vertex, *fragment; Uint32 samplers; } shaders[DRAW_KIND_COUNT] = {
-		[DRAW_VIEW] = {"vs_view", "fs_view", 0},
-		[DRAW_SHADOW] = {"vs_view_shadow", "fs_view_shadow", 0},
-		[DRAW_TEXT] = {"vs_text", "fs_text", 1},
-		[DRAW_IMAGE] = {"vs_text", "fs_image", 1},
-		[DRAW_GROUP] = {"vs_group", "fs_group", 1}
+	static const struct { ShaderName vertex, fragment; Uint32 samplers; } shaders[DRAW_KIND_COUNT] = {
+		[DRAW_VIEW] = {VS_VIEW, FS_VIEW, 0},
+		[DRAW_SHADOW] = {VS_VIEW_SHADOW, FS_VIEW_SHADOW, 0},
+		[DRAW_TEXT] = {VS_TEXT, FS_TEXT, 1},
+		[DRAW_IMAGE] = {VS_TEXT, FS_IMAGE, 1},
+		[DRAW_GROUP] = {VS_GROUP, FS_GROUP, 1}
 	};
 	if (format == SDL_GPU_TEXTUREFORMAT_INVALID) return false;
-	size_t size = 0;
-	Uint8 *code = SDL_LoadFile(path, &size);
-	if (!code) {
-		SDL_Log("Load shader failed: %s", SDL_GetError());
-		return false;
-	}
 	bool ok = true;
 	for (int i = 0; ok && i < DRAW_KIND_COUNT; i++) {
-		pipelines[i] = make_ui_pipline(device, format, code, size,
+		pipelines[i] = make_ui_pipline(device, format,
 			shaders[i].vertex, shaders[i].fragment, shaders[i].samplers);
 		ok = pipelines[i] != NULL;
 	}
 	if (ok && present) {
-		*present = make_ui_pipline(device, format, code, size, "vs_group", "fs_present", 1);
+		*present = make_ui_pipline(device, format, VS_GROUP, FS_PRESENT, 1);
 		ok = *present != NULL;
 	}
-	SDL_free(code);
 	for (int i = 0; !ok && i < DRAW_KIND_COUNT; i++) {
 		if (pipelines[i]) SDL_ReleaseGPUGraphicsPipeline(device, pipelines[i]);
 		pipelines[i] = NULL;
@@ -114,10 +188,6 @@ static bool load_pipelines(
 Renderer *renderer_create(void) {
 	return SDL_calloc(1, sizeof(Renderer));
 }
-
-#ifndef VIEW_SHADER_PATH
-#define VIEW_SHADER_PATH "./shaders/view_shader_mac.metal"
-#endif
 
 // 需要上传的一类数据，以及它对应的 GPU 缓冲区。
 typedef struct {
@@ -199,7 +269,7 @@ bool renderer_init(Renderer *renderer, SDL_Window *window) {
 	}
 
 	// 1. create gpu device
-	renderer->device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_MSL, true, NULL);
+	renderer->device = SDL_CreateGPUDevice(SHADER_FORMATS, GPU_DEBUG, NULL);
 	if (!renderer->device) {
 		return false;
 	}
@@ -212,7 +282,7 @@ bool renderer_init(Renderer *renderer, SDL_Window *window) {
 
 	// 3. load shader and create gpu pipline
 	if (!load_pipelines(renderer->device, SDL_GetGPUSwapchainTextureFormat(renderer->device, window),
-			VIEW_SHADER_PATH, renderer->pipelines[0], NULL)) {
+			renderer->pipelines[0], NULL)) {
 		goto fail;
 	}
 	renderer->headroom = 1.0f;
@@ -757,7 +827,7 @@ static bool update_output(Renderer *r) {
 	bool deep_color = r->list.has_deep_color && SDL_WindowSupportsGPUSwapchainComposition(r->device, r->window, hdr);
 	if (deep_color != r->deep_color) {
 		if (deep_color && !r->present_pipeline && !load_pipelines(r->device, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
-				VIEW_SHADER_PATH, r->pipelines[1], &r->present_pipeline)) return false;
+				r->pipelines[1], &r->present_pipeline)) return false;
 		if (!SDL_SetGPUSwapchainParameters(r->device, r->window,
 				deep_color ? hdr : SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC)) return false;
 		r->deep_color = deep_color;
@@ -816,6 +886,7 @@ bool renderer_handle_event(Renderer *r, const SDL_Event *event) {
 		case SDL_EVENT_WINDOW_RESIZED:
 		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
 		case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+		case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
 		case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
 			return r && r->window && event->window.windowID == SDL_GetWindowID(r->window);
 		default:
@@ -836,6 +907,11 @@ Uint64 renderer_wait_frame(Renderer *r, Uint64 next_update) {
 	return frame_clock_wait(r->clock, r->window);
 }
 
+float renderer_get_scale(const Renderer *r) {
+	float scale = r->window ? SDL_GetWindowDisplayScale(r->window) : 1;
+	return scale > 0 ? scale : 1;
+}
+
 bool renderer_begin_frame(Renderer *r, RenderFrame *frame) {
 	if (!frame) return SDL_SetError("Missing frame");
 	*frame = (RenderFrame){0};
@@ -844,6 +920,7 @@ bool renderer_begin_frame(Renderer *r, RenderFrame *frame) {
 	int w, h;
 	if (!SDL_GetWindowSize(r->window, &w, &h)) return false;
 	if (w <= 0 || h <= 0) return true;
+	float density = SDL_GetWindowPixelDensity(r->window), unit = density > 0 ? renderer_get_scale(r) / density : 1;
 	if ((r->view_count && !r->views) || (r->shadow_count && !r->shadows))
 		return SDL_SetError("Missing UI instance data");
 	if (!ensure_capacity(r) || !update_output(r)) return false;
@@ -896,7 +973,7 @@ bool renderer_begin_frame(Renderer *r, RenderFrame *frame) {
 	}
 
 	*frame = (RenderFrame){
-		.cmd = cmd, .swapchain = texture, .width = w, .height = h,
+		.cmd = cmd, .swapchain = texture, .width = (float)w / unit, .height = (float)h / unit,
 		.viewport = {0, 0, (int)pixel_w, (int)pixel_h}
 	};
 	return true;
@@ -914,7 +991,7 @@ bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect re
 	if (!frame->pass) return false;
 	frame->region = region;
 	frame->unit = scale > 0 ? (SDL_FPoint){1 / scale, 1 / scale} : (SDL_FPoint){
-		(float)frame->width / (float)frame->viewport.w, (float)frame->height / (float)frame->viewport.h
+		frame->width / (float)frame->viewport.w, frame->height / (float)frame->viewport.h
 	};
 	return true;
 }

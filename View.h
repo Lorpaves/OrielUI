@@ -220,6 +220,14 @@ void view_layout(View *view);
 SDL_FPoint view_to_local(const View *view, SDL_FPoint point);
 SDL_FPoint view_to_local_delta(const View *view, SDL_FPoint delta);
 
+// MARK: ---Window---
+// 1 个逻辑单位等于多少窗口坐标。macOS 和 Wayland 的窗口坐标就是逻辑坐标，总是 1。
+// Windows 和 X11 的窗口坐标是物理像素，等于系统的缩放比例，如 150% 时为 1.5。
+// View 的坐标都是逻辑单位，view_handle_event 会自动换算，只有自己读写窗口坐标时才需要它。
+float view_get_window_unit(SDL_Window *window);
+// 让 root 铺满窗口。窗口的大小或缩放比例变化后调用，之后需要重新 view_layout。
+bool view_fit_window(View *root, SDL_Window *window);
+
 // MARK: ---Event---
 // 把窗口的所有事件交给它，处理滚动、滚动条、按钮点击、键盘和文字输入。返回 true 时需要重新 view_draw。
 // 不会重新布局，点击回调里改变了文字或大小时，由调用方执行 view_layout。

@@ -1,5 +1,6 @@
 #pragma once
 #include "../utils.h"
+#include "test_font.h"
 #include "../Label.h"
 #include <assert.h>
 
@@ -8,7 +9,7 @@ void test_label_min_width() {
 
 	assert(TTF_Init());
 	// macOS 系统自带字体（如果路径不存在可换成你本地任意 .ttf）
-	TTF_Font *font = TTF_OpenFont("/System/Library/Fonts/Helvetica.ttc", 16.0f);
+	TTF_Font *font = open_test_font(16.0f);
 	assert(font != NULL && "Failed to load font");
 	struct {
 			const char *name;

@@ -1,4 +1,5 @@
 #include "utils.h"
+#include <stdio.h>
 
 void size_t_array_push( SizeTArray *array, size_t el) {
 	if (array->capability <= array->lenth) {

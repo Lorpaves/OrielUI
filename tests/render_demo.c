@@ -185,6 +185,9 @@ int render_demo(DemoMode mode, const char *image_path) {
 	if (!window || !r || !font_manager_init() || !renderer_init(r, window)) goto done;
 
 	// Root → Card → Button。两个不透明的父节点都应能看到子节点的阴影。
+	// Windows 和 X11 的窗口大小以物理像素为单位，按系统的缩放比例放大。
+	float unit = view_get_window_unit(window);
+	if (unit != 1) SDL_SetWindowSize(window, (int)(480 * unit), (int)(300 * unit));
 	view_init(&root);
 	view_init(&header);
 	view_init(&footer);
@@ -271,8 +274,8 @@ int render_demo(DemoMode mode, const char *image_path) {
 				result = 0;
 				goto done;
 			}
-			if (e.type == SDL_EVENT_WINDOW_RESIZED || e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
-				layout_dirty = true;
+			if (e.type == SDL_EVENT_WINDOW_RESIZED || e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+			    e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) layout_dirty = true;
 			window_dirty |= renderer_handle_event(r, &e);
 			content_dirty |= view_handle_event(&root, &e);
 			// 左右键旋转，上下键缩放。只影响显示，不需要重新布局。
@@ -286,11 +289,8 @@ int render_demo(DemoMode mode, const char *image_path) {
 		}
 		content_dirty |= view_update(&root, now, &next_update);
 		if (layout_dirty) {
-			int w, h;
-			// 布局使用逻辑尺寸，Retina 只增加渲染像素密度。
-			if (!SDL_GetWindowSize(window, &w, &h)) goto done;
-			root.width = (float)w;
-			root.height = (float)h;
+			// 布局使用逻辑尺寸，高分屏只增加渲染的像素密度。
+			if (!view_fit_window(&root, window)) goto done;
 			view_layout(&root);
 			if (!view_draw(&root, r)) goto done;
 		} else if (content_dirty) {
