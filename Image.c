@@ -81,7 +81,7 @@ static void SDLCALL deinit_view(View *view) {
 	image_deinit(TO_VIEW(view, Image));
 }
 
-static bool SDLCALL image_update(View *view, Uint64 now) {
+static bool SDLCALL image_update(View *view, Uint64 now, Uint64 *next) {
 	Image *image = TO_VIEW(view, Image);
 	now /= SDL_NS_PER_MS; // 动图的时长以毫秒为单位
 	if (!image->animation || image->paused) {
@@ -89,7 +89,10 @@ static bool SDLCALL image_update(View *view, Uint64 now) {
 		return false;
 	}
 	if (!image->next_frame_time) image->next_frame_time = now + image->frame_duration;
-	if (now < image->next_frame_time) return false;
+	if (now < image->next_frame_time) {
+		view_request_update(next, SDL_MS_TO_NS(image->next_frame_time));
+		return false;
+	}
 
 	Uint32 duration;
 	SDL_Surface *frame = image_animation_next(image->animation, &duration);
@@ -104,6 +107,7 @@ static bool SDLCALL image_update(View *view, Uint64 now) {
 	image->frame_duration = duration;
 	image->next_frame_time += duration;
 	if (image->next_frame_time <= now) image->next_frame_time = now + duration; // 落后太多时不追赶
+	view_request_update(next, SDL_MS_TO_NS(image->next_frame_time));
 	return true;
 }
 
@@ -141,6 +145,7 @@ Image *image_create(const char *path) {
 		free(image);
 		return NULL;
 	}
+	image->base.allocated = true;
 	return image;
 }
 

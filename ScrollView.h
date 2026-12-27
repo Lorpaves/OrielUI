@@ -16,7 +16,7 @@ typedef struct ScrollAxis {
 	double snap_time;
 	float snap_stretch, snap_velocity;
 
-	// 滚轮和翻页的平滑移动。
+	// 点按滚动条翻页时的平滑移动。
 	bool animating;
 	float target;
 
@@ -29,8 +29,8 @@ typedef struct ScrollAxis {
 enum { SCROLL_SAMPLE_COUNT = 8 };
 
 // 子视图直接添加到 base，布局方式与普通 View 相同，超出的部分通过滚动查看。
-// 需要每帧调用 view_update 推进动画，并把所有事件交给 scroll_view_handle_event。
-// 主循环应以 renderer_wait_frame 开头，否则画面会明显落后于手指。
+// 主循环以 renderer_wait_frame 开头，用 view_update 推进动画，并把所有事件交给 view_handle_event。
+// 缺少开头的等待时，画面会明显落后于手指。
 typedef struct ScrollView {
 	View base;
 	bool horizontal, vertical; // 允许滚动的方向，默认只有纵向
@@ -60,14 +60,18 @@ void scroll_view_init(ScrollView *scroll);
 // 立即滚动到指定位置，超出内容范围时停在边缘。返回位置是否有变化。
 bool scroll_view_scroll_to(ScrollView *scroll, float x, float y);
 
-// 处理 root 中所有 ScrollView 的滚轮、触控板和滚动条事件。返回 true 时需要重新 view_draw，不需要重新布局。
-bool scroll_view_handle_event(View *root, const SDL_Event *event);
+// 平滑滚动最短的距离，让 rect 完整显示，放不下时显示开头。rect 与子视图的 x、y 使用同一坐标。
+// 返回滚动结束后的位置。
+SDL_FPoint scroll_view_reveal(ScrollView *scroll, SDL_FRect rect);
+
+// 处理 root 中所有 ScrollView 的滚轮和触控板手势，由 view_handle_event 调用。返回 true 时需要重新 view_draw。
 bool scroll_view_handle_gesture(View *root, const ScrollGesture *gesture);
 
 // 以下由 View 调用。
 void scroll_view_set_content(ScrollView *scroll, float width, float height);
 SDL_FPoint scroll_view_get_offset(const ScrollView *scroll); // 当前显示的位置，包含回弹
 bool scroll_view_draw_bars(const ScrollView *scroll, ViewDrawContext *ctx);
+bool scroll_view_has_bar_at(const ScrollView *scroll, SDL_FPoint point);
 
 // 滚动条滑块的起点和长度，相对于视图边缘。内容没有超出时长度为 0。
 void scroll_view_get_bar(const ScrollView *scroll, bool vertical, float *start, float *length);

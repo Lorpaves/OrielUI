@@ -11,6 +11,7 @@ _Static_assert(sizeof(ShadowInstance) == 96, "ViewShadowIn stride");
 _Static_assert(offsetof(ShadowInstance, offset) == 24, "offset");
 _Static_assert(offsetof(ShadowInstance, color) == 32, "color");
 _Static_assert(offsetof(ShadowInstance, corner_radius) == 64, "corner_radius");
+_Static_assert(sizeof(GradientData) == 192 && offsetof(GradientData, colors) == 64, "GradientData layout");
 _Static_assert(sizeof(ClipMask) == 48 && offsetof(ClipMask, parent) == 36, "ClipMask layout");
 
 static SDL_GPUShader *create_shader(
@@ -29,9 +30,9 @@ static SDL_GPUShader *create_shader(
 	info.stage = stage;
 	info.num_samplers = samplers;
 
-	// 顶点阶段为 ScreenUniform 和实例数据，片段阶段为 FrameUniform 和圆角遮罩。
+	// 顶点阶段为 ScreenUniform 和实例数据，片段阶段为 FrameUniform、圆角遮罩和渐变。
 	info.num_uniform_buffers = 1;
-	info.num_storage_buffers = 1;
+	info.num_storage_buffers = stage == SDL_GPU_SHADERSTAGE_VERTEX ? 1 : 2;
 	return SDL_CreateGPUShader(device, &info);
 }
 
@@ -128,7 +129,7 @@ typedef struct {
 	size_t stride;
 } Upload;
 
-enum { UPLOAD_COUNT = 4 };
+enum { UPLOAD_COUNT = 5 };
 
 static void get_uploads(Renderer *r, Upload uploads[UPLOAD_COUNT]) {
 	const RenderList *list = &r->list;
@@ -140,6 +141,8 @@ static void get_uploads(Renderer *r, Upload uploads[UPLOAD_COUNT]) {
 		list->vertices, list->vertex_count, sizeof(TextVertex)};
 	uploads[3] = (Upload){&r->clip_buffer, &r->clip_capacity, &r->clip_dirty,
 		list->clips, list->clip_count, sizeof(ClipMask)};
+	uploads[4] = (Upload){&r->gradient_buffer, &r->gradient_capacity, &r->gradient_dirty,
+		list->gradients, list->gradient_count, sizeof(GradientData)};
 }
 
 // 先创建全部新资源，全部成功后才替换旧资源。
@@ -537,10 +540,10 @@ bool renderer_prepare_groups(Renderer *r, const RenderFrame *frame) {
 	for (Uint32 i = 0; i < r->list.group_count; i++) {
 		RenderGroup *group = &r->list.groups[i];
 		group->texture = NULL;
-		if (!SDL_GetRectIntersection(&group->bounds, window, &group->region)) {
-			group->region = (SDL_Rect){0};
-			continue;
-		}
+		// 旋转或缩放的内容已经在构建时限制在可见范围以内。
+		if (group->in_transform) group->region = group->bounds;
+		else if (!SDL_GetRectIntersection(&group->bounds, window, &group->region)) group->region = (SDL_Rect){0};
+		if (SDL_RectEmpty(&group->region)) continue;
 		group->texture = acquire_target(r, group->region.w, group->region.h);
 		if (!group->texture) return false;
 	}
@@ -566,6 +569,7 @@ void renderer_deinit(Renderer *renderer) {
 	SDL_free(renderer->list.shadows);
 	SDL_free(renderer->list.commands);
 	SDL_free(renderer->list.clips);
+	SDL_free(renderer->list.gradients);
 	SDL_free(renderer->list.groups);
 
 	SDL_GPUDevice *device = renderer->device;
@@ -584,6 +588,7 @@ void renderer_deinit(Renderer *renderer) {
 	if (renderer->canvas) SDL_ReleaseGPUTexture(device, renderer->canvas);
 	if (renderer->text_buffer) SDL_ReleaseGPUBuffer(device, renderer->text_buffer);
 	if (renderer->clip_buffer) SDL_ReleaseGPUBuffer(device, renderer->clip_buffer);
+	if (renderer->gradient_buffer) SDL_ReleaseGPUBuffer(device, renderer->gradient_buffer);
 
 	if (renderer->view_buffer)
 		SDL_ReleaseGPUBuffer(device, renderer->view_buffer);
@@ -685,7 +690,18 @@ bool render_list_add_mask(RenderList *list, ClipMask mask, Uint32 *index) {
 	return true;
 }
 
-bool render_list_begin_group(RenderList *list, float opacity, SDL_Rect clip, Uint32 mask) {
+Uint32 render_list_add_gradient(RenderList *list, const GradientData *gradient, const void *source) {
+	if (list->gradient_count && list->last_gradient == source) return list->gradient_count;
+	GradientData *gradients = render_list_reserve(list->gradients, list->gradient_count + 1,
+		&list->gradient_capacity, sizeof(GradientData));
+	if (!gradients) return 0;
+	list->gradients = gradients;
+	gradients[list->gradient_count++] = *gradient;
+	list->last_gradient = source;
+	return list->gradient_count;
+}
+
+bool render_list_begin_group(RenderList *list, RenderGroup group, SDL_Rect clip, Uint32 mask) {
 	RenderGroup *groups = render_list_reserve(list->groups, list->group_count + 1,
 		&list->group_capacity, sizeof(RenderGroup));
 	if (!groups) return false;
@@ -694,26 +710,29 @@ bool render_list_begin_group(RenderList *list, float opacity, SDL_Rect clip, Uin
 		.kind = DRAW_GROUP, .first = list->group_count, .count = 1, .clip = clip, .mask = mask
 	};
 	if (!render_list_append(list, cmd, (SDL_FRect){0})) return false;
-	groups[list->group_count++] = (RenderGroup){
-		.begin = list->command_count, .end = list->command_count,
-		.parent = list->current_group, .opacity = opacity
-	};
+	group.begin = group.end = list->command_count;
+	group.parent = list->current_group;
+	group.bounds = (SDL_Rect){0};
+	group.texture = NULL;
+	groups[list->group_count++] = group;
 	list->current_group = list->group_count;
 	return true;
 }
 
-void render_list_end_group(RenderList *list) {
+void render_list_end_group(RenderList *list, const SDL_FRect *bounds) {
 	RenderGroup *group = &list->groups[list->current_group - 1];
 	group->end = list->merge_start = list->command_count;
 	list->current_group = group->parent;
-	SDL_FRect bounds;
-	SDL_RectToFRect(&group->bounds, &bounds);
-	extend_group(list, group->bounds, bounds); // 外层组也要包含它
+	// 外层组也要包含它。
+	SDL_FRect own;
+	SDL_RectToFRect(&group->bounds, &own);
+	extend_group(list, list->commands[group->begin - 1].clip, bounds ? *bounds : own);
 }
 
 void renderer_reset_list(Renderer *r) {
 	RenderList *list = &r->list;
 	list->view_count = list->shadow_count = list->command_count = 0;
+	list->gradient_count = 0;
 	list->clip_count = list->group_count = list->current_group = list->merge_start = 0;
 	list->has_deep_color = false;
 	clear_text_lines(list);
@@ -729,7 +748,7 @@ void renderer_finish_list(Renderer *r, bool success) {
 	r->shadows = r->list.shadows;
 	r->view_count = r->list.view_count;
 	r->shadow_count = r->list.shadow_count;
-	r->view_dirty = r->shadow_dirty = r->text_dirty = r->clip_dirty = r->groups_dirty = true;
+	r->view_dirty = r->shadow_dirty = r->text_dirty = r->clip_dirty = r->gradient_dirty = r->groups_dirty = true;
 }
 
 // 根据画面内容切换输出模式，并读取屏幕当前的亮度范围。
@@ -779,18 +798,40 @@ SDL_GPUTexture *renderer_get_canvas(Renderer *r, const RenderFrame *frame) {
 
 bool renderer_present(Renderer *r, RenderFrame *frame) {
 	if (!r->deep_color) return true;
-	if (!renderer_begin_pass(frame, frame->swapchain, frame->viewport, (SDL_FColor){0, 0, 0, 1})) return false;
+	if (!renderer_begin_pass(frame, frame->swapchain, frame->viewport, 0, (SDL_FColor){0, 0, 0, 1})) return false;
 	SDL_BindGPUGraphicsPipeline(frame->pass, r->present_pipeline);
 	SDL_BindGPUVertexStorageBuffers(frame->pass, 0, &r->text_buffer, 1);
-	SDL_BindGPUFragmentStorageBuffers(frame->pass, 0, &r->clip_buffer, 1);
+	SDL_BindGPUFragmentStorageBuffers(frame->pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
 	SDL_BindGPUFragmentSamplers(frame->pass, 0, &(SDL_GPUTextureSamplerBinding){r->canvas, r->text_sampler}, 1);
 	SDL_DrawGPUPrimitives(frame->pass, 3, 1, 0, 0);
 	renderer_end_pass(frame);
 	return true;
 }
 
-Uint64 renderer_wait_frame(Renderer *r) {
+bool renderer_handle_event(Renderer *r, const SDL_Event *event) {
+	switch (event->type) {
+		case SDL_EVENT_WINDOW_SHOWN:
+		case SDL_EVENT_WINDOW_EXPOSED:
+		case SDL_EVENT_WINDOW_RESTORED:
+		case SDL_EVENT_WINDOW_RESIZED:
+		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+		case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+		case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
+			return r && r->window && event->window.windowID == SDL_GetWindowID(r->window);
+		default:
+			return false;
+	}
+}
+
+Uint64 renderer_wait_frame(Renderer *r, Uint64 next_update) {
 	if (!r || !r->window) return SDL_GetTicksNS();
+	// 距离下次更新还早时先等待输入。提前约一帧醒来，再对齐到屏幕刷新。
+	const Uint64 margin = SDL_MS_TO_NS(16);
+	for (Uint64 now = SDL_GetTicksNS(); next_update > now && next_update - now > margin; now = SDL_GetTicksNS()) {
+		// 每半秒检查一次，否则在终端按 Ctrl+C 时，要等到下一个输入才会退出。
+		Uint64 remaining = SDL_NS_TO_MS(next_update - now - margin) + 1;
+		if (SDL_WaitEventTimeout(NULL, (Sint32)SDL_min(remaining, (Uint64)500))) break;
+	}
 	if (!r->clock) r->clock = frame_clock_create();
 	return frame_clock_wait(r->clock, r->window);
 }
@@ -861,7 +902,7 @@ bool renderer_begin_frame(Renderer *r, RenderFrame *frame) {
 	return true;
 }
 
-bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect region, SDL_FColor clear) {
+bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect region, float scale, SDL_FColor clear) {
 	SDL_GPUColorTargetInfo info = {
 		.texture = target,
 		.load_op = SDL_GPU_LOADOP_CLEAR,
@@ -872,6 +913,9 @@ bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect re
 	frame->pass = SDL_BeginGPURenderPass(frame->cmd, &info, 1, NULL);
 	if (!frame->pass) return false;
 	frame->region = region;
+	frame->unit = scale > 0 ? (SDL_FPoint){1 / scale, 1 / scale} : (SDL_FPoint){
+		(float)frame->width / (float)frame->viewport.w, (float)frame->height / (float)frame->viewport.h
+	};
 	return true;
 }
 
@@ -886,6 +930,6 @@ bool renderer_end_frame(Renderer *r, RenderFrame *frame, bool success) {
 	SDL_GPUCommandBuffer *cmd = frame->cmd;
 	*frame = (RenderFrame){0};
 	if (!SDL_SubmitGPUCommandBuffer(cmd) || !success) return false;
-	r->view_dirty = r->shadow_dirty = r->text_dirty = r->clip_dirty = r->groups_dirty = false;
+	r->view_dirty = r->shadow_dirty = r->text_dirty = r->clip_dirty = r->gradient_dirty = r->groups_dirty = false;
 	return true;
 }

@@ -1,4 +1,6 @@
 #include "View.h"
+#include "Button.h"
+#include "Focus.h"
 #include "Renderer.h"
 #include "ScrollView.h"
 #include "math.h"
@@ -32,7 +34,9 @@ static bool scrolls_vertically(const View *view) {
 
 View *view_create(void) {
 	View *view = calloc(1, sizeof(View));
+	if (!view) { return NULL; }
 	view_init(view);
+	view->allocated = true;
 	return view;
 }
 
@@ -40,6 +44,8 @@ void view_init(View *view) {
 	if (!view) { return; }
 	*view = (View){
 		.opacity = 1.0f,
+		.scale_x = 1.0f, .scale_y = 1.0f,
+		.shows_focus_ring = true,
 		.draw_content = view_draw_default_content
 	};
 }
@@ -81,12 +87,14 @@ void view_remove_subview(View *self, View *subview) {
 	subview->parent = NULL;
 }
 
-// 1. get self's last child, last child if exists it will be  subview's  left sibling, point the left sib right to the current subview; 
-// 2. assign the subview to self's last child 
-// 3. the subview's left is old last child, right is null;
+// 1. if subview already has a parent, remove it first. It may be `self`, then it moves to the end.
+// 2. get self's last child, last child if exists it will be  subview's  left sibling, point the left sib right to the current subview;
+// 3. assign the subview to self's last child
+// 4. the subview's left is old last child, right is null;
 void view_add_subview(View *self, View *subview) {
   if (!self || !subview || self == subview) { return; }
   
+	view_remove_subview(subview->parent, subview);
 	if (self->last_child) {
 		self->last_child->next_sibling = subview;
 	} else {
@@ -94,13 +102,17 @@ void view_add_subview(View *self, View *subview) {
 	}
 	subview->prev_sibling = self->last_child;
 	self->last_child = subview;
-	if (subview->parent) {
-		view_remove_subview(self, subview);
-	}
 	subview->parent = self;
 	subview->next_sibling = NULL;  //  if subview from other view and may have a next_sibling that not clear;
 }
 
+void view_destroy(View *view) {
+	if (!view) { return; }
+	view_remove_subview(view->parent, view);
+	while (view->first_child) { view_destroy(view->first_child); }
+	if (view->deinit) { view->deinit(view); }
+	if (view->allocated) { free(view); }
+}
 
 void view_insert_subview_left(View *self,  View *subview, View *target_view) {
   if  (!self || !subview || !target_view) { return; }
@@ -699,6 +711,152 @@ void view_layout(View *view) {
 	view_align_view(view);
 }
 
+// MARK: ---Transform---
+static bool has_transform(const View *v) {
+	return SDL_fmodf(v->rotation, 360) != 0 || v->scale_x != 1 || v->scale_y != 1;
+}
+
+// 直角使用精确值，避免微小的误差让画面变模糊。
+static void get_rotation(const View *v, float *cosine, float *sine) {
+	float quarter = SDL_fmodf(v->rotation, 360) / 90;
+	if (quarter == SDL_floorf(quarter)) {
+		static const float cosines[4] = {1, 0, -1, 0}, sines[4] = {0, 1, 0, -1};
+		int index = ((int)quarter % 4 + 4) % 4;
+		*cosine = cosines[index];
+		*sine = sines[index];
+		return;
+	}
+	float radians = v->rotation * SDL_PI_F / 180;
+	*cosine = SDL_cosf(radians);
+	*sine = SDL_sinf(radians);
+}
+
+static SDL_FPoint to_parent_delta(const View *v, SDL_FPoint delta) {
+	float cosine, sine;
+	get_rotation(v, &cosine, &sine);
+	float x = delta.x * v->scale_x, y = delta.y * v->scale_y;
+	return (SDL_FPoint){x * cosine - y * sine, x * sine + y * cosine};
+}
+
+SDL_FPoint view_to_local_delta(const View *v, SDL_FPoint delta) {
+	if (!has_transform(v) || v->scale_x == 0 || v->scale_y == 0) return delta;
+	float cosine, sine;
+	get_rotation(v, &cosine, &sine);
+	return (SDL_FPoint){
+		(delta.x * cosine + delta.y * sine) / v->scale_x,
+		(delta.y * cosine - delta.x * sine) / v->scale_y
+	};
+}
+
+SDL_FPoint view_to_local(const View *v, SDL_FPoint point) {
+	SDL_FPoint center = {v->x + v->width / 2, v->y + v->height / 2};
+	SDL_FPoint delta = view_to_local_delta(v, (SDL_FPoint){point.x - center.x, point.y - center.y});
+	return (SDL_FPoint){center.x + delta.x, center.y + delta.y};
+}
+
+// 四个点的外接矩形。
+static SDL_FRect get_bounds(const SDL_FPoint points[4]) {
+	float x0 = points[0].x, y0 = points[0].y, x1 = x0, y1 = y0;
+	for (int i = 1; i < 4; i++) {
+		x0 = minf(x0, points[i].x);
+		y0 = minf(y0, points[i].y);
+		x1 = maxf(x1, points[i].x);
+		y1 = maxf(y1, points[i].y);
+	}
+	return (SDL_FRect){x0, y0, x1 - x0, y1 - y0};
+}
+
+// MARK: ---Event---
+bool view_contains(const View *view, SDL_FPoint point) {
+	return point.x >= view->x && point.x < view->x + view->width &&
+		point.y >= view->y && point.y < view->y + view->height;
+}
+
+bool view_is_hidden(const View *view) {
+	return view->opacity <= 0 || view->scale_x == 0 || view->scale_y == 0;
+}
+
+// point 使用父视图的坐标，reachable 表示这个位置没有被裁剪，也没有被前面的视图挡住。
+// 返回是否落在 view 或它的子视图上。
+static bool send_pointer(View *view, SDL_FPoint point, bool reachable, PointerEvent *event) {
+	point = view_to_local(view, point);
+	reachable = reachable && !view_is_hidden(view);
+	bool over = reachable && view_contains(view, point);
+	if (view->clip_to_bounds) reachable = over;
+
+	SDL_FPoint inner = point;
+	const ScrollView *scroll = as_scroll_view(view);
+	if (scroll) {
+		SDL_FPoint offset = scroll_view_get_offset(scroll);
+		inner = (SDL_FPoint){point.x + offset.x, point.y + offset.y};
+		if (over && scroll_view_has_bar_at(scroll, point)) reachable = false; // 滚动条显示在子视图上面
+	}
+	// 后添加的子视图显示在上面，优先处理。
+	for (View *child = view->last_child; child; child = child->prev_sibling) {
+		if (!send_pointer(child, inner, reachable, event)) continue;
+		reachable = false;
+		over = true;
+	}
+	if (view->handle_pointer) {
+		event->x = point.x;
+		event->y = point.y;
+		event->over = over && !event->handled;
+		view->handle_pointer(view, event);
+	}
+	return over;
+}
+
+// 只在需要改变时设置，不影响应用自己设置的指针。
+static void set_cursor(SDL_SystemCursor shape) {
+	static SDL_SystemCursor current = SDL_SYSTEM_CURSOR_DEFAULT;
+	static SDL_Cursor *cursor;
+	if (shape == current || !SDL_WasInit(SDL_INIT_VIDEO)) return;
+	SDL_Cursor *created = SDL_CreateSystemCursor(shape);
+	if (!created) return;
+	SDL_SetCursor(created);
+	SDL_DestroyCursor(cursor);
+	cursor = created;
+	current = shape;
+}
+
+bool view_handle_event(View *root, const SDL_Event *event) {
+	if (!root) return false;
+	ScrollGesture gesture;
+	if (scroll_gesture_from_event(event, &gesture)) return scroll_view_handle_gesture(root, &gesture);
+	if (event->type == SDL_EVENT_KEY_DOWN) return focus_handle_key(root, &event->key);
+	if (event->type == SDL_EVENT_TEXT_INPUT) return focus_handle_text(root, &(TextEvent){.text = event->text.text});
+	if (event->type == SDL_EVENT_TEXT_EDITING) {
+		return focus_handle_text(root, &(TextEvent){
+			.text = event->edit.text, .composing = true, .start = event->edit.start, .length = event->edit.length
+		});
+	}
+	// 焦点框随窗口激活显示，失去激活后隐藏。
+	if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED || event->type == SDL_EVENT_WINDOW_FOCUS_LOST)
+		return focus_get(root) != NULL;
+
+	PointerEvent pointer = {.time = SDL_GetTicksNS(), .mod = SDL_GetModState()};
+	SDL_FPoint point;
+	if (event->type == SDL_EVENT_MOUSE_MOTION) {
+		point = (SDL_FPoint){event->motion.x, event->motion.y};
+		pointer.held = event->motion.state & SDL_BUTTON_LMASK;
+	} else if ((event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+			event->button.button == SDL_BUTTON_LEFT) {
+		point = (SDL_FPoint){event->button.x, event->button.y};
+		pointer.held = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+		pointer.phase = pointer.held ? POINTER_DOWN : POINTER_UP;
+		pointer.clicks = event->button.clicks;
+	} else if (event->type == SDL_EVENT_WINDOW_MOUSE_LEAVE && !(SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK)) {
+		point = (SDL_FPoint){-1e6f, -1e6f}; // 离开窗口，取消悬停。按住时仍由原来的视图响应
+	} else {
+		return false;
+	}
+	send_pointer(root, point, true, &pointer);
+	set_cursor(pointer.cursor);
+	if (pointer.focus) pointer.changed |= focus_set_clicked(root, pointer.target);
+	if (pointer.action) pointer.action(pointer.target);
+	return pointer.changed;
+}
+
 // MARK: ---Draw---
 static void color_to_float(float out[4], SDL_Color color) {
 	out[0] = color.r / 255.0f;
@@ -777,11 +935,37 @@ static bool append_shadow(const View *v, const ViewDrawContext *ctx, float opaci
 	}, bounds);
 }
 
+_Static_assert((int)GRADIENT_MAX_STOPS == (int)GRADIENT_DATA_STOPS, "gradient stops");
+
+// 返回渐变编号，失败时返回 0。
+static Uint32 append_gradient(RenderList *list, const Gradient *gradient) {
+	int count = gradient->stop_count;
+	if (count < 2 || count > GRADIENT_MAX_STOPS) {
+		SDL_SetError("Gradient needs 2 to %d stops", GRADIENT_MAX_STOPS);
+		return 0;
+	}
+	GradientData data = {
+		.start = {gradient->start.x, gradient->start.y}, .end = {gradient->end.x, gradient->end.y},
+		.radial = gradient->type == GRADIENT_RADIAL, .count = (Uint32)count
+	};
+	bool even = gradient->stops[count - 1].position <= 0; // 没有填写位置
+	for (int i = 0; i < count; i++) {
+		data.positions[i] = even ? (float)i / (float)(count - 1) : gradient->stops[i].position;
+		color_to_float(data.colors[i], gradient->stops[i].color);
+	}
+	return render_list_add_gradient(list, &data, gradient);
+}
+
 static bool append_background(const View *v, const ViewDrawContext *ctx, float opacity) {
 	RenderList *list = &ctx->renderer->list;
 	float x = v->x + ctx->offset_x, y = v->y + ctx->offset_y;
 	SDL_FRect bounds = {x * ctx->scale, y * ctx->scale, v->width * ctx->scale, v->height * ctx->scale};
 	if (!view_is_visible(ctx, bounds)) return true;
+	Uint32 gradient = 0;
+	if (v->background_gradient) {
+		gradient = append_gradient(list, v->background_gradient);
+		if (!gradient) return false;
+	}
 	ViewInstance *items = render_list_reserve(list->views, list->view_count + 1,
 		&list->view_capacity, sizeof(ViewInstance));
 	if (!items) return false;
@@ -797,7 +981,7 @@ static bool append_background(const View *v, const ViewDrawContext *ctx, float o
 			v->corner_radius.bottom_left
 		},
 		.border_width = SDL_max(0.0f, v->border.width),
-		.opacity = opacity
+		.opacity = opacity, .gradient = gradient
 	};
 	color_to_float(view->color, v->background_color);
 	color_to_float(view->border_color, v->border.color);
@@ -820,13 +1004,13 @@ static bool has_shadow(const View *v) {
 
 static bool has_background(const View *v) {
 	return v->width > 0 && v->height > 0 &&
-		(v->background_color.a || (v->border.width > 0 && v->border.color.a));
+		(v->background_color.a || v->background_gradient || (v->border.width > 0 && v->border.color.a));
 }
 
 // 子树会画出几层内容。达到 2 层就可能互相重叠，不必继续数。
 static int count_layers(const View *v) {
 	if (v->opacity <= 0) return 0;
-	int layers = has_shadow(v) + has_background(v) + (v->type == VIEW_TYPE_SCROLL); // 滚动条会盖住内容
+	int layers = has_shadow(v) + has_background(v) + (v->focused && v->shows_focus_ring) + (v->type == VIEW_TYPE_SCROLL); // 滚动条会盖住内容
 	if (v->width > 0 && v->height > 0 && v->draw_content && v->draw_content != view_draw_default_content) {
 		// 文字和图片只有一层，自定义内容可能自行叠加多层。
 		layers += v->type == VIEW_TYPE_LABEL || v->type == VIEW_TYPE_IMAGE ? 1 : 2;
@@ -837,7 +1021,7 @@ static int count_layers(const View *v) {
 }
 
 // 依次绘制阴影、背景、自己的内容和子视图。ctx->opacity 已包含当前节点。
-static bool draw_layers(const View *view, ViewDrawContext ctx) {
+static bool draw_below_ring(const View *view, ViewDrawContext ctx) {
 	if (has_shadow(view) && !append_shadow(view, &ctx, ctx.opacity)) return false;
 	if (has_background(view) && !append_background(view, &ctx, ctx.opacity)) return false;
 
@@ -864,30 +1048,153 @@ static bool draw_layers(const View *view, ViewDrawContext ctx) {
 	return !scroll || scroll_view_draw_bars(scroll, &own); // 滚动条固定不动，显示在内容上面
 }
 
-bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
-	float opacity = ctx->opacity * SDL_clamp(view->opacity, 0.0f, 1.0f);
-	if (opacity <= 0) return true;
+// 焦点框在最上面，不受自身裁剪影响。
+static bool draw_layers(const View *view, ViewDrawContext ctx) {
+	return draw_below_ring(view, ctx) && focus_draw_ring(view, &ctx);
+}
 
+// Metal 纹理最大为 16384，四周还要各留一个像素。
+#define MAX_LAYER_SIZE 16382
+
+// 离屏绘制的精细程度。放大时提高，文字和边缘保持清晰，缩小时降低以节省内存。
+// 只取 2 的整数次幂，动画过程中不必每帧重新生成字体。略微放大时仍用原尺寸，避免画面突然变化。
+static float get_raster_scale(const View *view, float pixel_scale) {
+	float scale = maxf(SDL_fabsf(view->scale_x), SDL_fabsf(view->scale_y)) / 1.2f;
+	float raster = 1;
+	while (raster < scale && raster < 4) raster *= 2;
+	while (raster / 2 >= scale && raster > 1 / 16.0f) raster /= 2;
+	// 只压扁一个方向时，另一个方向可能超出纹理的最大尺寸。
+	float longest = maxf(view->width, view->height) * pixel_scale;
+	while (longest * raster > MAX_LAYER_SIZE && raster > 1 / 16.0f) raster /= 2;
+	return raster;
+}
+
+// 先按没有旋转和缩放的样子画到离屏纹理，再把纹理贴到变换后的位置。
+static bool draw_transformed(const View *view, const ViewDrawContext *ctx, float opacity) {
+	SDL_Rect visible;
+	if (view->scale_x == 0 || view->scale_y == 0 || !SDL_GetRectIntersection(&ctx->clip, &ctx->limit, &visible)) return true;
 	ViewDrawContext inner = *ctx;
-	inner.opacity = opacity;
-	if (view->opacity >= 1 || count_layers(view) < 2) return draw_layers(view, inner);
-
-	// 有重叠的半透明子树先按不透明画好，再整体叠加。外层的圆角裁剪在叠加时处理。
-	RenderList *list = &ctx->renderer->list;
-	if (!render_list_begin_group(list, opacity, ctx->clip, ctx->mask)) return false;
+	inner.scale *= get_raster_scale(view, ctx->scale);
 	inner.opacity = 1;
 	inner.mask = 0;
+	inner.transformed = true;
+
+	// 可见区域反向换算到变换之前，只绘制这个范围。
+	SDL_FPoint center = {
+		view->x + ctx->offset_x + view->width / 2, view->y + ctx->offset_y + view->height / 2
+	};
+	SDL_FPoint corners[4];
+	for (int i = 0; i < 4; i++) {
+		SDL_FPoint delta = view_to_local_delta(view, (SDL_FPoint){
+			(float)(visible.x + (i & 1 ? visible.w : 0)) / ctx->scale - center.x,
+			(float)(visible.y + (i & 2 ? visible.h : 0)) / ctx->scale - center.y
+		});
+		corners[i] = (SDL_FPoint){(center.x + delta.x) * inner.scale, (center.y + delta.y) * inner.scale};
+	}
+	SDL_FRect area = get_bounds(corners);
+	const float half = MAX_LAYER_SIZE / 2;
+	SDL_FPoint middle = {SDL_roundf(center.x * inner.scale), SDL_roundf(center.y * inner.scale)};
+	int x0 = (int)SDL_floorf(maxf(area.x, middle.x - half)), y0 = (int)SDL_floorf(maxf(area.y, middle.y - half));
+	int x1 = (int)SDL_ceilf(minf(area.x + area.w, middle.x + half));
+	int y1 = (int)SDL_ceilf(minf(area.y + area.h, middle.y + half));
+	inner.clip = inner.limit = (SDL_Rect){x0, y0, SDL_max(0, x1 - x0), SDL_max(0, y1 - y0)};
+	if (SDL_RectEmpty(&inner.clip)) return true;
+
+	RenderList *list = &ctx->renderer->list;
+	RenderGroup info = {.opacity = opacity, .scale = inner.scale, .transformed = true, .in_transform = true};
+	if (!render_list_begin_group(list, info, ctx->clip, ctx->mask)) return false;
 	if (!draw_layers(view, inner)) return false; // 出错后整个列表都会清空
-	render_list_end_group(list);
+
+	Uint32 first = list->vertex_count;
+	TextVertex *vertices = render_list_add_vertices(list, 6);
+	if (!vertices) return false;
+	RenderGroup *group = &list->groups[list->current_group - 1];
+	group->first_vertex = first;
+	if (!SDL_RectEmpty(&group->bounds)) {
+		// 四周留出一圈透明像素，旋转后的边缘才是平滑的。
+		group->bounds.x--;
+		group->bounds.y--;
+		group->bounds.w += 2;
+		group->bounds.h += 2;
+	}
+	const int order[6] = {0, 1, 2, 2, 1, 3};
+	for (int i = 0; i < 4; i++) {
+		SDL_FPoint delta = to_parent_delta(view, (SDL_FPoint){
+			(float)(group->bounds.x + (i & 1 ? group->bounds.w : 0)) / inner.scale - center.x,
+			(float)(group->bounds.y + (i & 2 ? group->bounds.h : 0)) / inner.scale - center.y
+		});
+		corners[i] = (SDL_FPoint){center.x + delta.x, center.y + delta.y};
+	}
+	// 直角旋转和镜像时每个像素一一对应，对齐后与没有变换时一样清晰。
+	float cosine, sine;
+	get_rotation(view, &cosine, &sine);
+	if ((cosine == 0 || sine == 0) && SDL_fabsf(view->scale_x) * ctx->scale == inner.scale &&
+	    SDL_fabsf(view->scale_y) * ctx->scale == inner.scale) {
+		float dx = SDL_roundf(corners[0].x * ctx->scale) / ctx->scale - corners[0].x;
+		float dy = SDL_roundf(corners[0].y * ctx->scale) / ctx->scale - corners[0].y;
+		for (int i = 0; i < 4; i++) {
+			corners[i].x += dx;
+			corners[i].y += dy;
+		}
+	}
+	for (int i = 0; i < 6; i++) {
+		vertices[i] = (TextVertex){
+			.pos = corners[order[i]], .uv = {(float)(order[i] & 1), (float)(order[i] >> 1)}, .color = {1, 1, 1, opacity}
+		};
+	}
+	SDL_FRect covered = get_bounds(corners);
+	covered = (SDL_FRect){covered.x * ctx->scale, covered.y * ctx->scale, covered.w * ctx->scale, covered.h * ctx->scale};
+	render_list_end_group(list, &covered);
 	return true;
 }
 
-bool view_update(View *root, Uint64 now) {
-	if (!root) return false;
-	bool changed = root->update && root->update(root, now);
-	for (View *child = root->first_child; child; child = child->next_sibling)
-		changed |= view_update(child, now);
+bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
+	float own = SDL_clamp(view->opacity, 0.0f, 1.0f);
+	if (view->type == VIEW_TYPE_BUTTON) own *= button_get_opacity(TO_VIEW(view, Button));
+	float opacity = ctx->opacity * own;
+	if (opacity <= 0) return true;
+	if (has_transform(view)) return draw_transformed(view, ctx, opacity);
+
+	ViewDrawContext inner = *ctx;
+	inner.opacity = opacity;
+	if (own >= 1 || count_layers(view) < 2) return draw_layers(view, inner);
+
+	// 有重叠的半透明子树先按不透明画好，再整体叠加。外层的圆角裁剪在叠加时处理。
+	RenderList *list = &ctx->renderer->list;
+	RenderGroup group = {.opacity = opacity, .scale = ctx->scale, .in_transform = ctx->transformed};
+	if (!render_list_begin_group(list, group, ctx->clip, ctx->mask)) return false;
+	inner.opacity = 1;
+	inner.mask = 0;
+	if (!draw_layers(view, inner)) return false; // 出错后整个列表都会清空
+	render_list_end_group(list, NULL);
+	return true;
+}
+
+static bool update_tree(View *view, Uint64 now, Uint64 *next) {
+	bool changed = view->update && view->update(view, now, next);
+	for (View *child = view->first_child; child; child = child->next_sibling)
+		changed |= update_tree(child, now, next);
 	return changed;
+}
+
+bool view_update(View *root, Uint64 now, Uint64 *next) {
+	*next = VIEW_UPDATE_NEVER;
+	return root && update_tree(root, now, next);
+}
+
+// 输入法只在有输入框等待输入时打开，否则按键会被它拦截。
+static void update_text_input(Renderer *renderer) {
+	if (!renderer->window) return;
+	bool wanted = renderer->text_input.wanted;
+	if (wanted) {
+		SDL_FRect area = renderer->text_input.area;
+		SDL_Rect rect = {(int)area.x, (int)area.y, (int)SDL_ceilf(area.w), (int)SDL_ceilf(area.h)};
+		SDL_SetTextInputArea(renderer->window, &rect, 0);
+	}
+	if (wanted == renderer->text_input.started) return;
+	renderer->text_input.started = wanted;
+	if (wanted) SDL_StartTextInput(renderer->window);
+	else SDL_StopTextInput(renderer->window);
 }
 
 bool view_prepare_draw(const View *root, Renderer *renderer) {
@@ -898,9 +1205,13 @@ bool view_prepare_draw(const View *root, Renderer *renderer) {
 		.opacity = 1.0f,
 		.clip = {0, 0, 1 << 24, 1 << 24} // 提交时再与实际窗口求交
 	};
+	ctx.limit = ctx.clip;
+	if (renderer->window) SDL_GetWindowSizeInPixels(renderer->window, &ctx.limit.w, &ctx.limit.h);
 	renderer_reset_list(renderer);
+	renderer->text_input.wanted = false;
 	bool ok = ctx.scale > 0 && view_draw_tree(root, &ctx);
 	renderer_finish_list(renderer, ok);
+	update_text_input(renderer);
 	return ok;
 }
 
@@ -930,18 +1241,18 @@ static void view_draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand b
 	// 裁剪矩形使用窗口坐标，换算到当前渲染目标。
 	SDL_Rect clip;
 	if (!SDL_GetRectIntersection(&batch.clip, &frame->region, &clip)) return;
-	if (group && !SDL_GetRectIntersection(&clip, &group->region, &clip)) return;
+	if (group && !group->texture) return;
+	if (group && !group->transformed && !SDL_GetRectIntersection(&clip, &group->region, &clip)) return;
 	clip.x -= frame->region.x;
 	clip.y -= frame->region.y;
 	SDL_SetGPUScissor(pass, &clip);
 
 	const SDL_Rect *region = &frame->region;
-	float scale_x = (float)frame->width / (float)frame->viewport.w;
-	float scale_y = (float)frame->height / (float)frame->viewport.h;
+	float scale_x = frame->unit.x, scale_y = frame->unit.y;
 	ScreenUniform screen = {
 		.origin = {(float)region->x * scale_x, (float)region->y * scale_y},
 		.size = {(float)region->w * scale_x, (float)region->h * scale_y},
-		.first_instance = batch.first
+		.first_instance = group ? group->first_vertex : batch.first
 	};
 	SDL_PushGPUVertexUniformData(cmd, 0, &screen, sizeof screen);
 	FrameUniform uniform = {
@@ -969,11 +1280,16 @@ static void view_draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand b
 		texture.sampler = r->image_sampler;
 	} else if (group) {
 		texture.texture = group->texture;
-		vertices = 3;
+		vertices = group->transformed ? 6 : 3;
 	}
-	SDL_BindGPUGraphicsPipeline(pass, r->pipelines[r->deep_color][batch.kind]);
+	DrawKind kind = batch.kind;
+	if (group && group->transformed) {
+		kind = DRAW_IMAGE; // 旋转和缩放后需要过滤，与普通图片相同
+		texture.sampler = r->image_sampler;
+	}
+	SDL_BindGPUGraphicsPipeline(pass, r->pipelines[r->deep_color][kind]);
 	SDL_BindGPUVertexStorageBuffers(pass, 0, &buffer, 1);
-	SDL_BindGPUFragmentStorageBuffers(pass, 0, &r->clip_buffer, 1);
+	SDL_BindGPUFragmentStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
 	if (texture.texture) SDL_BindGPUFragmentSamplers(pass, 0, &texture, 1);
 	SDL_DrawGPUPrimitives(pass, vertices, instances, 0, 0);
 }
@@ -994,7 +1310,7 @@ static bool view_draw_groups(Renderer *r, RenderFrame *frame) {
 	for (Uint32 i = r->list.group_count; i-- > 0;) {
 		const RenderGroup *group = &r->list.groups[i];
 		if (!group->texture) continue;
-		if (!renderer_begin_pass(frame, group->texture, group->region, (SDL_FColor){0})) return false;
+		if (!renderer_begin_pass(frame, group->texture, group->region, group->scale, (SDL_FColor){0})) return false;
 		view_draw_range(r, frame, group->begin, group->end);
 		renderer_end_pass(frame);
 	}
@@ -1008,7 +1324,7 @@ static bool view_draw_frame(Renderer *r, RenderFrame *frame) {
 
 	const SDL_FColor clear = {0.78f, 0.84f, 0.92f, 1.0f};
 	SDL_GPUTexture *canvas = renderer_get_canvas(r, frame);
-	if (!canvas || !renderer_begin_pass(frame, canvas, frame->viewport, clear)) return false;
+	if (!canvas || !renderer_begin_pass(frame, canvas, frame->viewport, 0, clear)) return false;
 	if (from_list) {
 		view_draw_range(r, frame, 0, r->list.command_count);
 	} else {

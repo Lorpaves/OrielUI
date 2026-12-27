@@ -6,16 +6,22 @@
 struct FrameClock {
 	SDL_Mutex *mutex;
 	SDL_Condition *condition;
-	Uint64 ticks; // 已发生的刷新次数
-	Uint64 time;  // 最近一次刷新的时间
+	Uint64 ticks;   // 已发生的刷新次数
+	Uint64 time;    // 最近一次刷新的时间
+	int idle_ticks; // 上次等待之后经过的刷新次数，画面静止一段时间后暂停节拍
+	bool paused;
 	CGDirectDisplayID display;
 	void *source; // FrameClockSource，由 ARC 之外的计数持有
 };
 
+enum { MAX_IDLE_TICKS = 10 };
+
 @interface FrameClockSource : NSObject {
 	FrameClock *_clock;
 	NSScreen *_screen;
-	SDL_AtomicInt _stopped;
+	NSThread *_thread;
+	CADisplayLink *_link;
+	bool _stopped;
 	dispatch_semaphore_t _finished;
 }
 @end
@@ -26,24 +32,27 @@ struct FrameClock {
 	_clock = clock;
 	_screen = screen;
 	_finished = dispatch_semaphore_create(0);
-	NSThread *thread = [[NSThread alloc] initWithTarget:self selector:@selector(run) object:nil];
-	thread.qualityOfService = NSQualityOfServiceUserInteractive;
-	[thread start];
+	_thread = [[NSThread alloc] initWithTarget:self selector:@selector(run) object:nil];
+	_thread.qualityOfService = NSQualityOfServiceUserInteractive;
+	[_thread start];
 	return self;
 }
 
 - (void)run {
 	@autoreleasepool {
-		CADisplayLink *link = [_screen displayLinkWithTarget:self selector:@selector(tick:)];
+		_link = [_screen displayLinkWithTarget:self selector:@selector(tick:)];
 		float fastest = (float)SDL_max(60, _screen.maximumFramesPerSecond);
-		link.preferredFrameRateRange = CAFrameRateRangeMake(60, fastest, fastest);
-		[link addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode];
-		while (!SDL_GetAtomicInt(&_stopped)) {
+		_link.preferredFrameRateRange = CAFrameRateRangeMake(60, fastest, fastest);
+		NSRunLoop *loop = NSRunLoop.currentRunLoop;
+		[_link addToRunLoop:loop forMode:NSDefaultRunLoopMode];
+		[loop addPort:[NSPort port] forMode:NSDefaultRunLoopMode]; // 节拍暂停时线程继续休眠，不会退出
+		while (!_stopped) {
 			@autoreleasepool {
-				[NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+				[loop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantFuture];
 			}
 		}
-		[link invalidate];
+		[_link invalidate];
+		_link = nil;
 	}
 	dispatch_semaphore_signal(_finished);
 }
@@ -55,12 +64,25 @@ struct FrameClock {
 	SDL_LockMutex(_clock->mutex);
 	_clock->time = now > offset ? now - offset : now;
 	_clock->ticks++;
+	if (++_clock->idle_ticks > MAX_IDLE_TICKS) _clock->paused = link.paused = YES;
 	SDL_SignalCondition(_clock->condition);
 	SDL_UnlockMutex(_clock->mutex);
 }
 
+- (void)unpause {
+	_link.paused = NO;
+}
+
+- (void)markStopped {
+	_stopped = true;
+}
+
+- (void)resume {
+	[self performSelector:@selector(unpause) onThread:_thread withObject:nil waitUntilDone:NO];
+}
+
 - (void)stop {
-	SDL_SetAtomicInt(&_stopped, 1);
+	[self performSelector:@selector(markStopped) onThread:_thread withObject:nil waitUntilDone:NO];
 	dispatch_semaphore_wait(_finished, DISPATCH_TIME_FOREVER);
 }
 @end
@@ -104,6 +126,7 @@ Uint64 frame_clock_wait(FrameClock *clock, SDL_Window *window) {
 		if (!clock->source || display != clock->display) {
 			stop_source(clock);
 			clock->display = display;
+			clock->paused = false;
 			clock->source = (void *)CFBridgingRetain([[FrameClockSource alloc] initWithClock:clock screen:screen]);
 		}
 	}
@@ -111,6 +134,11 @@ Uint64 frame_clock_wait(FrameClock *clock, SDL_Window *window) {
 	// 已经错过的刷新不补，否则一次刷新内会提交两帧，多出的一帧会一直留在队列里，延迟不再恢复。
 	// 屏幕休眠时没有节拍，超时后继续。
 	Uint64 seen = clock->ticks;
+	clock->idle_ticks = 0;
+	if (clock->paused) {
+		clock->paused = false;
+		[(__bridge FrameClockSource *)clock->source resume];
+	}
 	while (clock->ticks == seen && SDL_WaitConditionTimeout(clock->condition, clock->mutex, 100)) {}
 	Uint64 time = clock->ticks != seen ? clock->time : SDL_GetTicksNS();
 	SDL_UnlockMutex(clock->mutex);

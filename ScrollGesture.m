@@ -34,7 +34,7 @@ static void push_gesture(NSEvent *event) {
 	if (!window) return;
 	NSPoint point = [event.window.contentView convertPoint:event.locationInWindow fromView:nil];
 	double age = NSProcessInfo.processInfo.systemUptime - event.timestamp;
-	float unit = event.hasPreciseScrollingDeltas ? 1 : 40; // 普通滚轮以行为单位
+	float unit = event.hasPreciseScrollingDeltas ? 1 : 10; // 普通滚轮以行为单位，NSScrollView 每行滚动 10
 	Uint32 index = queue_count++ % QUEUE_SIZE;
 	queue[index] = (ScrollGesture){
 		.phase = get_phase(event),
@@ -52,22 +52,28 @@ void scroll_gesture_init(void) {
 	initialized = true;
 	// SDL 在应用启动完成时按这个选项写入系统设置，可能早于或晚于这里，两处都要设置。
 	SDL_SetHint(SDL_HINT_MAC_SCROLL_MOMENTUM, "1");
+	event_type = SDL_RegisterEvents(1);
 	@autoreleasepool {
 		[NSUserDefaults.standardUserDefaults registerDefaults:@{@"AppleMomentumScrollSupported": @YES}];
+		// 接上或断开鼠标时，系统会切换滚动条是否始终显示。发送一个空事件，让休眠中的主循环醒来更新。
+		[NSNotificationCenter.defaultCenter addObserverForName:NSPreferredScrollerStyleDidChangeNotification
+			object:nil queue:nil usingBlock:^(NSNotification *notification) {
+				(void)notification;
+				SDL_Event event = {.user = {.type = event_type, .code = -1}};
+				SDL_PushEvent(&event);
+			}];
 	}
 }
 
 bool scroll_gesture_from_event(const SDL_Event *event, ScrollGesture *gesture) {
-	if (!event_type) {
-		event_type = SDL_RegisterEvents(1);
-		if (event_type) {
-			monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^(NSEvent *received) {
-				push_gesture(received);
-				return received;
-			}];
-		}
+	scroll_gesture_init();
+	if (!monitor && event_type) {
+		monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^(NSEvent *received) {
+			push_gesture(received);
+			return received;
+		}];
 	}
-	if (!event_type || event->type != event_type) return false;
+	if (!event_type || event->type != event_type || event->user.code < 0) return false;
 	*gesture = queue[event->user.code];
 	return true;
 }

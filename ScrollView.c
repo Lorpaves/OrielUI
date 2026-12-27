@@ -16,7 +16,8 @@
 #define BAR_HOLD_TIME 0.5
 #define BAR_FADE_TIME 0.25
 #define BAR_EXPAND_TIME 0.15
-#define WHEEL_SPEED 18.0f        // 滚轮平滑移动的快慢
+#define PAGE_SPEED 18.0f         // 点按滚动条翻页时移动的快慢
+#define REVEAL_MARGIN 8.0f       // 滚动到某个子视图时，四周多露出一些
 
 // MARK: ---Axis---
 static float get_max(const ScrollAxis *axis) {
@@ -91,7 +92,7 @@ static bool update_axis(ScrollAxis *axis, double time, float elapsed) {
 			axis->animating = false;
 			axis->position = axis->target;
 		} else {
-			axis->position += distance * (1 - SDL_expf(-WHEEL_SPEED * elapsed));
+			axis->position += distance * (1 - SDL_expf(-PAGE_SPEED * elapsed));
 		}
 		changed |= distance != 0;
 	}
@@ -174,16 +175,19 @@ static SDL_FPoint sample_offset(const ScrollView *scroll, double time) {
 }
 
 // MARK: ---LifeCycle---
+static void SDLCALL scroll_view_handle_pointer(View *view, PointerEvent *event);
+
 static void show_bars(ScrollView *scroll, double time) {
 	scroll->bar_alpha = 1;
 	scroll->bar_hide_time = time + BAR_HOLD_TIME;
 }
 
-static bool SDLCALL scroll_view_update(View *view, Uint64 now) {
+static bool SDLCALL scroll_view_update(View *view, Uint64 now, Uint64 *next) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
 	double time = (double)now / SDL_NS_PER_SECOND;
-	// 间隔过长（如窗口曾经最小化）时不跳跃。
-	float elapsed = scroll->update_time > 0 ? (float)SDL_clamp(time - scroll->update_time, 0.0, 0.05) : 0;
+	// 静止时不会更新，恢复后的第一帧按正常的间隔计算，动画才不会一开始就跳一大步。
+	float elapsed = (float)SDL_max(0.0, time - scroll->update_time);
+	if (elapsed > 0.05f) elapsed = 1 / 60.0f;
 	scroll->update_time = time;
 	adjust_latency(scroll, time);
 	// 手势和回弹使用同一个稍早的时刻，从跟随手指过渡到回弹时不会跳动。
@@ -201,9 +205,21 @@ static bool SDLCALL scroll_view_update(View *view, Uint64 now) {
 	float alpha = scroll->bar_alpha;
 	if (time > scroll->bar_hide_time)
 		alpha = SDL_max(0.0f, 1 - (float)((time - scroll->bar_hide_time) / BAR_FADE_TIME));
-	if (scroll_get_preferences().bars_always_visible) alpha = 1;
+	bool always_visible = scroll_get_preferences().bars_always_visible;
+	if (always_visible) alpha = 1;
 	bool faded = alpha != scroll->bar_alpha;
 	scroll->bar_alpha = alpha;
+
+	// 手指停下后，显示的位置还要一小段时间才追上。
+	bool settling = scroll->sample_count &&
+		time - scroll->samples[scroll->sample_count - 1].time < EVENT_TIMEOUT + scroll->latency;
+	bool expanding = x->expansion != (x->hovered || x->dragging) || y->expansion != (y->hovered || y->dragging);
+	if (settling || expanding || x->snapping || y->snapping || x->animating || y->animating) {
+		view_request_update(next, now);
+	} else if (alpha > 0 && !active && !always_visible) {
+		// 滚动条到时间才开始淡出，之前不需要更新。
+		view_request_update(next, SDL_max(now, (Uint64)(scroll->bar_hide_time * SDL_NS_PER_SECOND) + 1));
+	}
 	return moved || faded;
 }
 
@@ -219,11 +235,14 @@ void scroll_view_init(ScrollView *scroll) {
 	scroll->base.axis = AXIS_VERTICAL;
 	scroll->base.sizing_rule_horizontal = scroll->base.sizing_rule_vertical = SIZING_RULE_GROW;
 	scroll->base.update = scroll_view_update;
+	scroll->base.handle_pointer = scroll_view_handle_pointer;
 }
 
 ScrollView *scroll_view_create(void) {
 	ScrollView *scroll = calloc(1, sizeof(ScrollView));
-	if (scroll) scroll_view_init(scroll);
+	if (!scroll) return NULL;
+	scroll_view_init(scroll);
+	scroll->base.allocated = true;
 	return scroll;
 }
 
@@ -262,42 +281,80 @@ bool scroll_view_scroll_to(ScrollView *scroll, float x, float y) {
 	return before.x != after.x || before.y != after.y;
 }
 
+static void animate_to(ScrollView *scroll, ScrollAxis *axis, float target) {
+	jump_to(axis, axis->position);
+	axis->target = clamp_position(axis, target);
+	axis->animating = true;
+	scroll->ignore_momentum = true;
+	reset_samples(scroll);
+}
+
+static float reveal_axis(ScrollView *scroll, ScrollAxis *axis, bool enabled, float start, float length) {
+	float from = axis->animating ? axis->target : axis->position;
+	if (!enabled || axis->viewport <= 0) return from;
+	float target = SDL_max(from, start + length + REVEAL_MARGIN - axis->viewport);
+	target = clamp_position(axis, SDL_min(target, start - REVEAL_MARGIN));
+	if (target != from) {
+		animate_to(scroll, axis, target);
+		show_bars(scroll, (double)SDL_GetTicksNS() / SDL_NS_PER_SECOND);
+	}
+	return target;
+}
+
+SDL_FPoint scroll_view_reveal(ScrollView *scroll, SDL_FRect rect) {
+	return (SDL_FPoint){
+		reveal_axis(scroll, &scroll->x, scroll->horizontal, rect.x - scroll->base.x, rect.w),
+		reveal_axis(scroll, &scroll->y, scroll->vertical, rect.y - scroll->base.y, rect.h)
+	};
+}
+
 // MARK: ---Gesture---
 static ScrollView *as_scroll_view(View *view) {
 	return view->type == VIEW_TYPE_SCROLL ? TO_VIEW(view, ScrollView) : NULL;
 }
 
-static bool contains(const View *view, float x, float y) {
-	return x >= view->x && x < view->x + view->width && y >= view->y && y < view->y + view->height;
-}
-
 typedef struct Target {
+	ScrollView *scroll;
 	bool vertical;
 	float delta;
-	ScrollView *movable;   // 最内层还能继续滚动的
-	ScrollView *innermost; // 最内层内容超出的，都到头时由它回弹
 } Target;
 
-// (x, y) 为 view 所在的布局坐标。返回该位置是否落在 view 或它的子视图上。
-static bool find_target(View *view, float x, float y, Target *target) {
-	if (view->opacity <= 0) return false;
-	bool inside = contains(view, x, y);
+typedef struct Targets {
+	Target movable;   // 最内层还能继续滚动的
+	Target innermost; // 最内层内容超出的，都到头时由它回弹
+} Targets;
+
+// point 和 delta 使用父视图的坐标。返回该位置是否落在 view 或它的子视图上。
+static bool find_target(View *view, SDL_FPoint point, SDL_FPoint delta, Targets *targets) {
+	if (view_is_hidden(view)) return false;
+	point = view_to_local(view, point);
+	delta = view_to_local_delta(view, delta);
+	bool inside = view_contains(view, point);
 	if (!inside && view->clip_to_bounds) return false;
 	ScrollView *scroll = as_scroll_view(view);
 	SDL_FPoint offset = scroll ? scroll_view_get_offset(scroll) : (SDL_FPoint){0};
+	SDL_FPoint inner = {point.x + offset.x, point.y + offset.y};
 	// 后添加的子视图显示在上面，优先处理。
 	bool hit = false;
 	for (View *child = view->last_child; child && !hit; child = child->prev_sibling)
-		hit = find_target(child, x + offset.x, y + offset.y, target);
+		hit = find_target(child, inner, delta, targets);
 	if (inside && scroll) {
-		const ScrollAxis *axis = target->vertical ? &scroll->y : &scroll->x;
-		bool enabled = target->vertical ? scroll->vertical : scroll->horizontal;
+		Target target = {.scroll = scroll, .vertical = SDL_fabsf(delta.y) >= SDL_fabsf(delta.x)};
+		target.delta = target.vertical ? delta.y : delta.x;
+		const ScrollAxis *axis = target.vertical ? &scroll->y : &scroll->x;
+		bool enabled = target.vertical ? scroll->vertical : scroll->horizontal;
 		if (enabled && get_max(axis) > 0) {
-			if (!target->innermost) target->innermost = scroll;
-			if (!target->movable && can_scroll(axis, enabled, target->delta)) target->movable = scroll;
+			if (!targets->innermost.scroll) targets->innermost = target;
+			if (!targets->movable.scroll && can_scroll(axis, enabled, target.delta)) targets->movable = target;
 		}
 	}
 	return hit || inside;
+}
+
+// 把窗口中的位移换算到 view 内部，依次经过每一层祖先的旋转和缩放。
+static SDL_FPoint get_local_delta(const View *view, SDL_FPoint delta) {
+	if (view->parent) delta = get_local_delta(view->parent, delta);
+	return view_to_local_delta(view, delta);
 }
 
 static ScrollView *find_tracking(View *view) {
@@ -336,24 +393,22 @@ static void release(ScrollView *scroll, double time) {
 	}
 }
 
-static bool handle_wheel(View *root, const ScrollGesture *gesture, Target *target) {
-	find_target(root, gesture->x, gesture->y, target);
-	ScrollView *scroll = target->movable; // 普通滚轮不回弹
-	if (!scroll) return false;
-	ScrollAxis *axis = target->vertical ? &scroll->y : &scroll->x;
-	float from = axis->animating ? axis->target : axis->position;
-	jump_to(axis, axis->position);
-	axis->target = clamp_position(axis, from + target->delta);
-	axis->animating = true;
-	reset_samples(scroll);
-	show_bars(scroll, gesture->time);
+static bool handle_wheel(View *root, const ScrollGesture *gesture) {
+	Targets targets = {0};
+	find_target(root, (SDL_FPoint){gesture->x, gesture->y}, (SDL_FPoint){gesture->dx, gesture->dy}, &targets);
+	Target target = targets.movable; // 与 NSScrollView 一致，普通滚轮立即移动，到头不回弹
+	if (!target.scroll) return false;
+	ScrollAxis *axis = target.vertical ? &target.scroll->y : &target.scroll->x;
+	jump_to(axis, (axis->animating ? axis->target : axis->position) + target.delta);
+	reset_samples(target.scroll);
+	show_bars(target.scroll, gesture->time);
 	return true;
 }
 
 bool scroll_view_handle_gesture(View *root, const ScrollGesture *gesture) {
-	Target target = {.vertical = SDL_fabsf(gesture->dy) >= SDL_fabsf(gesture->dx)};
-	target.delta = target.vertical ? gesture->dy : gesture->dx;
-	if (gesture->phase == SCROLL_PHASE_WHEEL) return target.delta != 0 && handle_wheel(root, gesture, &target);
+	SDL_FPoint moved = {gesture->dx, gesture->dy};
+	bool still = moved.x == 0 && moved.y == 0;
+	if (gesture->phase == SCROLL_PHASE_WHEEL) return !still && handle_wheel(root, gesture);
 
 	ScrollView *scroll = find_tracking(root);
 	if (gesture->phase == SCROLL_PHASE_BEGAN) {
@@ -367,13 +422,15 @@ bool scroll_view_handle_gesture(View *root, const ScrollGesture *gesture) {
 		}
 	}
 	if (!scroll && (gesture->phase == SCROLL_PHASE_BEGAN || gesture->phase == SCROLL_PHASE_CHANGED)) {
-		find_target(root, gesture->x, gesture->y, &target);
-		if (target.delta == 0) {
+		Targets targets = {0};
+		find_target(root, (SDL_FPoint){gesture->x, gesture->y}, moved, &targets);
+		if (still) {
 			// 只是把手指放上，先显示滚动条。
-			if (target.innermost) show_bars(target.innermost, gesture->time);
-			return target.innermost != NULL;
+			if (targets.innermost.scroll) show_bars(targets.innermost.scroll, gesture->time);
+			return targets.innermost.scroll != NULL;
 		}
-		scroll = target.movable ? target.movable : target.innermost;
+		Target target = targets.movable.scroll ? targets.movable : targets.innermost;
+		scroll = target.scroll;
 		if (!scroll) return false;
 		begin_gesture(scroll, gesture->time);
 		scroll->tracking = true;
@@ -390,7 +447,8 @@ bool scroll_view_handle_gesture(View *root, const ScrollGesture *gesture) {
 	bool momentum = gesture->phase == SCROLL_PHASE_MOMENTUM || gesture->phase == SCROLL_PHASE_MOMENTUM_ENDED;
 	if (!momentum || !scroll->ignore_momentum) {
 		ScrollAxis *axis = scroll->tracking_vertical ? &scroll->y : &scroll->x;
-		float delta = scroll->tracking_vertical ? gesture->dy : gesture->dx;
+		SDL_FPoint local = get_local_delta(&scroll->base, moved);
+		float delta = scroll->tracking_vertical ? local.y : local.x;
 		double elapsed = gesture->time - scroll->event_time;
 		if (delta != 0) axis->velocity = elapsed > 0 && elapsed < 0.1 ? delta / (float)elapsed : 0;
 		scroll->event_time = gesture->time;
@@ -457,12 +515,6 @@ bool scroll_view_draw_bars(const ScrollView *scroll, ViewDrawContext *ctx) {
 	return draw_bar(scroll, false, ctx) && draw_bar(scroll, true, ctx);
 }
 
-typedef struct Pointer {
-	Uint32 type; // SDL 事件类型
-	double time;
-	bool consumed, changed;
-} Pointer;
-
 static void drag_bar(ScrollView *scroll, bool vertical, float point) {
 	ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
 	float start, length;
@@ -472,76 +524,67 @@ static void drag_bar(ScrollView *scroll, bool vertical, float point) {
 	reset_samples(scroll);
 }
 
-// (x, y) 为 view 所在的布局坐标。滚动条显示在子视图上面，优先处理。
-// visible 表示该位置没有被外层裁剪掉。
-static void handle_pointer(View *view, float x, float y, bool visible, Pointer *pointer) {
-	ScrollView *scroll = as_scroll_view(view);
-	SDL_FPoint offset = {0};
-	for (int i = 0; scroll && i < 2; i++) {
-		bool vertical = i == 1;
-		ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
-		float point = vertical ? y - view->y : x - view->x;
-		float distance = vertical ? view->x + view->width - x : view->y + view->height - y;
-		float start, length;
-		scroll_view_get_bar(scroll, vertical, &start, &length);
-		bool over = visible && !pointer->consumed && contains(view, x, y) && distance <= BAR_LANE &&
-			length > 0 && scroll->shows_bars && scroll->bar_alpha > 0;
-		if (pointer->type == SDL_EVENT_MOUSE_BUTTON_UP && axis->dragging) {
-			axis->dragging = false;
-			pointer->changed = true;
-		}
-		if (pointer->type == SDL_EVENT_MOUSE_MOTION && axis->dragging) {
-			drag_bar(scroll, vertical, point);
-			pointer->changed = pointer->consumed = true;
-		} else if (pointer->type == SDL_EVENT_MOUSE_BUTTON_DOWN && over) {
-			pointer->changed = pointer->consumed = true;
-			scroll->ignore_momentum = true;
-			if (point >= start && point < start + length) {
-				axis->dragging = true;
-				axis->grab = point - start;
-			} else if (scroll_get_preferences().click_jumps) {
-				axis->dragging = true;
-				axis->grab = length / 2;
-				drag_bar(scroll, vertical, point);
-			} else {
-				float from = axis->animating ? axis->target : axis->position;
-				jump_to(axis, axis->position);
-				axis->target = clamp_position(axis, from + (point < start ? -axis->viewport : axis->viewport));
-				axis->animating = true;
-				reset_samples(scroll);
-			}
-		}
-		pointer->changed |= axis->hovered != over;
-		axis->hovered = over;
-		if (over) {
-			pointer->consumed = true;
-			show_bars(scroll, pointer->time);
-		}
-	}
-	if (scroll) offset = scroll_view_get_offset(scroll);
-	if (view->clip_to_bounds && !contains(view, x, y)) visible = false;
-	for (View *child = view->last_child; child; child = child->prev_sibling)
-		handle_pointer(child, x + offset.x, y + offset.y, visible, pointer);
+static bool has_bar_at(const ScrollView *scroll, bool vertical, SDL_FPoint point) {
+	const View *view = &scroll->base;
+	if (!scroll->shows_bars || scroll->bar_alpha <= 0 || !view_contains(view, point)) return false;
+	float distance = vertical ? view->x + view->width - point.x : view->y + view->height - point.y;
+	float start, length;
+	scroll_view_get_bar(scroll, vertical, &start, &length);
+	return length > 0 && distance <= BAR_LANE;
 }
 
-bool scroll_view_handle_event(View *root, const SDL_Event *event) {
-	ScrollGesture gesture;
-	if (scroll_gesture_from_event(event, &gesture)) return scroll_view_handle_gesture(root, &gesture);
+bool scroll_view_has_bar_at(const ScrollView *scroll, SDL_FPoint point) {
+	return has_bar_at(scroll, false, point) || has_bar_at(scroll, true, point);
+}
 
-	Pointer pointer = {.type = event->type, .time = (double)SDL_GetTicksNS() / SDL_NS_PER_SECOND};
-	float x, y;
-	if (event->type == SDL_EVENT_MOUSE_MOTION) {
-		x = event->motion.x;
-		y = event->motion.y;
-	} else if ((event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
-			event->button.button == SDL_BUTTON_LEFT) {
-		x = event->button.x;
-		y = event->button.y;
-	} else if (event->type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
-		x = y = -1e6f; // 指针离开窗口，取消悬停
+// 在滚动条上按下：滑块跟随拖动，空白处翻一页或跳到该位置。
+static void press_bar(ScrollView *scroll, bool vertical, float point) {
+	ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
+	float start, length;
+	scroll_view_get_bar(scroll, vertical, &start, &length);
+	scroll->ignore_momentum = true;
+	if (point >= start && point < start + length) {
+		axis->dragging = true;
+		axis->grab = point - start;
+	} else if (scroll_get_preferences().click_jumps) {
+		axis->dragging = true;
+		axis->grab = length / 2;
+		drag_bar(scroll, vertical, point);
 	} else {
-		return false;
+		float from = axis->animating ? axis->target : axis->position;
+		animate_to(scroll, axis, from + (point < start ? -axis->viewport : axis->viewport));
 	}
-	handle_pointer(root, x, y, true, &pointer);
-	return pointer.changed;
+}
+
+static void SDLCALL scroll_view_handle_pointer(View *view, PointerEvent *event) {
+	ScrollView *scroll = TO_VIEW(view, ScrollView);
+	double time = (double)event->time / SDL_NS_PER_SECOND;
+	for (int i = 0; i < 2; i++) {
+		bool vertical = i == 1;
+		ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
+		float point = vertical ? event->y - view->y : event->x - view->x;
+		if (axis->dragging && !event->held) {
+			axis->dragging = false;
+			event->changed = true;
+			show_bars(scroll, time);
+		}
+		// 按住其他视图经过滚动条时，滚动条不响应。
+		bool available = !event->held || event->phase == POINTER_DOWN || axis->hovered || axis->dragging;
+		bool over = available && event->over && !event->handled &&
+			has_bar_at(scroll, vertical, (SDL_FPoint){event->x, event->y});
+		if (axis->dragging && event->phase == POINTER_MOVED) {
+			drag_bar(scroll, vertical, point);
+			event->changed = event->handled = true;
+		} else if (event->phase == POINTER_DOWN && over) {
+			press_bar(scroll, vertical, point);
+			event->changed = true;
+		}
+		event->changed |= axis->hovered != over;
+		if (axis->hovered && !over) show_bars(scroll, time); // 从离开时重新计算淡出的时间
+		axis->hovered = over;
+		if (over) {
+			event->handled = true;
+			show_bars(scroll, time);
+		}
+	}
 }

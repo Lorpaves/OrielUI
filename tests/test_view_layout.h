@@ -567,9 +567,21 @@ static void test_label_draw_layout(void) {
     assert(label.line_nums == 3 && label.lines[1].draw_length == 0);
     assert(label.lines[0].draw_length == SDL_strlen("你好，Metal"));
     assert(label.lines[2].start_index == SDL_strlen("你好，Metal\n\n"));
-    int ink_height = 0;
-    bool measured = TTF_GetStringSize(label.font, "你好，Metal", 0, NULL, &ink_height);
-    assert(measured && label.lines[1].y >= ink_height + label.line_spacing);
+    // 中文字体标称的高度大于实际笔画，与系统一致，不因此增加行高，只要放得下笔画。
+    SDL_Surface *rendered = TTF_RenderText_Blended(label.font, "你好，Metal", 0, (SDL_Color){0, 0, 0, 255});
+    assert(rendered);
+    int ink_top = rendered->h, ink_bottom = 0;
+    for (int y = 0; y < rendered->h; y++) {
+        for (int x = 0; x < rendered->w; x++) {
+            Uint8 r, g, b, a;
+            SDL_ReadSurfacePixel(rendered, x, y, &r, &g, &b, &a);
+            if (!a) continue;
+            ink_top = SDL_min(ink_top, y);
+            ink_bottom = y + 1;
+        }
+    }
+    SDL_DestroySurface(rendered);
+    assert(ink_bottom > ink_top && label.lines[1].y >= (float)(ink_bottom - ink_top) + label.line_spacing);
     assert_float_eq(label.base.height, label.text_height + 7, "padding + measured text height");
     assert_float_eq(panel.height, label.base.height, "parent contains label");
 

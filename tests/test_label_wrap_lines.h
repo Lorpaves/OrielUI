@@ -50,7 +50,7 @@ void run_wrap_text_tests(void) {
         assert(lbl.lines[0].width > 0 && lbl.lines[0].width <= 500.0f);
         ASSERT_FLOAT_EQ(lbl.base.height, (float)line_skip);
 
-        free(lbl.lines);
+        label_deinit(&lbl);
     }
 
     // =========================================================
@@ -82,7 +82,7 @@ void run_wrap_text_tests(void) {
                          + (float)(lbl.line_nums - 1) * lbl.line_spacing;
         ASSERT_FLOAT_EQ(lbl.base.height, expected_h);
 
-        free(lbl.lines);
+        label_deinit(&lbl);
     }
 
     // =========================================================
@@ -120,7 +120,7 @@ void run_wrap_text_tests(void) {
         assert(lbl.line_nums == 4);
         ASSERT_FLOAT_EQ(lbl.base.height, (float)(line_skip * 4));
 
-        free(lbl.lines);
+        label_deinit(&lbl);
     }
 
     // =========================================================
@@ -145,7 +145,7 @@ void run_wrap_text_tests(void) {
         assert(lbl.line_nums == 1);
         ASSERT_FLOAT_EQ(lbl.base.height, (float)line_skip);
 
-        free(lbl.lines);
+        label_deinit(&lbl);
     }
 
     TTF_CloseFont(font);

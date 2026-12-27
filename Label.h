@@ -1,18 +1,10 @@
 #pragma  once
 #include "Font.h"
+#include "TextLayout.h"
 #include "View.h"
 #include <SDL3_ttf/SDL_ttf.h>
 
 typedef struct Label Label ;
-
-typedef struct TextLine {
-	float width;
-	size_t start_index;
-	size_t length;      // 原始 UTF-8 字节数，包括行尾空白
-	size_t draw_length; // 不绘制换行符和行尾空白
-	float y;           // 相对于文字块顶部的偏移
-	float ascent;      // 行顶到基线的距离，混排时取各字体中最大的
-} TextLine ;
 
 typedef struct Label {
 	View base;
@@ -21,8 +13,9 @@ typedef struct Label {
 	TTF_Font *font; // 一般用 label_set_font 设置。也可以借用自己打开的字体，但不会自动带上中文和 emoji
 	SDL_Color text_color;
 
-	int max_lines; // set zero to multiline.
-	TextLine *lines;
+	int max_lines; // set zero to multiline. 超出时最后一行以省略号结尾
+	TextLayout *layout; // 测量结果的缓存
+	const TextLine *lines; // 由 layout 持有
 	int line_nums;
 	float line_spacing;
 	float text_height;

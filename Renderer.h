@@ -9,8 +9,20 @@ typedef struct {
 	float color[4];
 	float corner_radius[4];
 	float border_color[4];
-	float z, border_width, opacity, _pad;
+	float z, border_width, opacity;
+	Uint32 gradient; // 渐变编号，从 1 开始，0 表示使用 color
 } ViewInstance;
+
+enum { GRADIENT_DATA_STOPS = 8 };
+
+// 与 Metal 中的 GradientData 一一对应。
+typedef struct {
+	_Alignas(16) float start[2];
+	float end[2];
+	Uint32 radial, count, _pad[2];
+	float positions[GRADIENT_DATA_STOPS];
+	float colors[GRADIENT_DATA_STOPS][4];
+} GradientData;
 
 typedef struct {
 	_Alignas(16) float rect[4];
@@ -39,11 +51,16 @@ typedef struct {
 
 typedef enum { DRAW_VIEW, DRAW_SHADOW, DRAW_TEXT, DRAW_IMAGE, DRAW_GROUP, DRAW_KIND_COUNT } DrawKind;
 
-// 半透明的子树先画到离屏纹理，再作为一个整体叠加，内部重叠的部分不会互相透出。
+// 半透明、旋转或缩放的子树先画到离屏纹理，再作为一个整体叠加，内部重叠的部分不会互相透出。
 typedef struct {
+	float opacity;
+	float scale;             // 组内每个逻辑单位对应的像素数
+	bool transformed;        // 用顶点指定叠加的位置，否则原位叠加
+	bool in_transform;       // 自身或外层有旋转、缩放，组内坐标与窗口不对应
+
 	Uint32 begin, end;       // 组内命令的范围，紧跟在对应的 DRAW_GROUP 之后
 	Uint32 parent;           // 外层组，编号从 1 开始，0 表示没有
-	float opacity;
+	Uint32 first_vertex;     // transformed 时共 6 个顶点
 	SDL_Rect bounds;         // 组内全部绘制的范围，单位为物理像素
 	SDL_Rect region;         // 纹理实际覆盖的范围，即 bounds 在窗口内的部分
 	SDL_GPUTexture *texture; // 由 Renderer 持有
@@ -65,11 +82,14 @@ typedef struct {
 	ShadowInstance *shadows;
 	TextVertex *vertices; // 文字和图片共用
 	ClipMask *clips;
+	GradientData *gradients;
+	const void *last_gradient; // 最近加入的渐变，连续使用同一个时不重复上传
 	RenderGroup *groups;
 	TTF_Text **lines; // 每行一段或多段文字，保持图集引用直到下一次构建
 	Uint32 vertex_count, vertex_capacity;
 	Uint32 line_count, line_capacity;
 	Uint32 clip_count, clip_capacity;
+	Uint32 gradient_count, gradient_capacity;
 	Uint32 group_count, group_capacity;
 	Uint32 current_group; // 正在构建的组，编号从 1 开始
 	Uint32 merge_start;   // 此前的命令属于已结束的组，不能再合并
@@ -106,11 +126,18 @@ typedef struct Renderer {
 	SDL_GPUBuffer *shadow_buffer;
 	SDL_GPUBuffer *text_buffer;
 	SDL_GPUBuffer *clip_buffer;
+	SDL_GPUBuffer *gradient_buffer;
 
 	// CPU到GPU的数据传输
 	SDL_GPUTransferBuffer *transfer_buffer;
 
 	struct FrameClock *clock;
+
+	// 正在输入文字的位置，绘制时由有焦点的输入框填写，绘制后据此打开或关闭系统输入法。
+	struct {
+		bool wanted, started;
+		SDL_FRect area; // 窗口中的逻辑坐标，候选窗口显示在它下方
+	} text_input;
 
 	RenderList list;
 
@@ -126,6 +153,7 @@ typedef struct Renderer {
 	Uint32 shadow_capacity;
 	Uint32 text_capacity;
 	Uint32 clip_capacity;
+	Uint32 gradient_capacity;
 
 	// 离屏组对应的窗口大小，变化后需要重画
 	int group_width, group_height;
@@ -135,6 +163,7 @@ typedef struct Renderer {
 	bool shadow_dirty;
 	bool text_dirty;
 	bool clip_dirty;
+	bool gradient_dirty;
 	bool groups_dirty;
 } Renderer;
 
@@ -152,9 +181,12 @@ bool render_list_append(RenderList *list, DrawCommand command, SDL_FRect bounds)
 TextVertex *render_list_add_vertices(RenderList *list, Uint32 count);
 // 在 *index 指向的遮罩内再嵌套一层，成功后 *index 改为新遮罩的编号。
 bool render_list_add_mask(RenderList *list, ClipMask mask, Uint32 *index);
-// 两者之间追加的命令作为一个整体，以 opacity 叠加到外层。可以嵌套。
-bool render_list_begin_group(RenderList *list, float opacity, SDL_Rect clip, Uint32 mask);
-void render_list_end_group(RenderList *list);
+// source 用来识别相同的渐变。失败时返回 0。
+Uint32 render_list_add_gradient(RenderList *list, const GradientData *gradient, const void *source);
+// 两者之间追加的命令作为一个整体叠加到外层，可以嵌套。group 只需要填写前四项。
+bool render_list_begin_group(RenderList *list, RenderGroup group, SDL_Rect clip, Uint32 mask);
+// bounds 为叠加后在外层占据的范围，NULL 表示与组内范围相同。
+void render_list_end_group(RenderList *list, const SDL_FRect *bounds);
 TTF_Font *renderer_get_font(Renderer *renderer, TTF_Font *source, float scale);
 
 typedef struct RenderTexture {
@@ -174,17 +206,21 @@ typedef struct RenderFrame {
 	int width, height; // 逻辑尺寸
 	SDL_Rect viewport; // 整个窗口，物理像素
 	SDL_Rect region;   // 当前通道覆盖的范围，物理像素
+	SDL_FPoint unit;   // 当前通道每个像素对应的逻辑尺寸
 } RenderFrame;
 
 // 等到屏幕的下一次刷新，返回这次刷新的时间（SDL_GetTicksNS 的时间轴）。
 // 在主循环开头、读取输入之前调用，画面才能紧跟输入。返回值可以直接传给 view_update。
-Uint64 renderer_wait_frame(Renderer *renderer);
+// next_update 为 view_update 给出的时间，在此之前没有输入时会一直休眠，不占用 CPU。传入 0 表示不休眠。
+Uint64 renderer_wait_frame(Renderer *renderer, Uint64 next_update);
+// 窗口重新显示、移到其他屏幕或亮度范围改变时返回 true，即使内容没有变化也需要重新绘制。
+bool renderer_handle_event(Renderer *renderer, const SDL_Event *event);
 // 上传数据并取得窗口纹理。成功但 cmd 为空表示本帧没有可用的窗口纹理，直接跳过。
 bool renderer_begin_frame(Renderer *renderer, RenderFrame *frame);
 // 为离屏组分配纹理。groups_dirty 为假时可以直接沿用上一帧的内容。
 bool renderer_prepare_groups(Renderer *renderer, const RenderFrame *frame);
-// target 只覆盖窗口中的 region 部分，绘制时仍使用窗口坐标。
-bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect region, SDL_FColor clear);
+// target 只覆盖窗口中的 region 部分，绘制时仍使用窗口坐标。scale 为每个逻辑单位的像素数，0 表示与窗口一致。
+bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect region, float scale, SDL_FColor clear);
 void renderer_end_pass(RenderFrame *frame);
 // 返回主画面的渲染目标。普通模式下就是窗口纹理，否则为浮点画布，画完后由 renderer_present 输出到窗口。
 SDL_GPUTexture *renderer_get_canvas(Renderer *renderer, const RenderFrame *frame);

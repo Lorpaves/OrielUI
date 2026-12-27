@@ -1,0 +1,66 @@
+#pragma once
+#include "Font.h"
+#include <SDL3_ttf/SDL_textengine.h>
+
+typedef struct TextLine {
+	float width;        // 包括省略号
+	size_t start_index;
+	size_t length;      // 原始 UTF-8 字节数，包括行尾空白
+	size_t draw_length; // 不绘制换行符和行尾空白
+	float y;            // 相对于文字块顶部的偏移
+	float ascent;       // 行顶到基线的距离，混排时取各字体中最大的
+	bool ellipsis;      // 后面还有内容没有显示，在末尾绘制省略号
+} TextLine;
+
+// 文字只测量一次，记录每个字的位置，之后换行只需要加减法。
+typedef struct TextLayout TextLayout;
+
+// 测量 text。文字和字体都没有变化时直接返回 layout，否则重新测量。layout 可以为 NULL。
+// 失败时返回 NULL，并释放原来的 layout。
+TextLayout *text_layout_measure(TextLayout *layout, const char *text, TTF_Font *font);
+void text_layout_destroy(TextLayout *layout);
+
+// 只按换行符分行时，最长一行的宽度。
+float text_layout_get_natural_width(const TextLayout *layout);
+// 最长的单词或汉字的宽度，再窄就要从单词中间断开。
+float text_layout_get_min_width(TextLayout *layout);
+// 按 width 分行，结果由 layout 持有，下次分行时失效。max_lines 为 0 时不限制行数。
+// 超过 max_lines 时，最后一行尽量填满并以省略号结尾。
+const TextLine *text_layout_wrap(TextLayout *layout, float width, int max_lines, float line_spacing, int *count, float *height);
+
+// 使用同一种字体、同一个方向的一段文字，或一个 emoji。
+typedef struct TextRun {
+	const char *text;
+	size_t length;
+	TTF_Font *font;
+	bool is_emoji;           // 使用 FontSet 中规定的大小，而不是字体自身的
+	TTF_Direction direction; // TTF_DIRECTION_INVALID 表示由 SDL_ttf 决定
+	Uint8 level;             // 双向文字的层级
+} TextRun;
+
+// 把一行分成几段，按从左到右的显示顺序排列，包括省略号。结果由 layout 持有，下次调用时失效。
+const TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *count);
+
+// 以下用于单行的输入框，文字中不能有换行符。offset 为字节位置，x 从最左边的文字算起。
+typedef struct TextSpan {
+	float left, right;
+} TextSpan;
+
+// 精确的总宽度，text_layout_get_natural_width 只有整数。
+float text_layout_get_width(TextLayout *layout);
+// 光标位于 offset 时的横坐标。
+float text_layout_get_x(TextLayout *layout, size_t offset);
+// 离 x 最近的光标位置。
+size_t text_layout_get_offset(TextLayout *layout, float x);
+// 向前或向后移动一个字，emoji 和带音符的字母算一个字。
+size_t text_layout_step(const TextLayout *layout, size_t offset, bool backward);
+// [start, end) 占据的范围，左右方向混排时可能分成几段。返回段数，不超过 max。
+int text_layout_get_spans(TextLayout *layout, size_t start, size_t end, TextSpan *spans, int max);
+
+// 只有 FontManager 提供的字体带 emoji，其他字体返回 NULL。
+const FontSet *text_get_emoji_set(const TTF_Font *font);
+
+// 有笔画高出字体的标称高度时（如越南文 ế），SDL_ttf 会把整段文字下移。返回移动的像素，用来还原基线。
+static inline int text_get_shift(const TTF_Text *text) {
+	return text->internal->num_clusters ? text->internal->clusters[0].rect.y : 0;
+}

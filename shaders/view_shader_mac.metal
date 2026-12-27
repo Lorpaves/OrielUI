@@ -18,7 +18,7 @@ struct ViewIn {
 	float z;               // 深度
 	float border_width;    // 边框宽度
 	float opacity;         // 整体透明度
-	float _pad;            // 内存对齐
+	uint gradient;         // 渐变编号，从 1 开始，0 表示使用 color
 };
 struct ViewOut {
 	float4 pos [[position]]; // 裁剪空间坐标
@@ -31,7 +31,39 @@ struct ViewOut {
 
 	float border_width;      // 边框宽度
 	float opacity;           // 整体透明度
+	uint gradient [[flat]];
 };
+
+// 渐变，坐标相对于视图大小。
+struct GradientData {
+	float2 start;
+	float2 end;
+	uint radial;
+	uint count;
+	uint2 _pad;
+	float positions[8];
+	float4 colors[8];
+};
+static_assert(sizeof(GradientData) == 192, "GradientData layout");
+
+// uv 为视图中的位置，(0, 0) 为左上角。pixel 用来产生抖动，消除大面积渐变中的色带。
+float4 gradient_color(const device GradientData &gradient, float2 uv, float2 pixel) {
+	float2 axis = gradient.end - gradient.start;
+	float t = gradient.radial
+		? length((uv - gradient.start) / max(abs(axis), 0.0001))
+		: dot(uv - gradient.start, axis) / max(dot(axis, axis), 0.0001);
+
+	float4 color = gradient.colors[0];
+	for (uint i = 1; i < gradient.count; i++) {
+		float from = gradient.positions[i - 1], to = gradient.positions[i];
+		// 两个位置相同时颜色直接切换。
+		float amount = to > from ? saturate((t - from) / (to - from)) : float(t >= to);
+		color = mix(color, gradient.colors[i], amount);
+	}
+	float noise = fract(52.9829189 * fract(dot(floor(pixel), float2(0.06711056, 0.00583715))));
+	color.rgb += (noise - 0.5) / 255.0;
+	return color;
+}
 
 float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 	float2 side = (p.x > 0.0) ? corner_radius.yz : corner_radius.xw; // x>0位于右边
@@ -149,13 +181,15 @@ vertex ViewOut vs_view(
 	out.border_color = view.border_color;
 	out.border_width = max(view.border_width, 0.0);
 	out.opacity = view.opacity;
+	out.gradient = view.gradient;
 	return out;
 }
 // fragment shader for view geometry
 fragment float4 fs_view(
 	ViewOut in [[stage_in]],
 	constant FrameUniform &frame [[buffer(0)]],
-	const device ClipMask *masks [[buffer(1)]]
+	const device ClipMask *masks [[buffer(1)]],
+	const device GradientData *gradients [[buffer(2)]]
 ) {
 	float coverage = clip_coverage(in.pos.xy, frame, masks);
 	float d = sd_rounded_box(in.local_pos, in.half_size, in.corner_radius);
@@ -170,8 +204,13 @@ fragment float4 fs_view(
 	float inner = 1.0 - smoothstep(-aa, aa, d + in.border_width);
 	float border = outer - inner;
 
+	float4 fill = in.color;
+	if (in.gradient) {
+		fill = gradient_color(gradients[in.gradient - 1], in.local_pos / (in.half_size * 2.0) + 0.5, in.pos.xy + frame.origin);
+	}
+
 	float border_alpha = in.border_color.a * border;
-	float bg_alpha = in.color.a * (outer - border_alpha);
+	float bg_alpha = fill.a * (outer - border_alpha);
 
 	float alpha = bg_alpha + border_alpha;
 
@@ -179,7 +218,7 @@ fragment float4 fs_view(
 		discard_fragment();
 	}
 
-	float3 rgb = (in.color.rgb * bg_alpha + in.border_color.rgb * border_alpha) / alpha;
+	float3 rgb = (fill.rgb * bg_alpha + in.border_color.rgb * border_alpha) / alpha;
 	return float4(rgb, alpha * in.opacity * coverage);
 }
 
