@@ -11,11 +11,11 @@
 // 用例 1：横向 Grow（测试“倒水”拉平 + 忽略 FIXED）
 void test_horizontal_grow_width(void) {
     printf("\n--- Test 1: Horizontal Grow ---\n");
-		View *parent = view_create("Parent");
+		View *parent = view_create();
 		parent->axis = AXIS_HORIZONTAL;
 		parent->sizing_rule_horizontal = SIZING_RULE_FIXED;
 		parent->width = 300;
-    View *c1 = view_create("c1");
+    View *c1 = view_create();
 
 		c1->sizing_rule_horizontal = SIZING_RULE_FIXED;
 			c1->width = 50;
@@ -23,11 +23,11 @@ void test_horizontal_grow_width(void) {
 		c1->axis = AXIS_HORIZONTAL;
 		
 
-    View *c2 = view_create("c2");
+    View *c2 = view_create();
 		c2->sizing_rule_horizontal = SIZING_RULE_GROW;
 		c2->width = 20;
 		c2->axis = AXIS_HORIZONTAL;
-    View *c3 = view_create("c3");
+    View *c3 = view_create();
 		c3->sizing_rule_horizontal = SIZING_RULE_GROW;
 		c3->width = 50;
 		c3->min_width = 50; 

@@ -394,7 +394,7 @@ static void test_label_wrap_full_pipeline(void) {
     wide_ref.width = 2000;
 
     Label ref_lbl = {0};
-    label_init(&ref_lbl, "", long_text);
+    label_init(&ref_lbl, long_text);
     view_add_subview(&wide_ref, (View *)&ref_lbl);
     view_layout(&wide_ref);
 
@@ -417,7 +417,7 @@ static void test_label_wrap_full_pipeline(void) {
     badge.width = 20;
 
     Label lbl = {0};
-    label_init(&lbl, "", long_text);
+    label_init(&lbl, long_text);
 
     view_add_subview(&root, &badge);
     view_add_subview(&root, (View *)&lbl);
@@ -435,6 +435,9 @@ static void test_label_wrap_full_pipeline(void) {
     assert_float_eq(lbl.base.x, 40.0f, "wrap lbl.x");
     assert_float_eq(lbl.base.y, 10.0f, "wrap lbl.y");
 
+    assert(ref_lbl.line_nums == 1 && lbl.line_nums > 1);
+    label_deinit(&lbl);
+    label_deinit(&ref_lbl);
     printf("PASS: %s\n", __func__);
 }
 
@@ -451,7 +454,7 @@ static void test_label_multi_shrink_with_fixed(void) {
     root.spacing = 10;
 
     Label left_lbl = {0};
-    label_init(&left_lbl, "", "Left column has a fairly long paragraph that needs wrapping");
+    label_init(&left_lbl, "Left column has a fairly long paragraph that needs wrapping");
 
     View mid_fixed = {0};
     mid_fixed.sizing_rule_horizontal = SIZING_RULE_FIXED;
@@ -466,7 +469,7 @@ static void test_label_multi_shrink_with_fixed(void) {
     set_padding_all(&right_box, 5);
 
     Label right_lbl = {0};
-    label_init(&right_lbl, "", "Right nested box also contains long text that should wrap nicely");
+    label_init(&right_lbl, "Right nested box also contains long text that should wrap nicely");
     view_add_subview(&right_box, (View *)&right_lbl);
 
     view_add_subview(&root, (View *)&left_lbl);
@@ -483,6 +486,8 @@ static void test_label_multi_shrink_with_fixed(void) {
     assert_float_eq(mid_fixed.x, left_lbl.base.x + left_lbl.base.width + 10.0f, "multi_shrink mid.x");
     assert_float_eq(right_box.x, mid_fixed.x + mid_fixed.width + 10.0f, "multi_shrink right_box.x");
 
+    label_deinit(&left_lbl);
+    label_deinit(&right_lbl);
     printf("PASS: %s\n", __func__);
 }
 
@@ -497,7 +502,7 @@ static void test_label_extreme_narrow_min_width(void) {
     root.width = 20;
 
     Label lbl = {0};
-    label_init(&lbl, "", "Supercalifragilisticexpialidocious word");
+    label_init(&lbl, "Supercalifragilisticexpialidocious word");
 
     view_add_subview(&root, (View *)&lbl);
     view_layout(&root);
@@ -505,6 +510,7 @@ static void test_label_extreme_narrow_min_width(void) {
     assert(lbl.base.width >= lbl.base.min_width - 0.01f);
     assert(lbl.base.height > 0.0f);
 
+    label_deinit(&lbl);
     printf("PASS: %s\n", __func__);
 }
 
@@ -526,10 +532,10 @@ static void test_label_null_and_empty_text(void) {
     plain_box.height = 20;
 
     Label null_lbl = {0};
-    label_init(&null_lbl, "", NULL);
+    label_init(&null_lbl, NULL);
 
     Label empty_lbl = {0};
-    label_init(&empty_lbl, "", "");
+    label_init(&empty_lbl, "");
 
     view_add_subview(&root, &plain_box);
     view_add_subview(&root, (View *)&null_lbl);
@@ -539,11 +545,53 @@ static void test_label_null_and_empty_text(void) {
 
     assert_float_eq(plain_box.width, 100.0f, "null_empty box.w");
     assert_float_eq(plain_box.height, 20.0f, "null_empty box.h");
+    label_deinit(&empty_lbl);
+    label_deinit(&null_lbl);
+    printf("PASS: %s\n", __func__);
+}
+
+static void test_label_draw_layout(void) {
+    View root, panel;
+    view_init(&root);
+    view_init(&panel);
+    root.sizing_rule_horizontal = SIZING_RULE_FIXED;
+    root.width = 260;
+    Label label;
+    label_init(&label, "你好，Metal\n\nHello");
+    label.base.padding = (EdgeInset){.left = 6, .top = 3, .right = 6, .bottom = 4};
+    label.line_spacing = 2;
+    view_add_subview(&root, &panel);
+    view_add_subview(&panel, &label.base);
+    view_layout(&root);
+
+    assert(label.line_nums == 3 && label.lines[1].draw_length == 0);
+    assert(label.lines[0].draw_length == SDL_strlen("你好，Metal"));
+    assert(label.lines[2].start_index == SDL_strlen("你好，Metal\n\n"));
+    int ink_height = 0;
+    bool measured = TTF_GetStringSize(label.font, "你好，Metal", 0, NULL, &ink_height);
+    assert(measured && label.lines[1].y >= ink_height + label.line_spacing);
+    assert_float_eq(label.base.height, label.text_height + 7, "padding + measured text height");
+    assert_float_eq(panel.height, label.base.height, "parent contains label");
+
+    // 固定高度仍要重新分行，极窄列不可切开 UTF-8 字符。
+    label.base.sizing_rule_vertical = SIZING_RULE_FIXED;
+    label.base.sizing_rule_horizontal = SIZING_RULE_FIXED;
+    label.base.width = 13;
+    label.base.height = 40;
+    label.max_lines = 2;
+    label.text = "你好世界";
+    view_layout(&root);
+    assert(label.base.height == 40 && label.line_nums == 2);
+    assert(label.lines[0].length == 3 && label.lines[1].start_index == 3);
+    label.text = "";
+    view_layout(&root);
+    assert(!label.lines && !label.line_nums && !label.text_height);
+    label_deinit(&label);
     printf("PASS: %s\n", __func__);
 }
 
 // ============================================================
-// 统一入口：跑完全部 8 组全流程测试
+// 统一入口：跑完全部 9 组全流程测试
 // ============================================================
 void test_view_layout(void) {
 		font_manager_init();
@@ -555,6 +603,7 @@ void test_view_layout(void) {
     test_label_multi_shrink_with_fixed();
     test_label_extreme_narrow_min_width();
     test_label_null_and_empty_text();
-    printf("ALL 8 E2E LAYOUT TESTS PASSED!\n");
+    test_label_draw_layout();
+    printf("ALL 9 E2E LAYOUT TESTS PASSED!\n");
 		font_manager_deinit();
 }

@@ -1,4 +1,5 @@
 #include "Label.h"
+#include "Renderer.h"
 #include "View.h"
 #include "math.h"
 #include "utils.h"
@@ -82,83 +83,79 @@ float label_get_min_width(Label *label) {
 	// printf("\n");
 	return max_width;
 }
-static Size fitting_size(View *view, float width, float height) {
-	Label *label = TO_VIEW(view, Label);
-	if (label->text == NULL || label->font == NULL) {
-		return (Size){.width = 0, .height = 0};
-	}
-	int t_w = 0;
-	int t_h = 0;
-	if (width == FLT_MAX) {
-		if (TTF_GetStringSize(label->font, label->text, SDL_strlen(label->text), &t_w, &t_h)) {
-			return (Size){ .width = t_w, .height = t_h };
-		}
-	} else {
-		Label *label = TO_VIEW(view, Label);
-		if	(TTF_GetStringSizeWrapped(label->font, label->text, SDL_strlen(label->text), width, &t_w, &t_h)) {
-			return (Size){ .width = t_w, .height = t_h };
-		}
-	}
-	return (Size){.width = 0, .height = 0};
+
+static void clear_lines(Label *label) {
+	free(label->lines);
+	label->lines = NULL;
+	label->line_nums = 0;
+	label->text_height = 0;
 }
 
+// 用逻辑字号排版。SDL_ttf 提供 UTF-8 字节范围，渲染时逐行复用。
+static Size layout_lines(Label *label, float width) {
+	clear_lines(label);
+	if (!label->text || !*label->text || !label->font) return (Size){0};
 
-// TODO: maybe need another function to calculate label's height when it has calculated lines.
-// should we modify height in wrap lines. in grow height we need cal fitting size again to calculate the height with desired width?
+	TTF_Text *text = TTF_CreateText(NULL, label->font, label->text, 0);
+	if (!text) return (Size){0};
+	int wrap = (int)SDL_clamp(width, 1.0f, (float)SDL_MAX_SINT32 / 2);
+	int w = 0;
+	if (!TTF_SetTextWrapWidth(text, wrap) || !TTF_GetTextSize(text, &w, NULL))
+		goto done;
 
-
-void label_wrap_lines(Label* label, float width) {
-	if (label == NULL || label->text == NULL) {
-		return;
-	}
-	size_t start_index = 0;
-	int line_count = 0;
-	char *text = label->text;
-	SizeTArray index_array = {0};
-	SizeTArray width_array = {0};
-	size_t text_len = SDL_strlen(text);
-	while (start_index < text_len) {
-		int current_w = 0;
-		size_t current_len;
-		size_t remaining = text_len - start_index;
-		if (!TTF_MeasureString(label->font, text + start_index, remaining, width, &current_w, &current_len)) {
-			break;
-		} 
-
-		if (current_len == 0) {
-			current_len = 1;
+	label->lines = calloc(text->num_lines, sizeof(TextLine));
+	if (!label->lines) goto done;
+	int line_skip = TTF_GetFontLineSkip(label->font);
+	for (int i = 0; i < text->num_lines; i++) {
+		TTF_SubString line;
+		if (!TTF_GetTextSubStringForLine(text, i, &line)) break;
+		// 极窄宽度下 SDL_ttf 可能返回一个没有消耗任何字节的空行。
+		if (!line.length) continue;
+		const char *str = label->text + line.offset;
+		// 一行刚好填满时，SDL_ttf 有时会把紧跟的换行符单独列为一行。
+		// 让它归入前一行，保留连续换行产生的真正空行。
+		if (label->line_nums && line.offset > 0 && (*str == '\n' || *str == '\r') &&
+		    str[-1] != '\n' && str[-1] != '\r') {
+			label->lines[label->line_nums - 1].length += (size_t)line.length;
+			continue;
 		}
-		line_count += 1;
-		size_t_array_push(&index_array, start_index);
-		size_t_array_push(&width_array, current_w);
-		start_index += current_len;
-	}
-
-	if (line_count == 0) {
-		free(label->lines);
-		label->lines = NULL;
-		label->base.height = 0;
-		return;
-	}
-	size_t_array_push(&index_array, start_index);
-	TextLine *lines = calloc(line_count, sizeof(TextLine));
-
-	for (int i = 0; i < line_count; i++) {
-		int start_index = index_array.data[i];
-		int next_line_start_index = index_array.data[i+1];
-		lines[i] = (TextLine) {
-			.start_index = start_index,
-			.length= next_line_start_index - start_index,
-			.width = (float)width_array.data[i],
+		size_t length = (size_t)line.length;
+		while (length && is_whitespce_or_newline((Uint8)str[length - 1])) length--;
+		// 备用字体的笔画可能超出主字体行距，按实际字形高度留空间。
+		int line_w = 0, line_h = 0;
+		if (length && !TTF_GetStringSize(label->font, str, length, &line_w, &line_h)) break;
+		if (label->line_nums) label->text_height += label->line_spacing;
+		label->lines[label->line_nums++] = (TextLine){
+			.start_index = (size_t)line.offset,
+			.length = (size_t)line.length,
+			.draw_length = length,
+			.width = (float)line_w,
+			.y = label->text_height
 		};
+		label->text_height += SDL_max(line_skip, line_h);
+		if (label->max_lines > 0 && label->line_nums >= label->max_lines) break;
 	}
-	free(index_array.data);
-	free(width_array.data);
-	label->lines = lines;
-	label->line_nums = line_count;
-	int line_height = TTF_GetFontLineSkip(label->font);
-	label->base.height = (float)(line_height * line_count) + (float)(line_count - 1) * (label->line_spacing);
 
+done:
+	TTF_DestroyText(text);
+	return (Size){.width = (float)w, .height = label->text_height};
+}
+
+static Size fitting_size(View *view, float width, float height) {
+	(void)height;
+	Label *label = TO_VIEW(view, Label);
+	if (width != FLT_MAX) return layout_lines(label, width);
+
+	// 测量自然宽度时只按显式换行符分行。
+	int w, h;
+	if (label->font && label->text && *label->text &&
+	    TTF_GetStringSizeWrapped(label->font, label->text, 0, 0, &w, &h))
+		return (Size){.width = (float)w, .height = (float)h};
+	return (Size){0};
+}
+
+void label_wrap_lines(Label *label, float width) {
+	if (label) label->base.height = layout_lines(label, width).height;
 }
 
 static float view_get_min_width(View* view) {
@@ -175,18 +172,120 @@ static float view_get_min_width(View* view) {
 	return 0;
 }
 
-Label *label_create(char *name, char *text) {
+// 将 SDL_ttf 索引展开成三角形顶点，保留原始 UV。xy 的 Y 轴向上，View 的 Y 轴向下。
+static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
+		float x, float y, SDL_FPoint units, SDL_FColor color, SDL_Rect clip) {
+	if (!seq->num_indices) return true;
+	if (seq->image_type == TTF_IMAGE_COLOR)
+		color.r = color.g = color.b = 1.0f;
+	else if (seq->image_type != TTF_IMAGE_ALPHA)
+		return SDL_SetError("Unsupported glyph type: %d", seq->image_type);
+
+	Uint32 first = list->vertex_count;
+	Uint32 count = (Uint32)seq->num_indices;
+	if (count > UINT32_MAX / sizeof(TextVertex) - first)
+		return SDL_SetError("Text vertex buffer too large");
+	TextVertex *vertices = render_list_reserve(list->vertices, first + count,
+		&list->vertex_capacity, sizeof(TextVertex));
+	if (!vertices) return false;
+	list->vertices = vertices;
+	for (Uint32 i = 0; i < count; i++) {
+		int j = seq->indices[i];
+		vertices[first + i] = (TextVertex){
+			.pos = {x + seq->xy[j].x * units.x, y - seq->xy[j].y * units.y},
+			.uv = seq->uv[j],
+			.color = color
+		};
+	}
+	list->vertex_count += count;
+	return render_list_append(list, (DrawCommand){
+		.kind = DRAW_TEXT, .first = first, .count = count,
+		.atlas = seq->atlas_texture, .clip = clip
+	});
+}
+
+static bool SDLCALL label_draw(const View *v, ViewDrawContext *ctx) {
+	const Label *label = (const Label *)v;
+	Renderer *r = ctx->renderer;
+	float scale = ctx->scale;
+	if (!label->text || !*label->text || !label->text_color.a) return true;
+	if (!r->text_engine || !label->font) return SDL_SetError("Label needs a font and a GPU text engine");
+	if (!label->line_nums) return true;
+	RenderList *list = &r->list;
+	TTF_Font *font = renderer_get_font(r, label->font, scale);
+	if (!font) return false;
+	SDL_Color c = label->text_color;
+	SDL_FColor color = {c.r / 255.f, c.g / 255.f, c.b / 255.f,
+		c.a / 255.f * SDL_clamp(v->opacity, 0.f, 1.f)};
+	float left = v->x + v->padding.left;
+	float top = v->y + v->padding.top;
+	float width = v->width - v->padding.left - v->padding.right;
+	float height = v->height - v->padding.top - v->padding.bottom;
+	if (width <= 0 || height <= 0) return true;
+	SDL_Rect clip = {
+		.x = (int)SDL_floorf(left * scale),
+		.y = (int)SDL_floorf(top * scale)
+	};
+	clip.w = (int)SDL_ceilf((left + width) * scale) - clip.x;
+	clip.h = (int)SDL_ceilf((top + height) * scale) - clip.y;
+	float start_y = top + (height - label->text_height) * v->alignment_y;
+	size_t bytes = SDL_strlen(label->text);
+	for (int i = 0; i < label->line_nums; i++) {
+		TextLine line = label->lines[i];
+		if (line.start_index > bytes || line.length > bytes - line.start_index)
+			return SDL_SetError("Label text changed, call view_layout before view_draw");
+		if (!line.draw_length) continue;
+		const char *str = label->text + line.start_index;
+
+		TTF_Text **lines = render_list_reserve(list->lines, list->line_count + 1,
+			&list->line_capacity, sizeof(TTF_Text *));
+		if (!lines) return false;
+		list->lines = lines;
+		TTF_Text *text = TTF_CreateText(r->text_engine, font, str, line.draw_length);
+		if (!text) return false;
+		list->lines[list->line_count++] = text;
+		int pixel_width;
+		if (!TTF_GetTextSize(text, &pixel_width, NULL)) return false;
+
+		// 高分屏下字距取整可能让整行多出几像素，避免截掉最后一个字。
+		SDL_FPoint units = {1.f / scale, 1.f / scale};
+		if (line.width <= width && pixel_width > width * scale)
+			units.x = width / pixel_width;
+		float x = left + (width - pixel_width * units.x) * v->alignment_x;
+		x = SDL_roundf(x * scale) / scale;
+		float y = SDL_roundf((start_y + line.y) * scale) / scale;
+		SDL_ClearError();
+		TTF_GPUAtlasDrawSequence *seq = TTF_GetGPUTextDrawData(text);
+		if (!seq && *SDL_GetError()) return false; // 纯空格也可能没有可绘制的字形
+		for (; seq; seq = seq->next) {
+			if (!append_glyphs(list, seq, x, y, units, color, clip)) return false;
+		}
+	}
+	return true;
+}
+
+Label *label_create(char *text) {
 
 	Label *label = calloc(1, sizeof(Label));
 
 	if (!label) { return NULL; }
-	label_init(label, name, text);
+	label_init(label, text);
 	return label;
 }
-void label_init(Label *label, char *name, char *text) {
-	label->text = text;
-	view_init(&label->base, name);
-	label->font = font_manager->base_font;
+static void deinit_view(View *view) {
+	label_deinit(TO_VIEW(view, Label));
+}
+
+void label_deinit(Label *label) {
+	if (label) clear_lines(label);
+}
+
+void label_init(Label *label, char *text) {
+	*label = (Label){.text = text, .text_color = {0, 0, 0, 255}};
+	view_init(&label->base);
+	if (font_manager_init()) label->font = font_manager->base_font;
+	label->base.deinit = deinit_view;
+	label->base.draw_content = label_draw;
 	label->base.get_min_width = view_get_min_width;
 	label->base.type = VIEW_TYPE_LABEL;
 	label->base.sizing_rule_horizontal = SIZING_RULE_FIT;

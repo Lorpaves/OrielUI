@@ -4,38 +4,41 @@
 View *root_view;
 
 
+int render_demo(void);
+
 int main(int argc, char **argv) {
+	if (argc > 1 && SDL_strcmp(argv[1], "--render") == 0) return render_demo();
 	test();
 	// root_view = init_root_view();
-	// root_view = view_create("Root");
+	// root_view = view_create();
 	// root_view->axis = AXIS_HORIZONTAL;
 	//
 	// printf("Axis: %d\n", root_view->axis);
 	//
-	// View *window_submenu_open = view_create("Open Window");
+	// View *window_submenu_open = view_create();
 	// window_submenu_open->axis = AXIS_HORIZONTAL;
 	//
 	// Button *open_image = button_init("➕");
-	// Label *open_title = label_init("Open Window Title", "Open Window...");
+	// Label *open_title = label_create("Open Window...");
 	// view_add_subview(window_submenu_open, AS_VIEW(open_image));
 	// view_add_subview(window_submenu_open, AS_VIEW(open_title));
 	//
 	// view_add_subview(root_view, window_submenu_open);
 
 
-	// View *file_menu = view_create("File Menu");
-	// View *file_submenu_add = view_create("Add File");
-	// View *file_submenu_export = view_create("Export File");
+	// View *file_menu = view_create();
+	// View *file_submenu_add = view_create();
+	// View *file_submenu_export = view_create();
 	// view_add_subview(file_menu, file_submenu_add);
 	// view_add_subview(file_menu, file_submenu_export);
 	//
-	// View *window_menu = view_create("Window Menu");
-	// View *window_submenu_open = view_create("Open Window");
+	// View *window_menu = view_create();
+	// View *window_submenu_open = view_create();
 	// Button *open_image = button_init("➕");
-	// Label *open_title = label_init("Open Window Title", "Open Window...");
+	// Label *open_title = label_create("Open Window...");
 	// view_add_subview(window_submenu_open, AS_VIEW(open_image));
 	// view_add_subview(window_submenu_open, AS_VIEW(open_title));
-	// View *window_submenu_close = view_create("Close Window");
+	// View *window_submenu_close = view_create();
 	// view_add_subview(window_menu, window_submenu_open);
 	// view_add_subview(window_menu, window_submenu_close);
 	//

@@ -3,7 +3,9 @@ using namespace metal;
 
 
 struct ScreenUniform {
-	float2 size; // 窗口宽、高
+	float2 size; // 窗口逻辑尺寸，与 View 布局使用同一单位
+	uint first_instance; // 当前批次的起始实例或文字顶点
+	uint _pad;
 };
 
 struct ViewIn {
@@ -34,27 +36,40 @@ float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 	float2 side = (p.x > 0.0) ? corner_radius.yz : corner_radius.xw; // x>0位于右边
 	float r = (p.y > 0.0) ? side.y : side.x; // y>0位于下边
 	r = clamp(r, 0.0, min(half_size.x, half_size.y)); // 限制圆角半径
-	float2 c = half_size - r;
-	float2 q = abs(p) - c;
-	return min(0.0, max(q.x, q.y)) + length(max(q, 0.0)) - r;
+
+	// 延长起弯区间，尽量保持原圆弧在 45° 处的位置。
+	float R = min(1.42f * r, min(half_size.x, half_size.y));
+	float2 q = abs(p) - (half_size - R);
+
+	// 直边、内部和零半径的直角仍用原来的距离公式。
+	if (min(q.x, q.y) <= 0.0f || R <= 0.0f) {
+		return min(0.0f, max(q.x, q.y)) + length(max(q, 0.0f)) - R;
+	}
+
+	// 三次超椭圆：q.x³ + q.y³ = R³，与直边相接时曲率为 0。
+	float L = pow(dot(q * q, q), 1.0f / 3.0f);
+
+	// 用梯度长度校正轮廓附近的距离，让边框和阴影宽度更均匀。
+	float g = length(q * q) / (L * L);
+	return (L - R) / mix(1.0f, g, smoothstep(0.0f, R, L));
 }
 
 // vertex shader for view geometry
-vertex ViewOut vs_view_geo(
+vertex ViewOut vs_view(
 	uint vertex_idx [[ vertex_id ]],
 	uint view_idx [[ instance_id ]],
-	constant ViewIn *geos [[ buffer(0) ]],
-	constant ScreenUniform &screen [[ buffer(1) ]]
+	constant ScreenUniform &screen [[ buffer(0) ]],
+	const device ViewIn *views [[ buffer(1) ]]
 ) {
 	// the rect's vertex location, two triangle
 	const float2 corners[6] = {
 		{0, 0}, {1, 0}, {0, 1},
 		{1, 0}, {1, 1}, {0, 1}
 	};
-	ViewIn view = geos[view_idx];
+	ViewIn view = views[screen.first_instance + view_idx];
 	float2 size = view.rect.zw;
 	float2 half_size = size * 0.5;
-	// calc pixel location 
+	// 顶点在窗口中的逻辑坐标
 	float2 p = view.rect.xy + corners[vertex_idx] * size;
 
 	float2 norm = p / screen.size;
@@ -67,6 +82,9 @@ vertex ViewOut vs_view_geo(
 	float l = min(half_size.x, half_size.y);
 	out.corner_radius = min(view.corner_radius, l);
 
+	out.border_color = view.border_color;
+	out.border_width = max(view.border_width, 0.0);
+	out.opacity = view.opacity;
 	return out;
 }
 // fragment shader for view geometry
@@ -115,21 +133,21 @@ struct ViewShadowOut {
 	float4 corner_radius;
 	float blur_radius;
 	float opacity;
-	float2 offset;
+	float2 _pad;
 };
 
 vertex ViewShadowOut vs_view_shadow(
     uint vertex_idx [[vertex_id]],
     uint view_idx [[instance_id]],
-    constant ViewShadowIn *shadows [[buffer(0)]],
-    constant ScreenUniform &screen [[buffer(1)]]
+    constant ScreenUniform &screen [[buffer(0)]],
+    const device ViewShadowIn *shadows [[buffer(1)]]
 ) {
     const float2 corners[6] = {
         {0, 0}, {1, 0}, {1, 1},
         {1, 1}, {0, 1}, {0, 0}
     };
 
-    ViewShadowIn view_shadow = shadows[view_idx];
+    ViewShadowIn view_shadow = shadows[screen.first_instance + view_idx];
 
     float blur = view_shadow.blur_radius;
     float2 half_size = view_shadow.rect.zw * 0.5;
@@ -186,4 +204,36 @@ fragment float4 fs_view_shadow(
         in.color.rgb,
         in.color.a * alpha * in.opacity
     );
+}
+
+struct TextVertex {
+	float2 pos;
+	float2 uv;
+	float4 color;
+};
+
+struct TextOut {
+	float4 pos [[position]];
+	float2 uv;
+	float4 color;
+};
+
+vertex TextOut vs_text(
+	uint vid [[vertex_id]],
+	constant ScreenUniform &screen [[buffer(0)]],
+	const device TextVertex *vertices [[buffer(1)]]
+) {
+	TextVertex v = vertices[screen.first_instance + vid];
+	float2 ndc = v.pos / screen.size * 2.0f - 1.0f;
+	ndc.y = -ndc.y;
+	return {float4(ndc, 0.0f, 1.0f), v.uv, v.color};
+}
+
+fragment float4 fs_text(
+	TextOut in [[stage_in]],
+	texture2d<float> atlas [[texture(0)]],
+	sampler text_sampler [[sampler(0)]]
+) {
+	// 普通字形的 RGB 为白色，Alpha 表示覆盖率。彩色字形保留图集原色。
+	return atlas.sample(text_sampler, in.uv) * in.color;
 }

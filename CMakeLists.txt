@@ -17,3 +17,6 @@ add_executable(
 	math.c
 )
 target_link_libraries(app PRIVATE SDL3::SDL3 SDL3_ttf::SDL3_ttf)
+
+target_sources(app PRIVATE Renderer.c tests/render_demo.c)
+target_compile_definitions(app PRIVATE VIEW_SHADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/shaders/view_shader_mac.metal")

@@ -1,5 +1,5 @@
 #include "View.h"
-#include "Label.h"
+#include "Renderer.h"
 #include "math.h"
 #include "utils.h"
 #include <_stdio.h>
@@ -9,24 +9,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-View *view_create(char *name) {
+// 普通 View 没有额外内容。背景、边框和阴影已经由 view_draw_tree 处理。
+static bool SDLCALL view_draw_default_content(const View *view, ViewDrawContext *ctx) {
+	(void)view;
+	(void)ctx;
+	return true;
+}
+
+View *view_create(void) {
 	View *view = calloc(1, sizeof(View));
-	if (!view) { return NULL; }
-	view->name = name;
-	view->x      = 0;
-	view->y      = 0;
-	view->width  = 0;
-	view->height = 0;
+	view_init(view);
 	return view;
 }
 
-void view_init(View *view, char *name) {
+void view_init(View *view) {
 	if (!view) { return; }
-	view->name = name;
-	view->x      = 0;
-	view->y      = 0;
-	view->width  = 0;
-	view->height = 0;
+	*view = (View){
+		.opacity = 1.0f,
+		.draw_content = view_draw_default_content
+	};
 }
 
 // 0.  make sure it's parent must be `self`.
@@ -358,7 +359,10 @@ void view_fit_height(View *view) {
 		subv = subv->next_sibling;
 	}
 	
-	if (view ->sizing_rule_vertical == SIZING_RULE_FIXED) {
+	if (view->sizing_rule_vertical == SIZING_RULE_FIXED) {
+		// 固定高度跳过测量，但嵌套的 Label 仍需按内容宽度分行。
+		if (view->type == VIEW_TYPE_LABEL && view->fitting_size)
+			view->fitting_size(view, maxf(0, view->width - view->padding.left - view->padding.right), view->height);
 		view->actual_min_height = view->height;
 		return;
 	} 
@@ -652,17 +656,7 @@ void view_layout(View *view) {
 	// 2. grow and shrink subview's width
 	view_grow_shrink_width(view);
 
-	// 3. wrap lines if it's a label 
-	if (view->type == VIEW_TYPE_LABEL) {
-		printf("label: wrap lines. \n");
-		if (TO_VIEW(view, Label))  {
-			printf("label: wrap lines. \n");
-			Label *lb = TO_VIEW(view, Label);
-			label_wrap_lines(lb, lb->base.width);
-		}
-	}
-	
-	// 4. calculate each view's height and add to the parent.
+	// 3–4. 递归分行并自底向上计算高度。
 	view_fit_height(view);
 
 	// 5. grow and shrink subview's height
@@ -670,4 +664,125 @@ void view_layout(View *view) {
 
 	// 6. align views from top to bottom
 	view_align_view(view);
+}
+
+// MARK: ---Draw---
+static void color_to_float(float out[4], SDL_Color color) {
+	out[0] = color.r / 255.0f;
+	out[1] = color.g / 255.0f;
+	out[2] = color.b / 255.0f;
+	out[3] = color.a / 255.0f;
+}
+
+bool view_draw_shadow(const View *v, ViewDrawContext *ctx) {
+	RenderList *list = &ctx->renderer->list;
+	float opacity = SDL_clamp(v->opacity, 0.0f, 1.0f);
+	ShadowInstance *items = render_list_reserve(list->shadows, list->shadow_count + 1,
+		&list->shadow_capacity, sizeof(ShadowInstance));
+	if (!items) return false;
+	list->shadows = items;
+	Uint32 index = list->shadow_count++;
+	ShadowInstance *shadow = &items[index];
+	*shadow = (ShadowInstance){
+		.rect = {v->x, v->y, v->width, v->height},
+		.corner_radius = {
+			v->corner_radius.top_left,
+			v->corner_radius.top_right,
+			v->corner_radius.bottom_right,
+			v->corner_radius.bottom_left
+		},
+		.blur_radius = SDL_max(0.0f, v->shadow.radius),
+		.offset = {v->shadow.offset_x, v->shadow.offset_y},
+		.opacity = opacity * SDL_clamp(v->shadow.opacity, 0.0f, 1.0f)
+	};
+	color_to_float(shadow->color, v->shadow.color);
+	return render_list_append(list, (DrawCommand){.kind = DRAW_SHADOW, .first = index, .count = 1});
+}
+
+bool view_draw_background(const View *v, ViewDrawContext *ctx) {
+	RenderList *list = &ctx->renderer->list;
+	float opacity = SDL_clamp(v->opacity, 0.0f, 1.0f);
+	ViewInstance *items = render_list_reserve(list->views, list->view_count + 1,
+		&list->view_capacity, sizeof(ViewInstance));
+	if (!items) return false;
+	list->views = items;
+	Uint32 index = list->view_count++;
+	ViewInstance *view = &items[index];
+	*view = (ViewInstance){
+		.rect = {v->x, v->y, v->width, v->height},
+		.corner_radius = {
+			v->corner_radius.top_left,
+			v->corner_radius.top_right,
+			v->corner_radius.bottom_right,
+			v->corner_radius.bottom_left
+		},
+		.border_width = SDL_max(0.0f, v->border.width),
+		.opacity = opacity
+	};
+	color_to_float(view->color, v->background_color);
+	color_to_float(view->border_color, v->border.color);
+	return render_list_append(list, (DrawCommand){.kind = DRAW_VIEW, .first = index, .count = 1});
+}
+
+bool view_prepare_draw(const View *root, Renderer *renderer) {
+	if (!root || !renderer) return SDL_SetError("Missing root view or renderer");
+	ViewDrawContext ctx = {
+		.renderer = renderer,
+		.scale = renderer->window ? SDL_GetWindowPixelDensity(renderer->window) : 1.0f
+	};
+	renderer_reset_list(renderer);
+	bool ok = ctx.scale > 0 && view_draw_tree(root, &ctx);
+	renderer_finish_list(renderer, ok);
+	return ok;
+}
+
+typedef struct {
+	float size[2];
+	Uint32 first_instance, _pad;
+} ScreenUniform;
+
+static void view_draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch) {
+	SDL_GPUCommandBuffer *cmd = frame->cmd;
+	SDL_GPURenderPass *pass = frame->pass;
+	const SDL_Rect *viewport = &frame->viewport;
+	if (!batch.count) return;
+	ScreenUniform screen = {{(float)frame->width, (float)frame->height}, batch.first, 0};
+	if (batch.kind == DRAW_TEXT) {
+		SDL_Rect clip;
+		if (!SDL_GetRectIntersection(&batch.clip, viewport, &clip)) return;
+		SDL_SetGPUScissor(pass, &clip);
+		SDL_BindGPUGraphicsPipeline(pass, r->text_pipeline);
+		SDL_BindGPUVertexStorageBuffers(pass, 0, &r->text_buffer, 1);
+		SDL_GPUTextureSamplerBinding binding = {batch.atlas, r->text_sampler};
+		SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+		SDL_PushGPUVertexUniformData(cmd, 0, &screen, sizeof screen);
+		SDL_DrawGPUPrimitives(pass, batch.count, 1, 0, 0);
+		SDL_SetGPUScissor(pass, viewport);
+		return;
+	}
+	bool shadow = batch.kind == DRAW_SHADOW;
+	SDL_BindGPUGraphicsPipeline(pass, shadow ? r->shadow_pipline : r->view_pipline);
+	SDL_BindGPUVertexStorageBuffers(pass, 0, shadow ? &r->shadow_buffer : &r->view_buffer, 1);
+
+	// 每个批次的 instance_id 从 0 开始，Metal 通过 first_instance 定位到对应数组。
+	SDL_PushGPUVertexUniformData(cmd, 0, &screen, sizeof screen);
+	SDL_DrawGPUPrimitives(pass, 6, batch.count, 0, 0);
+}
+
+bool view_redraw(Renderer *r) {
+	RenderFrame frame;
+	if (!renderer_begin_frame(r, &frame)) return false;
+	if (!frame.pass) return true;
+
+	if (r->views == r->list.views && r->shadows == r->list.shadows &&
+	    r->view_count == r->list.view_count && r->shadow_count == r->list.shadow_count) {
+		for (Uint32 i = 0; i < r->list.command_count; i++) {
+			view_draw_batch(r, &frame, r->list.commands[i]);
+		}
+	} else {
+		// 手动传入的外部数组没有树的层级信息，保留原有绘制方式。
+		view_draw_batch(r, &frame, (DrawCommand){.kind = DRAW_SHADOW, .count = r->shadow_count});
+		view_draw_batch(r, &frame, (DrawCommand){.kind = DRAW_VIEW, .count = r->view_count});
+	}
+	return renderer_end_frame(r, &frame);
 }

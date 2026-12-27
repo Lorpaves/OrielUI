@@ -5,6 +5,7 @@
 #include "test_view_grow_shrink_height.h"
 #include "test_view_align.h"
 #include "test_view_layout.h"
+#include "test_view_draw.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -20,4 +21,6 @@ void test(){
 	run_grow_shrink_height_tests();
 	test_view_align();
 	test_view_layout();
+	test_view_draw();
+	test_view_draw_content();
 }
