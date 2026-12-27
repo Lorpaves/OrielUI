@@ -10,6 +10,9 @@ typedef struct Renderer Renderer;
 typedef struct ViewDrawContext {
 	Renderer *renderer;
 	float scale;
+	float opacity;  // 祖先透明度的乘积。进入 draw_content 时已包含当前节点
+	SDL_Rect clip;  // 可见区域，单位为物理像素
+	Uint32 mask;    // 圆角裁剪，指向 RenderList.clips，0 表示没有
 } ViewDrawContext;
 
 typedef enum ViewType {
@@ -77,7 +80,8 @@ typedef struct View {
 
 	SDL_Color background_color;
 	CornerRadii corner_radius; // 左上、右上、左下、右下，传给 Metal 时按顺时针排列
-	float opacity;          // 当前节点及其阴影，view_init 默认设为 1
+	float opacity;          // 作用于当前节点及全部子视图，view_init 默认设为 1
+	bool clip_to_bounds;    // 将内容和子视图裁剪到边框以内（含圆角），默认 false
 	Shadow shadow;
 	Border border;
 
@@ -110,22 +114,34 @@ void view_layout(View *view);
 // MARK: ---Draw---
 bool view_draw_shadow(const View *view, ViewDrawContext *ctx);
 bool view_draw_background(const View *view, ViewDrawContext *ctx);
+bool view_clip_to_bounds(const View *view, ViewDrawContext *ctx);
 
 // 绘制顺序由 View 决定，所有坐标已经由 view_layout 转为窗口坐标。
 static inline bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
-	if (view->width > 0 && view->height > 0 && view->opacity > 0) {
+	// 透明度和裁剪向下传递，用副本避免影响兄弟节点。
+	ViewDrawContext inner = *ctx;
+	inner.opacity *= SDL_clamp(view->opacity, 0.0f, 1.0f);
+	if (inner.opacity <= 0) return true;
+
+	bool has_size = view->width > 0 && view->height > 0;
+	if (has_size) {
 		if (view->shadow.opacity > 0 && view->shadow.color.a > 0) {
 			if (!view_draw_shadow(view, ctx)) return false;
 		}
 		if (view->background_color.a || (view->border.width > 0 && view->border.color.a)) {
 			if (!view_draw_background(view, ctx)) return false;
 		}
-		if (view->draw_content && !view->draw_content(view, ctx)) return false;
 	}
+	// 阴影和背景不受自身裁剪影响，只裁剪内容和子视图。
+	if (view->clip_to_bounds) {
+		if (!view_clip_to_bounds(view, &inner)) return false;
+		if (SDL_RectEmpty(&inner.clip)) return true;
+	}
+	if (has_size && view->draw_content && !view->draw_content(view, &inner)) return false;
 
-	// 透明布局容器也可能有可见的子视图。
+	// 没有背景或尺寸为零的布局容器也可能有可见的子视图。
 	for (const View *child = view->first_child; child; child = child->next_sibling) {
-		if (!view_draw_tree(child, ctx)) return false;
+		if (!view_draw_tree(child, &inner)) return false;
 	}
 	return true;
 }

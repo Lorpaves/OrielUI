@@ -54,6 +54,35 @@ float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 	return (L - R) / mix(1.0f, g, smoothstep(0.0f, R, L));
 }
 
+// 圆角裁剪。直角裁剪由裁剪矩形完成，不经过着色器。
+struct ClipMask {
+	float4 rect;           // x, y, w, h
+	float4 corner_radius;  // 左上、右上、右下、左下
+	float inset;           // 从轮廓向内收缩的距离，即边框宽度
+};
+static_assert(sizeof(ClipMask) == 48, "ClipMask layout");
+
+struct ClipUniform {
+	float2 scale;          // 物理像素到逻辑坐标
+	uint count;
+	uint _pad;
+	ClipMask masks[8];     // 与 CLIP_MASK_MAX 一致
+};
+
+// 返回当前像素在所有圆角区域内的覆盖率。含 fwidth，需在 discard 之前调用。
+float clip_coverage(float2 pixel, constant ClipUniform &clip) {
+	float2 p = pixel * clip.scale;
+	float coverage = 1.0;
+	for (uint i = 0; i < clip.count; i++) {
+		constant ClipMask &mask = clip.masks[i];
+		float2 half_size = mask.rect.zw * 0.5;
+		float d = sd_rounded_box(p - mask.rect.xy - half_size, half_size, mask.corner_radius) + mask.inset;
+		float aa = max(fwidth(d) * 0.5, 0.0001);
+		coverage *= 1.0 - smoothstep(-aa, aa, d);
+	}
+	return coverage;
+}
+
 // vertex shader for view geometry
 vertex ViewOut vs_view(
 	uint vertex_idx [[ vertex_id ]],
@@ -88,7 +117,8 @@ vertex ViewOut vs_view(
 	return out;
 }
 // fragment shader for view geometry
-fragment float4 fs_view(ViewOut in [[stage_in]]) {
+fragment float4 fs_view(ViewOut in [[stage_in]], constant ClipUniform &clip [[buffer(0)]]) {
+	float coverage = clip_coverage(in.pos.xy, clip);
 	float d = sd_rounded_box(in.local_pos, in.half_size, in.corner_radius);
 	float aa = max(fwidth(d) * 0.5, 0.0001);
 	
@@ -106,12 +136,12 @@ fragment float4 fs_view(ViewOut in [[stage_in]]) {
 
 	float alpha = bg_alpha + border_alpha;
 
-	if (alpha <= 0.0 || in.opacity <= 0.0) {
+	if (alpha <= 0.0 || in.opacity <= 0.0 || coverage <= 0.0) {
 		discard_fragment();
 	}
 
 	float3 rgb = (in.color.rgb * bg_alpha + in.border_color.rgb * border_alpha) / alpha;
-	return float4(rgb, alpha * in.opacity);
+	return float4(rgb, alpha * in.opacity * coverage);
 }
 
 struct ViewShadowIn {
@@ -186,7 +216,8 @@ vertex ViewShadowOut vs_view_shadow(
 }
 
 fragment float4 fs_view_shadow(
-    ViewShadowOut in [[stage_in]]
+    ViewShadowOut in [[stage_in]],
+    constant ClipUniform &clip [[buffer(0)]]
 ) {
     float d = sd_rounded_box(
         in.local_pos,
@@ -202,7 +233,7 @@ fragment float4 fs_view_shadow(
 
     return float4(
         in.color.rgb,
-        in.color.a * alpha * in.opacity
+        in.color.a * alpha * in.opacity * clip_coverage(in.pos.xy, clip)
     );
 }
 
@@ -231,9 +262,26 @@ vertex TextOut vs_text(
 
 fragment float4 fs_text(
 	TextOut in [[stage_in]],
+	constant ClipUniform &clip [[buffer(0)]],
 	texture2d<float> atlas [[texture(0)]],
 	sampler text_sampler [[sampler(0)]]
 ) {
 	// 普通字形的 RGB 为白色，Alpha 表示覆盖率。彩色字形保留图集原色。
-	return atlas.sample(text_sampler, in.uv) * in.color;
+	float4 color = atlas.sample(text_sampler, in.uv) * in.color;
+	color.a *= clip_coverage(in.pos.xy, clip);
+	return color;
+}
+
+fragment float4 fs_image(
+	TextOut in [[stage_in]],
+	constant ClipUniform &clip [[buffer(0)]],
+	texture2d<float> image [[texture(0)]],
+	sampler image_sampler [[sampler(0)]]
+) {
+	// 纹理为预乘 Alpha，过滤后还原，以便与其他内容使用同一种混合方式。
+	float4 color = image.sample(image_sampler, in.uv);
+	if (color.a > 0.0) color.rgb /= color.a;
+	color *= in.color;
+	color.a *= clip_coverage(in.pos.xy, clip);
+	return color;
 }

@@ -674,9 +674,39 @@ static void color_to_float(float out[4], SDL_Color color) {
 	out[3] = color.a / 255.0f;
 }
 
+// 将后续绘制限制在 v 的边框以内。完全不可见时 ctx->clip 为空。
+bool view_clip_to_bounds(const View *v, ViewDrawContext *ctx) {
+	float inset = v->border.color.a ? SDL_max(0.0f, v->border.width) : 0.0f;
+	const CornerRadii *radii = &v->corner_radius;
+	bool rounded = radii->top_left > 0 || radii->top_right > 0 ||
+		radii->bottom_left > 0 || radii->bottom_right > 0;
+
+	float left = (v->x + inset) * ctx->scale, right = (v->x + v->width - inset) * ctx->scale;
+	float top = (v->y + inset) * ctx->scale, bottom = (v->y + v->height - inset) * ctx->scale;
+	// 直角只用裁剪矩形，对齐到最近的像素。圆角的边缘由遮罩处理，矩形只需包住它。
+	int x0 = (int)(rounded ? SDL_floorf(left) : SDL_roundf(left));
+	int y0 = (int)(rounded ? SDL_floorf(top) : SDL_roundf(top));
+	int x1 = (int)(rounded ? SDL_ceilf(right) : SDL_roundf(right));
+	int y1 = (int)(rounded ? SDL_ceilf(bottom) : SDL_roundf(bottom));
+	SDL_Rect bounds = {x0, y0, x1 - x0, y1 - y0}, clip;
+	if (!SDL_GetRectIntersection(&ctx->clip, &bounds, &clip)) {
+		ctx->clip = (SDL_Rect){0};
+		return true;
+	}
+	ctx->clip = clip;
+	if (!rounded) return true;
+
+	ClipMask mask = {
+		.rect = {v->x, v->y, v->width, v->height},
+		.corner_radius = {radii->top_left, radii->top_right, radii->bottom_right, radii->bottom_left},
+		.inset = inset
+	};
+	return render_list_add_mask(&ctx->renderer->list, mask, &ctx->mask);
+}
+
 bool view_draw_shadow(const View *v, ViewDrawContext *ctx) {
 	RenderList *list = &ctx->renderer->list;
-	float opacity = SDL_clamp(v->opacity, 0.0f, 1.0f);
+	float opacity = ctx->opacity * SDL_clamp(v->opacity, 0.0f, 1.0f);
 	ShadowInstance *items = render_list_reserve(list->shadows, list->shadow_count + 1,
 		&list->shadow_capacity, sizeof(ShadowInstance));
 	if (!items) return false;
@@ -696,12 +726,14 @@ bool view_draw_shadow(const View *v, ViewDrawContext *ctx) {
 		.opacity = opacity * SDL_clamp(v->shadow.opacity, 0.0f, 1.0f)
 	};
 	color_to_float(shadow->color, v->shadow.color);
-	return render_list_append(list, (DrawCommand){.kind = DRAW_SHADOW, .first = index, .count = 1});
+	return render_list_append(list, (DrawCommand){
+		.kind = DRAW_SHADOW, .first = index, .count = 1, .clip = ctx->clip, .mask = ctx->mask
+	});
 }
 
 bool view_draw_background(const View *v, ViewDrawContext *ctx) {
 	RenderList *list = &ctx->renderer->list;
-	float opacity = SDL_clamp(v->opacity, 0.0f, 1.0f);
+	float opacity = ctx->opacity * SDL_clamp(v->opacity, 0.0f, 1.0f);
 	ViewInstance *items = render_list_reserve(list->views, list->view_count + 1,
 		&list->view_capacity, sizeof(ViewInstance));
 	if (!items) return false;
@@ -721,14 +753,18 @@ bool view_draw_background(const View *v, ViewDrawContext *ctx) {
 	};
 	color_to_float(view->color, v->background_color);
 	color_to_float(view->border_color, v->border.color);
-	return render_list_append(list, (DrawCommand){.kind = DRAW_VIEW, .first = index, .count = 1});
+	return render_list_append(list, (DrawCommand){
+		.kind = DRAW_VIEW, .first = index, .count = 1, .clip = ctx->clip, .mask = ctx->mask
+	});
 }
 
 bool view_prepare_draw(const View *root, Renderer *renderer) {
 	if (!root || !renderer) return SDL_SetError("Missing root view or renderer");
 	ViewDrawContext ctx = {
 		.renderer = renderer,
-		.scale = renderer->window ? SDL_GetWindowPixelDensity(renderer->window) : 1.0f
+		.scale = renderer->window ? SDL_GetWindowPixelDensity(renderer->window) : 1.0f,
+		.opacity = 1.0f,
+		.clip = {0, 0, 1 << 24, 1 << 24} // 提交时再与实际窗口求交
 	};
 	renderer_reset_list(renderer);
 	bool ok = ctx.scale > 0 && view_draw_tree(root, &ctx);
@@ -741,23 +777,43 @@ typedef struct {
 	Uint32 first_instance, _pad;
 } ScreenUniform;
 
+// 对应 Metal 中的 ClipUniform。
+typedef struct {
+	float scale[2]; // 物理像素到逻辑坐标
+	Uint32 count, _pad;
+	ClipMask masks[CLIP_MASK_MAX];
+} ClipUniform;
+_Static_assert(offsetof(ClipUniform, masks) == 16, "ClipUniform layout");
+
 static void view_draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch) {
 	SDL_GPUCommandBuffer *cmd = frame->cmd;
 	SDL_GPURenderPass *pass = frame->pass;
 	const SDL_Rect *viewport = &frame->viewport;
 	if (!batch.count) return;
+	SDL_Rect clip;
+	if (!SDL_GetRectIntersection(&batch.clip, viewport, &clip)) return;
+	SDL_SetGPUScissor(pass, &clip);
+
 	ScreenUniform screen = {{(float)frame->width, (float)frame->height}, batch.first, 0};
-	if (batch.kind == DRAW_TEXT) {
-		SDL_Rect clip;
-		if (!SDL_GetRectIntersection(&batch.clip, viewport, &clip)) return;
-		SDL_SetGPUScissor(pass, &clip);
-		SDL_BindGPUGraphicsPipeline(pass, r->text_pipeline);
+	SDL_PushGPUVertexUniformData(cmd, 0, &screen, sizeof screen);
+
+	// 收集自己和所有祖先的圆角遮罩。
+	ClipUniform masks = {.scale = {
+		(float)frame->width / (float)viewport->w, (float)frame->height / (float)viewport->h
+	}};
+	for (Uint32 i = batch.mask; i; i = r->list.clips[i - 1].parent)
+		masks.masks[masks.count++] = r->list.clips[i - 1].mask;
+	SDL_PushGPUFragmentUniformData(cmd, 0, &masks, sizeof masks);
+
+	if (batch.kind == DRAW_TEXT || batch.kind == DRAW_IMAGE) {
+		bool image = batch.kind == DRAW_IMAGE;
+		SDL_BindGPUGraphicsPipeline(pass, image ? r->image_pipeline : r->text_pipeline);
 		SDL_BindGPUVertexStorageBuffers(pass, 0, &r->text_buffer, 1);
-		SDL_GPUTextureSamplerBinding binding = {batch.atlas, r->text_sampler};
+		SDL_GPUTextureSamplerBinding binding = {
+			batch.texture, image ? r->image_sampler : r->text_sampler
+		};
 		SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
-		SDL_PushGPUVertexUniformData(cmd, 0, &screen, sizeof screen);
 		SDL_DrawGPUPrimitives(pass, batch.count, 1, 0, 0);
-		SDL_SetGPUScissor(pass, viewport);
 		return;
 	}
 	bool shadow = batch.kind == DRAW_SHADOW;
@@ -765,7 +821,6 @@ static void view_draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand b
 	SDL_BindGPUVertexStorageBuffers(pass, 0, shadow ? &r->shadow_buffer : &r->view_buffer, 1);
 
 	// 每个批次的 instance_id 从 0 开始，Metal 通过 first_instance 定位到对应数组。
-	SDL_PushGPUVertexUniformData(cmd, 0, &screen, sizeof screen);
 	SDL_DrawGPUPrimitives(pass, 6, batch.count, 0, 0);
 }
 
@@ -781,8 +836,12 @@ bool view_redraw(Renderer *r) {
 		}
 	} else {
 		// 手动传入的外部数组没有树的层级信息，保留原有绘制方式。
-		view_draw_batch(r, &frame, (DrawCommand){.kind = DRAW_SHADOW, .count = r->shadow_count});
-		view_draw_batch(r, &frame, (DrawCommand){.kind = DRAW_VIEW, .count = r->view_count});
+		view_draw_batch(r, &frame, (DrawCommand){
+			.kind = DRAW_SHADOW, .count = r->shadow_count, .clip = frame.viewport
+		});
+		view_draw_batch(r, &frame, (DrawCommand){
+			.kind = DRAW_VIEW, .count = r->view_count, .clip = frame.viewport
+		});
 	}
 	return renderer_end_frame(r, &frame);
 }

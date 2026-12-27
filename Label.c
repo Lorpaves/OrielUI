@@ -174,7 +174,7 @@ static float view_get_min_width(View* view) {
 
 // 将 SDL_ttf 索引展开成三角形顶点，保留原始 UV。xy 的 Y 轴向上，View 的 Y 轴向下。
 static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
-		float x, float y, SDL_FPoint units, SDL_FColor color, SDL_Rect clip) {
+		float x, float y, SDL_FPoint units, SDL_FColor color, SDL_Rect clip, Uint32 mask) {
 	if (!seq->num_indices) return true;
 	if (seq->image_type == TTF_IMAGE_COLOR)
 		color.r = color.g = color.b = 1.0f;
@@ -183,24 +183,19 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 
 	Uint32 first = list->vertex_count;
 	Uint32 count = (Uint32)seq->num_indices;
-	if (count > UINT32_MAX / sizeof(TextVertex) - first)
-		return SDL_SetError("Text vertex buffer too large");
-	TextVertex *vertices = render_list_reserve(list->vertices, first + count,
-		&list->vertex_capacity, sizeof(TextVertex));
+	TextVertex *vertices = render_list_add_vertices(list, count);
 	if (!vertices) return false;
-	list->vertices = vertices;
 	for (Uint32 i = 0; i < count; i++) {
 		int j = seq->indices[i];
-		vertices[first + i] = (TextVertex){
+		vertices[i] = (TextVertex){
 			.pos = {x + seq->xy[j].x * units.x, y - seq->xy[j].y * units.y},
 			.uv = seq->uv[j],
 			.color = color
 		};
 	}
-	list->vertex_count += count;
 	return render_list_append(list, (DrawCommand){
 		.kind = DRAW_TEXT, .first = first, .count = count,
-		.atlas = seq->atlas_texture, .clip = clip
+		.texture = seq->atlas_texture, .clip = clip, .mask = mask
 	});
 }
 
@@ -216,7 +211,7 @@ static bool SDLCALL label_draw(const View *v, ViewDrawContext *ctx) {
 	if (!font) return false;
 	SDL_Color c = label->text_color;
 	SDL_FColor color = {c.r / 255.f, c.g / 255.f, c.b / 255.f,
-		c.a / 255.f * SDL_clamp(v->opacity, 0.f, 1.f)};
+		c.a / 255.f * ctx->opacity};
 	float left = v->x + v->padding.left;
 	float top = v->y + v->padding.top;
 	float width = v->width - v->padding.left - v->padding.right;
@@ -228,6 +223,8 @@ static bool SDLCALL label_draw(const View *v, ViewDrawContext *ctx) {
 	};
 	clip.w = (int)SDL_ceilf((left + width) * scale) - clip.x;
 	clip.h = (int)SDL_ceilf((top + height) * scale) - clip.y;
+	SDL_Rect visible;
+	if (!SDL_GetRectIntersection(&clip, &ctx->clip, &visible)) return true;
 	float start_y = top + (height - label->text_height) * v->alignment_y;
 	size_t bytes = SDL_strlen(label->text);
 	for (int i = 0; i < label->line_nums; i++) {
@@ -258,7 +255,7 @@ static bool SDLCALL label_draw(const View *v, ViewDrawContext *ctx) {
 		TTF_GPUAtlasDrawSequence *seq = TTF_GetGPUTextDrawData(text);
 		if (!seq && *SDL_GetError()) return false; // 纯空格也可能没有可绘制的字形
 		for (; seq; seq = seq->next) {
-			if (!append_glyphs(list, seq, x, y, units, color, clip)) return false;
+			if (!append_glyphs(list, seq, x, y, units, color, visible, ctx->mask)) return false;
 		}
 	}
 	return true;

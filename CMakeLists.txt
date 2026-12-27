@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.5)
 project(app)
-find_package(SDL3 REQUIRED)
+find_package(SDL3 3.4 REQUIRED) # Image 使用 3.4 新增的 SDL_LoadSurface
 find_package(SDL3_ttf REQUIRED)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -11,6 +11,7 @@ add_executable(
 	main.c
 	Button.c 
 	Label.c
+	Image.c
 	View.c
 	Font.c
 	utils.c

@@ -1,8 +1,20 @@
 #include "../Renderer.h"
 #include "../View.h"
 #include "../Label.h"
+#include "../Image.h"
 #include "../Font.h"
 #include <SDL3/SDL.h>
+
+// 生成一张渐变图，避免 demo 依赖外部素材。
+static SDL_Surface *create_gradient(int size) {
+	SDL_Surface *surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_RGBA32);
+	if (!surface) return NULL;
+	for (int y = 0; y < size; y++) {
+		for (int x = 0; x < size; x++)
+			SDL_WriteSurfacePixel(surface, x, y, 255, (Uint8)(200 - 140 * y / size), (Uint8)(60 + 180 * x / size), 255);
+	}
+	return surface;
+}
 
 int render_demo(void) {
 	if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -14,11 +26,13 @@ int render_demo(void) {
 		SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	Renderer *r = renderer_create();
 	Label title = {0}, status = {0};
+	Image avatar = {0};
 	if (!window || !r || !font_manager_init() || !renderer_init(r, window)) goto done;
 
 	// Root → Card → Tile。两个不透明的父节点都应能看到子节点的阴影。
-	View root = {0}, card = {0}, tile = {0};
+	View root = {0}, card = {0}, header = {0}, tile = {0};
 	view_init(&root);
+	view_init(&header);
 	view_init(&card);
 	view_init(&tile);
 	root.sizing_rule_horizontal = root.sizing_rule_vertical = SIZING_RULE_FIXED;
@@ -42,12 +56,24 @@ int render_demo(void) {
 	tile.shadow = (Shadow){.color = {5, 19, 75, 180}, .radius = 12, .offset_y = 6, .opacity = 1};
 	card.corner_radius = (CornerRadii){24, 24, 24, 24};
 	tile.corner_radius = (CornerRadii){14, 14, 14, 14};
-	label_init(&title, "你好，Metal");
+	header.alignment_y = 0.5f;
+	header.spacing = 10;
+	header.axis = AXIS_HORIZONTAL;
+	image_init(&avatar, NULL);
+	avatar.surface = create_gradient(128);
+	if (!avatar.surface) goto done;
+	avatar.base.sizing_rule_horizontal = avatar.base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	avatar.base.width = avatar.base.height = 32;
+	avatar.base.corner_radius = (CornerRadii){10, 10, 10, 10};
+	avatar.base.border = (Border){.width = 2, .color = {255, 255, 255, 255}};
+	label_init(&title, "你好，Metal 😀");
 	title.text_color = (SDL_Color){255, 255, 255, 255};
 	label_init(&status, "Shadows on");
 	status.text_color = (SDL_Color){22, 74, 165, 255};
 	view_add_subview(&root, &card);
-	view_add_subview(&card, &title.base);
+	view_add_subview(&card, &header);
+	view_add_subview(&header, &avatar.base);
+	view_add_subview(&header, &title.base);
 	view_add_subview(&card, &tile);
 	view_add_subview(&tile, &status.base);
 
@@ -85,6 +111,7 @@ int render_demo(void) {
 done:
 	if (result) SDL_Log("Render demo failed: %s", SDL_GetError());
 	renderer_destory(r);
+	image_deinit(&avatar);
 	label_deinit(&title);
 	label_deinit(&status);
 	font_manager_deinit();
