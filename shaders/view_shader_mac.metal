@@ -3,7 +3,8 @@ using namespace metal;
 
 
 struct ScreenUniform {
-	float2 size; // 窗口逻辑尺寸，与 View 布局使用同一单位
+	float2 origin; // 当前渲染目标左上角的窗口坐标，与 View 布局使用同一单位
+	float2 size;   // 当前渲染目标的逻辑尺寸
 	uint first_instance; // 当前批次的起始实例或文字顶点
 	uint _pad;
 };
@@ -38,7 +39,8 @@ float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 	r = clamp(r, 0.0, min(half_size.x, half_size.y)); // 限制圆角半径
 
 	// 延长起弯区间，尽量保持原圆弧在 45° 处的位置。
-	float R = min(1.42f * r, min(half_size.x, half_size.y));
+	float limit = min(half_size.x, half_size.y);
+	float R = min(1.42f * r, limit);
 	float2 q = abs(p) - (half_size - R);
 
 	// 直边、内部和零半径的直角仍用原来的距离公式。
@@ -47,10 +49,13 @@ float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 	}
 
 	// 三次超椭圆：q.x³ + q.y³ = R³，与直边相接时曲率为 0。
-	float L = pow(dot(q * q, q), 1.0f / 3.0f);
+	// 空间不足以延长时降低次数，仍经过原圆弧 45° 处的位置，半径等于边长一半时正好是半圆。
+	float n = 1.42f * r > limit ? -1.0f / log2(1.0f - 0.29289f * r / R) : 3.0f;
+	float2 a = n == 3.0f ? q * q : pow(q, n - 1.0f);
+	float L = pow(dot(a, q), 1.0f / n);
 
 	// 用梯度长度校正轮廓附近的距离，让边框和阴影宽度更均匀。
-	float g = length(q * q) / (L * L);
+	float g = length(a) / (n == 3.0f ? L * L : pow(L, n - 1.0f));
 	return (L - R) / mix(1.0f, g, smoothstep(0.0f, R, L));
 }
 
@@ -59,22 +64,52 @@ struct ClipMask {
 	float4 rect;           // x, y, w, h
 	float4 corner_radius;  // 左上、右上、右下、左下
 	float inset;           // 从轮廓向内收缩的距离，即边框宽度
+	uint parent;           // 外层遮罩，编号从 1 开始，0 表示没有
+	uint2 _pad;
 };
 static_assert(sizeof(ClipMask) == 48, "ClipMask layout");
 
-struct ClipUniform {
+struct FrameUniform {
 	float2 scale;          // 物理像素到逻辑坐标
-	uint count;
-	uint _pad;
-	ClipMask masks[8];     // 与 CLIP_MASK_MAX 一致
+	float2 origin;         // 当前渲染目标左上角在窗口中的位置，物理像素
+	uint mask;             // 最内层遮罩
+	float opacity;         // 离屏组的透明度
+	float2 group_origin;   // 离屏组左上角在窗口中的位置，物理像素
+	float content_headroom; // 图片最亮处是普通白色的多少倍
+	float display_headroom; // 屏幕最亮能显示普通白色的多少倍
+	float2 _pad;
 };
+static_assert(sizeof(FrameUniform) == 48, "FrameUniform layout");
+
+// 扩展 sRGB：数值可以小于 0 或大于 1，曲线对称延伸。
+float3 srgb_to_linear(float3 color) {
+	float3 c = abs(color);
+	return sign(color) * select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
+}
+
+float3 linear_to_srgb(float3 color) {
+	float3 c = abs(color);
+	return sign(color) * select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308);
+}
+
+// 图片比屏幕能显示的更亮时，平滑压缩亮部，中间调和暗部保持不变，不会直接截成一片白。
+float3 tone_map(float3 color, float content, float display) {
+	if (content <= display) return color;
+	float3 light = srgb_to_linear(color);
+	float peak = max3(light.r, light.g, light.b);
+	float knee = display * 0.6;
+	if (peak <= knee) return color;
+	float over = peak - knee;
+	float mapped = knee + over / (1.0 + over * (1.0 / (display - knee) - 1.0 / (content - knee)));
+	return linear_to_srgb(light * (mapped / peak));
+}
 
 // 返回当前像素在所有圆角区域内的覆盖率。含 fwidth，需在 discard 之前调用。
-float clip_coverage(float2 pixel, constant ClipUniform &clip) {
-	float2 p = pixel * clip.scale;
+float clip_coverage(float2 pixel, constant FrameUniform &frame, const device ClipMask *masks) {
+	float2 p = (pixel + frame.origin) * frame.scale;
 	float coverage = 1.0;
-	for (uint i = 0; i < clip.count; i++) {
-		constant ClipMask &mask = clip.masks[i];
+	for (uint i = frame.mask; i != 0; i = masks[i - 1].parent) {
+		ClipMask mask = masks[i - 1];
 		float2 half_size = mask.rect.zw * 0.5;
 		float d = sd_rounded_box(p - mask.rect.xy - half_size, half_size, mask.corner_radius) + mask.inset;
 		float aa = max(fwidth(d) * 0.5, 0.0001);
@@ -101,7 +136,7 @@ vertex ViewOut vs_view(
 	// 顶点在窗口中的逻辑坐标
 	float2 p = view.rect.xy + corners[vertex_idx] * size;
 
-	float2 norm = p / screen.size;
+	float2 norm = (p - screen.origin) / screen.size;
 	float2 ndc = float2(2.0 * norm.x - 1.0, 1.0 - 2.0 * norm.y);
 	ViewOut out;
 	out.pos = float4(ndc, view.z, 1.0);
@@ -117,8 +152,12 @@ vertex ViewOut vs_view(
 	return out;
 }
 // fragment shader for view geometry
-fragment float4 fs_view(ViewOut in [[stage_in]], constant ClipUniform &clip [[buffer(0)]]) {
-	float coverage = clip_coverage(in.pos.xy, clip);
+fragment float4 fs_view(
+	ViewOut in [[stage_in]],
+	constant FrameUniform &frame [[buffer(0)]],
+	const device ClipMask *masks [[buffer(1)]]
+) {
+	float coverage = clip_coverage(in.pos.xy, frame, masks);
 	float d = sd_rounded_box(in.local_pos, in.half_size, in.corner_radius);
 	float aa = max(fwidth(d) * 0.5, 0.0001);
 	
@@ -193,7 +232,7 @@ vertex ViewShadowOut vs_view_shadow(
 
     float2 px = expand_origin + corner * expand_size;
 
-    float2 ndc = (px / screen.size) * 2.0 - 1.0;
+    float2 ndc = (px - screen.origin) / screen.size * 2.0 - 1.0;
     ndc.y = -ndc.y;
 
     ViewShadowOut out;
@@ -217,7 +256,8 @@ vertex ViewShadowOut vs_view_shadow(
 
 fragment float4 fs_view_shadow(
     ViewShadowOut in [[stage_in]],
-    constant ClipUniform &clip [[buffer(0)]]
+    constant FrameUniform &frame [[buffer(0)]],
+    const device ClipMask *masks [[buffer(1)]]
 ) {
     float d = sd_rounded_box(
         in.local_pos,
@@ -233,7 +273,7 @@ fragment float4 fs_view_shadow(
 
     return float4(
         in.color.rgb,
-        in.color.a * alpha * in.opacity * clip_coverage(in.pos.xy, clip)
+        in.color.a * alpha * in.opacity * clip_coverage(in.pos.xy, frame, masks)
     );
 }
 
@@ -255,33 +295,60 @@ vertex TextOut vs_text(
 	const device TextVertex *vertices [[buffer(1)]]
 ) {
 	TextVertex v = vertices[screen.first_instance + vid];
-	float2 ndc = v.pos / screen.size * 2.0f - 1.0f;
+	float2 ndc = (v.pos - screen.origin) / screen.size * 2.0f - 1.0f;
 	ndc.y = -ndc.y;
 	return {float4(ndc, 0.0f, 1.0f), v.uv, v.color};
 }
 
 fragment float4 fs_text(
 	TextOut in [[stage_in]],
-	constant ClipUniform &clip [[buffer(0)]],
+	constant FrameUniform &frame [[buffer(0)]],
+	const device ClipMask *masks [[buffer(1)]],
 	texture2d<float> atlas [[texture(0)]],
 	sampler text_sampler [[sampler(0)]]
 ) {
 	// 普通字形的 RGB 为白色，Alpha 表示覆盖率。彩色字形保留图集原色。
 	float4 color = atlas.sample(text_sampler, in.uv) * in.color;
-	color.a *= clip_coverage(in.pos.xy, clip);
+	color.a *= clip_coverage(in.pos.xy, frame, masks);
 	return color;
 }
 
 fragment float4 fs_image(
 	TextOut in [[stage_in]],
-	constant ClipUniform &clip [[buffer(0)]],
+	constant FrameUniform &frame [[buffer(0)]],
+	const device ClipMask *masks [[buffer(1)]],
 	texture2d<float> image [[texture(0)]],
 	sampler image_sampler [[sampler(0)]]
 ) {
 	// 纹理为预乘 Alpha，过滤后还原，以便与其他内容使用同一种混合方式。
 	float4 color = image.sample(image_sampler, in.uv);
 	if (color.a > 0.0) color.rgb /= color.a;
+	color.rgb = tone_map(color.rgb, frame.content_headroom, frame.display_headroom);
 	color *= in.color;
-	color.a *= clip_coverage(in.pos.xy, clip);
+	color.a *= clip_coverage(in.pos.xy, frame, masks);
 	return color;
+}
+
+// 离屏组覆盖整个视口，实际范围由裁剪矩形限定。
+vertex float4 vs_group(uint vid [[vertex_id]]) {
+	const float2 corners[3] = {{-1, -1}, {3, -1}, {-1, 3}};
+	return float4(corners[vid], 0.0, 1.0);
+}
+
+fragment float4 fs_group(
+	float4 pos [[position]],
+	constant FrameUniform &frame [[buffer(0)]],
+	const device ClipMask *masks [[buffer(1)]],
+	texture2d<float> group [[texture(0)]]
+) {
+	// 离屏纹理与窗口像素一一对应，直接读取，不需要过滤。内容为预乘 Alpha。
+	float4 color = group.read(uint2(pos.xy + frame.origin - frame.group_origin));
+	if (color.a > 0.0) color.rgb /= color.a;
+	color.a *= frame.opacity * clip_coverage(pos.xy, frame, masks);
+	return color;
+}
+
+// 把浮点画布转换为线性亮度，输出到 HDR 窗口。
+fragment float4 fs_present(float4 pos [[position]], texture2d<float> canvas [[texture(0)]]) {
+	return float4(srgb_to_linear(canvas.read(uint2(pos.xy)).rgb), 1.0);
 }

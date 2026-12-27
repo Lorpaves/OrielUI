@@ -33,26 +33,30 @@ typedef struct {
 	_Alignas(16) float rect[4];
 	float corner_radius[4]; // 左上、右上、右下、左下
 	float inset;            // 从轮廓向内收缩的距离，即边框宽度
-	float _pad[3];
+	Uint32 parent;          // 外层遮罩，编号从 1 开始，0 表示没有
+	Uint32 _pad[2];
 } ClipMask;
 
-enum { CLIP_MASK_MAX = 8 }; // 同一条祖先链上最多嵌套的圆角裁剪层数
+typedef enum { DRAW_VIEW, DRAW_SHADOW, DRAW_TEXT, DRAW_IMAGE, DRAW_GROUP, DRAW_KIND_COUNT } DrawKind;
 
+// 半透明的子树先画到离屏纹理，再作为一个整体叠加，内部重叠的部分不会互相透出。
 typedef struct {
-	ClipMask mask;
-	Uint32 parent; // 外层遮罩，编号从 1 开始，0 表示没有
-	Uint32 depth;
-} ClipNode;
-
-typedef enum { DRAW_VIEW, DRAW_SHADOW, DRAW_TEXT, DRAW_IMAGE } DrawKind;
+	Uint32 begin, end;       // 组内命令的范围，紧跟在对应的 DRAW_GROUP 之后
+	Uint32 parent;           // 外层组，编号从 1 开始，0 表示没有
+	float opacity;
+	SDL_Rect bounds;         // 组内全部绘制的范围，单位为物理像素
+	SDL_Rect region;         // 纹理实际覆盖的范围，即 bounds 在窗口内的部分
+	SDL_GPUTexture *texture; // 由 Renderer 持有
+} RenderGroup;
 
 typedef struct {
 	DrawKind kind;
-	Uint32 first; // 视图、阴影用实例下标，文字、图片用顶点下标
+	Uint32 first; // 视图、阴影用实例下标，文字、图片用顶点下标，组用组下标
 	Uint32 count;
 	SDL_GPUTexture *texture; // 文字图集由 SDL_ttf 持有，图片纹理由 Renderer 持有
 	SDL_Rect clip;           // 裁剪矩形，单位为物理像素
 	Uint32 mask;             // 圆角遮罩编号，0 表示没有
+	float headroom;          // 图片最亮处是普通白色的多少倍，非图片为 0
 } DrawCommand;
 
 // 由 Renderer 持有并复用。实例按类型存储，命令保留树的绘制顺序。
@@ -60,11 +64,16 @@ typedef struct {
 	ViewInstance *views;
 	ShadowInstance *shadows;
 	TextVertex *vertices; // 文字和图片共用
-	ClipNode *clips;
-	TTF_Text **lines; // 保持图集引用，直到下一次构建
+	ClipMask *clips;
+	RenderGroup *groups;
+	TTF_Text **lines; // 每行一段或多段文字，保持图集引用直到下一次构建
 	Uint32 vertex_count, vertex_capacity;
 	Uint32 line_count, line_capacity;
 	Uint32 clip_count, clip_capacity;
+	Uint32 group_count, group_capacity;
+	Uint32 current_group; // 正在构建的组，编号从 1 开始
+	Uint32 merge_start;   // 此前的命令属于已结束的组，不能再合并
+	bool has_deep_color;  // 含有 HDR 或 16 位图片
 	DrawCommand *commands;
 	Uint32 view_count, shadow_count, command_count;
 	Uint32 view_capacity, shadow_capacity, command_capacity;
@@ -74,24 +83,34 @@ typedef struct Renderer {
 	SDL_GPUDevice *device;
 	SDL_Window *window;
 
-	// 渲染管线
-	SDL_GPUGraphicsPipeline *view_pipline;
-	SDL_GPUGraphicsPipeline *shadow_pipline;
-	SDL_GPUGraphicsPipeline *text_pipeline;
-	SDL_GPUGraphicsPipeline *image_pipeline;
+	// 渲染管线，按 DrawKind 排列。第二组输出到浮点画布，首次需要时才创建。
+	SDL_GPUGraphicsPipeline *pipelines[2][DRAW_KIND_COUNT];
+	SDL_GPUGraphicsPipeline *present_pipeline;
+
+	// 画面中有 HDR 或 16 位图片时，先画到浮点画布，再转换为线性亮度输出。
+	// 画布仍使用 sRGB 曲线，所以混合效果与普通模式一致，只是数值可以大于 1。
+	bool deep_color;
+	SDL_GPUTexture *canvas;
+	int canvas_width, canvas_height;
+	float headroom; // 屏幕当前能显示的最大亮度是普通白色的多少倍，随环境和系统亮度变化
+
 	SDL_GPUSampler *text_sampler;
 	SDL_GPUSampler *image_sampler;
 	TTF_TextEngine *text_engine;
 	struct RenderFont *fonts;
 	struct RenderImage *images;
+	struct RenderTarget *targets;
 
 	// GPU实例数据
 	SDL_GPUBuffer *view_buffer;
 	SDL_GPUBuffer *shadow_buffer;
 	SDL_GPUBuffer *text_buffer;
+	SDL_GPUBuffer *clip_buffer;
 
 	// CPU到GPU的数据传输
 	SDL_GPUTransferBuffer *transfer_buffer;
+
+	struct FrameClock *clock;
 
 	RenderList list;
 
@@ -106,11 +125,17 @@ typedef struct Renderer {
 	Uint32 view_capacity;
 	Uint32 shadow_capacity;
 	Uint32 text_capacity;
+	Uint32 clip_capacity;
+
+	// 离屏组对应的窗口大小，变化后需要重画
+	int group_width, group_height;
 
 	// 脏标记
 	bool view_dirty;
 	bool shadow_dirty;
 	bool text_dirty;
+	bool clip_dirty;
+	bool groups_dirty;
 } Renderer;
 
 Renderer *renderer_create(void);
@@ -122,21 +147,47 @@ void renderer_destory(Renderer *renderer);
 void renderer_reset_list(Renderer *renderer);
 void renderer_finish_list(Renderer *renderer, bool success);
 void *render_list_reserve(void *array, Uint32 required, Uint32 *capacity, size_t stride);
-bool render_list_append(RenderList *list, DrawCommand command);
+// bounds 为绘制范围，单位为物理像素，用来确定离屏组的大小。
+bool render_list_append(RenderList *list, DrawCommand command, SDL_FRect bounds);
 TextVertex *render_list_add_vertices(RenderList *list, Uint32 count);
 // 在 *index 指向的遮罩内再嵌套一层，成功后 *index 改为新遮罩的编号。
 bool render_list_add_mask(RenderList *list, ClipMask mask, Uint32 *index);
+// 两者之间追加的命令作为一个整体，以 opacity 叠加到外层。可以嵌套。
+bool render_list_begin_group(RenderList *list, float opacity, SDL_Rect clip, Uint32 mask);
+void render_list_end_group(RenderList *list);
 TTF_Font *renderer_get_font(Renderer *renderer, TTF_Font *source, float scale);
+
+typedef struct RenderTexture {
+	SDL_GPUTexture *texture;
+	float headroom;
+} RenderTexture;
+
 // 首次使用时上传，之后复用。不再绘制的纹理在下一次构建后释放。
-SDL_GPUTexture *renderer_get_texture(Renderer *renderer, SDL_Surface *surface);
+bool renderer_get_texture(Renderer *renderer, SDL_Surface *surface, RenderTexture *texture);
+// 本次不绘制，但保留已经上传的纹理。没有上传过时什么也不做。
+void renderer_keep_texture(Renderer *renderer, SDL_Surface *surface);
 
 typedef struct RenderFrame {
 	SDL_GPUCommandBuffer *cmd;
+	SDL_GPUTexture *swapchain;
 	SDL_GPURenderPass *pass;
 	int width, height; // 逻辑尺寸
-	SDL_Rect viewport; // 物理像素
+	SDL_Rect viewport; // 整个窗口，物理像素
+	SDL_Rect region;   // 当前通道覆盖的范围，物理像素
 } RenderFrame;
 
-// 成功但 pass 为空表示本帧没有可用的窗口纹理，直接跳过。
+// 等到屏幕的下一次刷新，返回这次刷新的时间（SDL_GetTicksNS 的时间轴）。
+// 在主循环开头、读取输入之前调用，画面才能紧跟输入。返回值可以直接传给 view_update。
+Uint64 renderer_wait_frame(Renderer *renderer);
+// 上传数据并取得窗口纹理。成功但 cmd 为空表示本帧没有可用的窗口纹理，直接跳过。
 bool renderer_begin_frame(Renderer *renderer, RenderFrame *frame);
-bool renderer_end_frame(Renderer *renderer, RenderFrame *frame);
+// 为离屏组分配纹理。groups_dirty 为假时可以直接沿用上一帧的内容。
+bool renderer_prepare_groups(Renderer *renderer, const RenderFrame *frame);
+// target 只覆盖窗口中的 region 部分，绘制时仍使用窗口坐标。
+bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect region, SDL_FColor clear);
+void renderer_end_pass(RenderFrame *frame);
+// 返回主画面的渲染目标。普通模式下就是窗口纹理，否则为浮点画布，画完后由 renderer_present 输出到窗口。
+SDL_GPUTexture *renderer_get_canvas(Renderer *renderer, const RenderFrame *frame);
+bool renderer_present(Renderer *renderer, RenderFrame *frame);
+// success 为假时仍会提交命令缓冲区，但保留脏标记，下一帧重新绘制。
+bool renderer_end_frame(Renderer *renderer, RenderFrame *frame, bool success);

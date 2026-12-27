@@ -4,10 +4,11 @@
 View *root_view;
 
 
-int render_demo(void);
+int render_demo(const char *image_path, bool show_list);
 
 int main(int argc, char **argv) {
-	if (argc > 1 && SDL_strcmp(argv[1], "--render") == 0) return render_demo();
+	if (argc > 1 && SDL_strcmp(argv[1], "--render") == 0) return render_demo(argc > 2 ? argv[2] : NULL, false);
+	if (argc > 1 && SDL_strcmp(argv[1], "--scroll") == 0) return render_demo(NULL, true);
 	test();
 	// root_view = init_root_view();
 	// root_view = view_create();

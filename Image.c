@@ -1,4 +1,5 @@
 #include "Image.h"
+#include "ImageLoader.h"
 #include "Renderer.h"
 #include "utils.h"
 #include <float.h>
@@ -6,10 +7,13 @@
 // 默认按 1 像素 = 1 逻辑单位显示，宽度确定后高度按比例计算。
 static Size SDLCALL fitting_size(View *view, float width, float height) {
 	(void)height;
-	const SDL_Surface *surface = TO_VIEW(view, Image)->surface;
-	if (!surface || surface->w <= 0 || surface->h <= 0) return (Size){0};
-	if (width == FLT_MAX) width = (float)surface->w;
-	return (Size){.width = width, .height = width * (float)surface->h / (float)surface->w};
+	const Image *image = TO_VIEW(view, Image);
+	if (!image->surface) return (Size){0};
+	int natural_width = image->natural_width ? image->natural_width : image->surface->w;
+	int natural_height = image->natural_height ? image->natural_height : image->surface->h;
+	if (natural_width <= 0 || natural_height <= 0) return (Size){0};
+	if (width == FLT_MAX) width = (float)natural_width;
+	return (Size){.width = width, .height = width * (float)natural_height / (float)natural_width};
 }
 
 // 图片可以缩到比原图更小，下限由 min_width / min_height 控制。
@@ -24,7 +28,7 @@ static bool SDLCALL image_draw(const View *v, ViewDrawContext *ctx) {
 	if (!surface || surface->w <= 0 || surface->h <= 0) return true;
 
 	// 1. 按 fit 计算整张图片的位置，可能大于内容区。
-	float left = v->x + v->padding.left, top = v->y + v->padding.top;
+	float left = v->x + ctx->offset_x + v->padding.left, top = v->y + ctx->offset_y + v->padding.top;
 	float width = v->width - v->padding.left - v->padding.right;
 	float height = v->height - v->padding.top - v->padding.bottom;
 	if (width <= 0 || height <= 0) return true;
@@ -46,8 +50,14 @@ static bool SDLCALL image_draw(const View *v, ViewDrawContext *ctx) {
 	y0 = SDL_roundf(y0 * ctx->scale) / ctx->scale;
 	y1 = SDL_roundf(y1 * ctx->scale) / ctx->scale;
 
-	SDL_GPUTexture *texture = renderer_get_texture(ctx->renderer, surface);
-	if (!texture) return false;
+	SDL_FRect bounds = {x0 * ctx->scale, y0 * ctx->scale, (x1 - x0) * ctx->scale, (y1 - y0) * ctx->scale};
+	if (!view_is_visible(ctx, bounds)) {
+		renderer_keep_texture(ctx->renderer, surface); // 滚动回来时不必重新上传
+		return true;
+	}
+
+	RenderTexture texture;
+	if (!renderer_get_texture(ctx->renderer, surface, &texture)) return false;
 	RenderList *list = &ctx->renderer->list;
 	Uint32 first = list->vertex_count;
 	TextVertex *vertices = render_list_add_vertices(list, 6);
@@ -63,15 +73,45 @@ static bool SDLCALL image_draw(const View *v, ViewDrawContext *ctx) {
 	for (int i = 0; i < 6; i++) vertices[i] = corners[order[i]];
 	return render_list_append(list, (DrawCommand){
 		.kind = DRAW_IMAGE, .first = first, .count = 6,
-		.texture = texture, .clip = ctx->clip, .mask = ctx->mask
-	});
+		.texture = texture.texture, .headroom = texture.headroom, .clip = ctx->clip, .mask = ctx->mask
+	}, bounds);
 }
 
 static void SDLCALL deinit_view(View *view) {
 	image_deinit(TO_VIEW(view, Image));
 }
 
+static bool SDLCALL image_update(View *view, Uint64 now) {
+	Image *image = TO_VIEW(view, Image);
+	now /= SDL_NS_PER_MS; // 动图的时长以毫秒为单位
+	if (!image->animation || image->paused) {
+		image->next_frame_time = 0; // 恢复播放时重新计时
+		return false;
+	}
+	if (!image->next_frame_time) image->next_frame_time = now + image->frame_duration;
+	if (now < image->next_frame_time) return false;
+
+	Uint32 duration;
+	SDL_Surface *frame = image_animation_next(image->animation, &duration);
+	if (!frame) {
+		// 播放完毕，停在最后一帧。
+		image_animation_destroy(image->animation);
+		image->animation = NULL;
+		return false;
+	}
+	SDL_DestroySurface(image->surface);
+	image->surface = frame;
+	image->frame_duration = duration;
+	image->next_frame_time += duration;
+	if (image->next_frame_time <= now) image->next_frame_time = now + duration; // 落后太多时不追赶
+	return true;
+}
+
 bool image_init(Image *image, const char *path) {
+	return image_init_scaled(image, path, 0);
+}
+
+bool image_init_scaled(Image *image, const char *path, int max_size) {
 	*image = (Image){0};
 	view_init(&image->base);
 	image->base.type = VIEW_TYPE_IMAGE;
@@ -81,10 +121,17 @@ bool image_init(Image *image, const char *path) {
 	image->base.get_min_width = no_min_size;
 	image->base.get_min_height = no_min_size;
 	image->base.draw_content = image_draw;
+	image->base.update = image_update;
 	image->base.deinit = deinit_view;
 	if (!path) return true;
-	image->surface = SDL_LoadSurface(path);
-	return image->surface != NULL;
+	LoadedImage loaded;
+	if (!image_load_file(path, max_size, &loaded)) return false;
+	image->surface = loaded.surface;
+	image->natural_width = loaded.width;
+	image->natural_height = loaded.height;
+	image->animation = loaded.animation;
+	image->frame_duration = loaded.duration;
+	return true;
 }
 
 Image *image_create(const char *path) {
@@ -99,6 +146,8 @@ Image *image_create(const char *path) {
 
 void image_deinit(Image *image) {
 	if (!image) return;
+	image_animation_destroy(image->animation);
+	image->animation = NULL;
 	SDL_DestroySurface(image->surface);
 	image->surface = NULL;
 }

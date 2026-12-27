@@ -1,6 +1,8 @@
 #pragma once
 #include "View.h"
 
+struct ImageAnimation;
+
 typedef enum ImageFit {
 	IMAGE_FIT_CONTAIN, // 完整显示，可能留白
 	IMAGE_FIT_COVER,   // 铺满，裁掉多余部分
@@ -10,15 +12,30 @@ typedef enum ImageFit {
 // 圆角和边框沿用 base 的设置，留白和裁切的位置由 base.alignment_x / alignment_y 决定。
 typedef struct Image {
 	View base;
-	SDL_Surface *surface; // 由 Image 持有。替换时先销毁旧的，再重新 view_layout 和 view_draw
+	// 当前显示的画面，由 Image 持有。自行替换时先销毁旧的，再重新 view_layout 和 view_draw。
+	SDL_Surface *surface;
 	ImageFit fit;
+	int natural_width, natural_height; // 原图尺寸，用于排版。为 0 时使用 surface 的尺寸
+
+	// 动图由 view_update 推进，每次只解码一帧。静态图片为 NULL，播放完毕后也会变为 NULL。
+	struct ImageAnimation *animation;
+	bool paused;
+	Uint32 frame_duration;  // 当前帧的显示时长，毫秒
+	Uint64 next_frame_time; // 0 表示尚未开始计时
 } Image;
 
-// 支持 PNG 和 BMP。失败时返回 NULL，原因见 SDL_GetError。
+// 支持 PNG、JPEG、WebP、AVIF、GIF、TIFF、SVG 等 SDL_image 能解码的格式。
+// 在 macOS 上还支持 HEIC、相机 RAW、PSD、OpenEXR 等系统能解码的格式。
+// HDR 图片在支持的屏幕上会显示超出普通白色的亮度。
+// 失败时返回 NULL，原因见 SDL_GetError。
 Image *image_create(const char *path);
 
 // path 为 NULL 时创建空图片，之后可自行设置 surface。加载失败返回 false，image 仍可安全使用。
 bool image_init(Image *image, const char *path);
 
-// 释放 surface，不释放 Image 本身。
+// 解码时直接把最长边缩小到 max_size 像素以内，适合缩略图，排版仍使用原图尺寸。
+// 清晰显示需要的像素数是显示尺寸乘以屏幕缩放比例。
+bool image_init_scaled(Image *image, const char *path, int max_size);
+
+// 释放画面和动画，不释放 Image 本身。
 void image_deinit(Image *image);

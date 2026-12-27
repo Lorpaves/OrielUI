@@ -25,6 +25,15 @@ void test(){
 	test_view_draw_content();
 	test_view_clip_to_bounds();
 	test_view_opacity();
+	test_scroll_layout();
+	test_scroll_bounce();
+	test_scroll_smoothness();
+	test_scroll_nested();
+	test_scroll_bar();
 	test_image_layout();
-	test_emoji_font_size();
+	test_font_sizes();
+	test_image_formats();
+	test_image_orientation();
+	test_image_animation();
+	test_emoji_sequences();
 }
