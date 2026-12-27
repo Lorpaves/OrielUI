@@ -1,0 +1,158 @@
+# 每次推送后，在三个平台上编译、运行测试，并把演示画面的截图保存为附件（在运行结果页面的底部下载）。
+name: 三平台检查
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch: # 也可以在网页上手动运行
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SDL_VERSION: 3.4.20
+  SDL_TTF_VERSION: 3.2.2
+  SDL_IMAGE_VERSION: 3.4.10
+
+jobs:
+  linux:
+    name: Linux (GCC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config curl \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev \
+            libpng-dev libjpeg-dev libwebp-dev libtiff-dev libavif-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdbus-1-dev libudev-dev libegl-dev \
+            fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
+            xvfb mesa-vulkan-drivers vulkan-validationlayers imagemagick
+
+      # Ubuntu 自带的 SDL3 版本较旧，从源码编译一次后缓存。
+      - name: 缓存 SDL
+        id: sdl
+        uses: actions/cache@v6
+        with:
+          path: ~/sdl
+          key: sdl-${{ runner.os }}-${{ runner.arch }}-${{ env.SDL_VERSION }}-${{ env.SDL_TTF_VERSION }}-${{ env.SDL_IMAGE_VERSION }}
+
+      - name: 编译 SDL
+        if: steps.sdl.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/sdl && cd /tmp/sdl
+          base=https://github.com/libsdl-org
+          curl -fsSL $base/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz | tar xz
+          curl -fsSL $base/SDL_ttf/releases/download/release-$SDL_TTF_VERSION/SDL3_ttf-$SDL_TTF_VERSION.tar.gz | tar xz
+          curl -fsSL $base/SDL_image/releases/download/release-$SDL_IMAGE_VERSION/SDL3_image-$SDL_IMAGE_VERSION.tar.gz | tar xz
+          common="-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$HOME/sdl -DCMAKE_PREFIX_PATH=$HOME/sdl"
+          cmake -S SDL3-$SDL_VERSION -B core $common -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build core --target install
+          cmake -S SDL3_ttf-$SDL_TTF_VERSION -B ttf $common -DSDLTTF_VENDORED=OFF -DSDLTTF_SAMPLES=OFF
+          cmake --build ttf --target install
+          cmake -S SDL3_image-$SDL_IMAGE_VERSION -B image $common -DSDLIMAGE_VENDORED=OFF -DSDLIMAGE_SAMPLES=OFF -DSDLIMAGE_TESTS=OFF
+          cmake --build image --target install
+
+      - name: 编译（检查内存错误）
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=$HOME/sdl \
+            -DCMAKE_C_FLAGS="-Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build
+
+      - name: 测试
+        env:
+          LSAN_OPTIONS: suppressions=tests/lsan.supp
+          UBSAN_OPTIONS: halt_on_error=1
+        run: ./build/app
+
+      - name: 运行演示
+        env:
+          ASAN_OPTIONS: detect_leaks=0 # 显卡驱动退出时不释放全部内存
+          SDL_VIDEO_X11_SCALING_FACTOR: 2
+        run: xvfb-run -a -s "-screen 0 1280x960x24" tests/run_demos.sh build/app screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-screenshots
+          path: screenshots
+
+  macos:
+    name: macOS (Clang)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 安装依赖
+        run: brew install sdl3 sdl3_ttf sdl3_image
+
+      - name: 编译
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="-Wall -Wextra"
+          cmake --build build --parallel
+
+      - name: 测试
+        run: ./build/app
+
+      # 虚拟机不一定有可用的显卡，失败时只提示，不影响结果。
+      - name: 运行演示
+        continue-on-error: true
+        run: tests/run_demos.sh build/app screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-screenshots
+          path: screenshots
+
+  windows:
+    name: Windows (Visual Studio)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 下载 SDL
+        run: |
+          mkdir -p sdl && cd sdl
+          base=https://github.com/libsdl-org
+          curl -fsSL -o core.zip $base/SDL/releases/download/release-$SDL_VERSION/SDL3-devel-$SDL_VERSION-VC.zip
+          curl -fsSL -o ttf.zip $base/SDL_ttf/releases/download/release-$SDL_TTF_VERSION/SDL3_ttf-devel-$SDL_TTF_VERSION-VC.zip
+          curl -fsSL -o image.zip $base/SDL_image/releases/download/release-$SDL_IMAGE_VERSION/SDL3_image-devel-$SDL_IMAGE_VERSION-VC.zip
+          for file in *.zip; do unzip -q $file; done
+
+      - name: 编译
+        run: |
+          root=$(cygpath -m "$PWD/sdl")
+          cmake -S . -B build -A x64 \
+            "-DCMAKE_PREFIX_PATH=$root/SDL3-$SDL_VERSION;$root/SDL3_ttf-$SDL_TTF_VERSION;$root/SDL3_image-$SDL_IMAGE_VERSION"
+          cmake --build build --config Debug --parallel
+          # WebP、AVIF 等格式的解码库是可选的，单独放在这个目录
+          cp sdl/SDL3_image-$SDL_IMAGE_VERSION/lib/x64/optional/*.dll build/Debug/
+
+      - name: 测试
+        run: ./build/Debug/app.exe
+
+      # 虚拟机不一定有可用的显卡，失败时只提示，不影响结果。
+      - name: 运行演示
+        continue-on-error: true
+        run: tests/run_demos.sh build/Debug/app.exe screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-screenshots
+          path: screenshots

@@ -1,0 +1,2 @@
+# fontconfig 读取配置时分配的少量内存会一直保留到程序退出
+leak:libfontconfig
