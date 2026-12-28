@@ -68,8 +68,18 @@ bool system_text_get_font(SystemFontRole role, FontWeight weight, int order, Sys
 				path = "/System/Library/Fonts/Helvetica.ttc";
 			}
 			break;
+		case SYSTEM_FONT_ITALIC:
+		case SYSTEM_FONT_MONOSPACED:
+		case SYSTEM_FONT_MONOSPACED_ITALIC:
+			if (order) break;
+			path = role == SYSTEM_FONT_ITALIC ? "/System/Library/Fonts/SFNSItalic.ttf"
+				: role == SYSTEM_FONT_MONOSPACED ? "/System/Library/Fonts/SFNSMono.ttf" : "/System/Library/Fonts/SFNSMonoItalic.ttf";
+			font->index = 0;
+			font->optical = true;
+			break;
 		case SYSTEM_FONT_CHINESE:
 			// 优先使用苹方，没有安装时使用冬青黑体或黑体。
+			// FreeType 2.15 打开苹方（hvgl 格式）时会忽略粗细，所以各种粗细目前显示得一样。
 			if (order == 0) {
 				if (find_named(chinese[weight], font)) return true;
 				order++;
@@ -82,6 +92,7 @@ bool system_text_get_font(SystemFontRole role, FontWeight weight, int order, Sys
 			if (order == 0) path = "/System/Library/Fonts/Apple Color Emoji.ttc";
 			font->index = 0;
 			break;
+		case SYSTEM_FONT_ROLE_COUNT: break;
 	}
 	return path && SDL_strlcpy(font->path, path, sizeof font->path) < sizeof font->path;
 }

@@ -170,7 +170,7 @@ static TTF_Font *open_file(const char *path, int face, float size, float weight,
 	}
 
 	Patch *fvar = &patched->patches[0], *hmtx = &patched->patches[1];
-	Sint64 start = find_face(file, face);
+	Sint64 start = find_face(file, face & 0xFFFF);
 	bool variable = weight > 0, ok = start >= 0;
 	int tracking = 0;
 	if (variable) {
@@ -179,9 +179,10 @@ static TTF_Font *open_file(const char *path, int face, float size, float weight,
 		Patch trak = optical ? read_table(file, start, "trak") : (Patch){0};
 		tracking = get_tracking(&trak, size);
 		SDL_free(trak.data);
-	} else {
+	}
+	if (spacing != 0) {
 		Patch head = read_table(file, start, "head");
-		if (head.data && head.size >= 20) tracking = (int)SDL_lroundf(spacing * read_u16(head.data + 18)); // 每个字号的单位数
+		if (head.data && head.size >= 20) tracking += (int)SDL_lroundf(spacing * read_u16(head.data + 18)); // 每个字号的单位数
 		SDL_free(head.data);
 	}
 	if (tracking) {
@@ -209,8 +210,8 @@ static TTF_Font *open_file(const char *path, int face, float size, float weight,
 	return font;
 }
 
-TTF_Font *font_file_open_variable(const char *path, int face, float size, float weight, bool optical) {
-	return open_file(path, face, size, SDL_max(1, weight), optical, 0);
+TTF_Font *font_file_open_variable(const char *path, int face, float size, float weight, bool optical, float spacing) {
+	return open_file(path, face, size, SDL_max(1, weight), optical, spacing);
 }
 
 TTF_Font *font_file_open_spaced(const char *path, int face, float size, float spacing) {

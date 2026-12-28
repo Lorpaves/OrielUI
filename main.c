@@ -11,6 +11,8 @@ int main(int argc, char **argv) {
 		return render_demo(argc > 2 ? DEMO_IMAGE : DEMO_CARD, argc > 2 ? argv[2] : NULL);
 	if (argc > 1 && SDL_strcmp(argv[1], "--scroll") == 0) return render_demo(DEMO_LIST, NULL);
 	if (argc > 1 && SDL_strcmp(argv[1], "--input") == 0) return render_demo(DEMO_FORM, NULL);
+	if (argc > 1 && SDL_strcmp(argv[1], "--text") == 0) return render_demo(DEMO_TEXT, NULL);
+	if (argc > 1 && SDL_strcmp(argv[1], "--animate") == 0) return render_demo(DEMO_ANIMATION, NULL);
 	test();
 	// root_view = init_root_view();
 	// root_view = view_create();

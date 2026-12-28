@@ -20,8 +20,9 @@ typedef struct TextUnit {
 	bool run_start : 1;     // 与前一个字的字体、方向或语言不同，需要分开排版
 	bool word_start : 1;    // 泰文等没有空格的文字中，一个词的开头
 	bool paragraph_rtl : 1; // 所在段落从右向左
+	Uint16 style;           // 在 styles 中的编号
 } TextUnit;
-_Static_assert(sizeof(TextUnit) == 16, "TextUnit layout");
+_Static_assert(sizeof(TextUnit) == 20, "TextUnit layout");
 
 struct TextLayout {
 	char *text; // 原文的副本，用来判断内容是否改变
@@ -29,12 +30,15 @@ struct TextLayout {
 	TTF_Font *font;
 	SDL_PropertiesID font_id;
 	Uint32 font_generation;
+	Uint32 version;       // 富文本的版本，普通文字为 0
+	TextRunStyle *styles; // 至少一个，普通文字只有一个
+	int style_count;
 	TextUnit *units; // 共 count 个，末尾另有一个表示结束位置
 	int count, capacity;
 	TextSpan *places; // 单行时每个字的精确范围，首次用到时计算
 	Uint8 *levels; // 测量时使用，每个字节对应的层级，全部从左向右时为 NULL
 	bool approximate; // 部分位置只是估计
-	int natural_width, min_width, ellipsis_width; // 负数表示尚未计算
+	int natural_width, min_width; // 负数表示尚未计算
 
 	TextLine *lines;
 	int line_count, line_capacity;
@@ -50,6 +54,47 @@ struct TextLayout {
 const FontSet *text_get_emoji_set(const TTF_Font *font) {
 	const FontSet *set = font_manager_find_set(font);
 	return set && set->fallbacks[1] ? set : NULL;
+}
+
+static const TextRunStyle *get_style(const TextLayout *layout, int unit) {
+	return &layout->styles[layout->units[unit].style];
+}
+
+// 没有设置的属性沿用 font。
+static TTF_Font *resolve_font(TTF_Font *font, const TextStyle *style) {
+	const Uint32 mask = TEXT_SIZE | TEXT_WEIGHT | TEXT_ITALIC | TEXT_MONOSPACED | TEXT_TRACKING;
+	if (!(style->attributes & mask)) return font;
+	const FontSet *set = font_manager_find_set(font);
+	FontSpec spec = set ? set->spec : (FontSpec){.size = TTF_GetFontSize(font)};
+	if (style->attributes & TEXT_SIZE && style->size > 0) spec.size = style->size;
+	if (style->attributes & TEXT_WEIGHT) spec.weight = style->weight;
+	if (style->attributes & TEXT_ITALIC) spec.italic = style->italic;
+	if (style->attributes & TEXT_MONOSPACED) spec.monospaced = style->monospaced;
+	if (style->attributes & TEXT_TRACKING) spec.tracking = style->tracking;
+	return font_manager_get_styled_font(spec);
+}
+
+static bool resolve_styles(TextLayout *layout, const AttributedText *attributed) {
+	int count = 1;
+	const TextStyleRun plain = {0}, *runs = attributed ? attributed_text_get_runs(attributed, &count) : &plain;
+	if (!count) runs = &plain;
+	count = SDL_max(count, 1);
+	if (count > SDL_MAX_UINT16) return SDL_SetError("Too many text styles");
+	TextRunStyle *styles = SDL_realloc(layout->styles, (size_t)count * sizeof *styles);
+	if (!styles) return false;
+	layout->styles = styles;
+	layout->style_count = count;
+	for (int i = 0; i < count; i++) {
+		TTF_Font *font = resolve_font(layout->font, &runs[i].style);
+		if (!font) return false;
+		FontSet *set = font_manager_find_set(font);
+		float raise = runs[i].style.attributes & TEXT_BASELINE_OFFSET ? runs[i].style.baseline_offset : 0;
+		styles[i] = (TextRunStyle){
+			.run = runs[i], .end = i + 1 < count ? runs[i + 1].start : layout->length,
+			.font = font, .set = set, .raise = raise, .line_skip = runs[i].image ? 0 : TTF_GetFontLineSkip(font)
+		};
+	}
+	return true;
 }
 
 // str 开头应当显示为 emoji 时，返回它的字节数，否则返回 0。
@@ -204,8 +249,8 @@ static void mark_word(void *context, size_t offset, size_t end) {
 }
 
 // MARK: ---Measure Run---
-static TTF_Font *get_run_font(const TextLayout *layout, const FontSet *set, int font) {
-	return font ? set->extras[font - 1] : layout->font;
+static TTF_Font *get_run_font(const TextRunStyle *style, int font) {
+	return font ? style->set->extras[font - 1] : style->font;
 }
 
 // 空格没有左右之分，统一从左向右。
@@ -214,8 +259,10 @@ static TTF_Direction get_direction(Uint8 level, BreakClass first) {
 }
 
 // 测量一段字体和方向都相同的文字，*x 移到这段文字的末尾。
-static bool measure_run(TextLayout *layout, const FontSet *set, size_t offset, size_t length, int run_font, int *x) {
-	TTF_Font *font = get_run_font(layout, set, run_font);
+static bool measure_run(TextLayout *layout, int style, size_t offset, size_t length, int run_font, int *x) {
+	const TextRunStyle *run_style = &layout->styles[style];
+	const FontSet *set = run_style->set;
+	TTF_Font *font = get_run_font(run_style, run_font);
 	Uint8 level = get_level(layout, offset);
 	const char *str = layout->text + offset;
 	TTF_Direction direction = get_direction(level, line_break_get_class(SDL_StepUTF8(&str, NULL)));
@@ -229,7 +276,7 @@ static bool measure_run(TextLayout *layout, const FontSet *set, size_t offset, s
 	}
 	const TTF_TextData *data = text->internal;
 	int first = layout->count, start = *x, pen = start;
-	Sint16 ascent = (Sint16)TTF_GetFontAscent(layout->font), below = (Sint16)-TTF_GetFontDescent(layout->font);
+	Sint16 ascent = (Sint16)TTF_GetFontAscent(run_style->font), below = (Sint16)-TTF_GetFontDescent(run_style->font);
 	BreakClass previous = BREAK_NONE;
 	bool ok = true, dictionary = false;
 	for (int i = 0; ok && i < data->num_clusters; i++) {
@@ -262,7 +309,7 @@ static bool measure_run(TextLayout *layout, const FontSet *set, size_t offset, s
 			.offset = (Uint32)(offset + (size_t)cluster->offset), .x = position,
 			.ascent = ascent, .below = below, .class = (Uint8)class,
 			.font = (Uint8)run_font, .level = level, .run_start = layout->count == first,
-			.paragraph_rtl = layout->levels && layout->levels[offset] & 0x80
+			.paragraph_rtl = layout->levels && layout->levels[offset] & 0x80, .style = (Uint16)style
 		});
 	}
 	if (ok && dictionary) {
@@ -294,40 +341,68 @@ static bool measure_run(TextLayout *layout, const FontSet *set, size_t offset, s
 	return ok;
 }
 
-static bool measure_text(TextLayout *layout) {
-	FontSet *set = font_manager_find_set(layout->font);
-	const FontSet *emoji_set = text_get_emoji_set(layout->font);
-	int x = 0;
-	if (!resolve_levels(layout)) return false;
-	for (size_t offset = 0; offset < layout->length;) {
+// 测量使用同一种样式的一段文字。
+static bool measure_style(TextLayout *layout, int index, size_t offset, int *x) {
+	const TextRunStyle *style = &layout->styles[index];
+	FontSet *set = style->set;
+	const FontSet *emoji_set = set && set->fallbacks[1] ? set : NULL;
+	Sint16 ascent = (Sint16)TTF_GetFontAscent(style->font), below = (Sint16)-TTF_GetFontDescent(style->font);
+	while (offset < style->end) {
 		const char *str = layout->text + offset;
+		TextUnit unit = {
+			.offset = (Uint32)offset, .x = *x, .ascent = ascent, .below = below, .run_start = true, .style = (Uint16)index,
+			.level = get_level(layout, offset), .paragraph_rtl = layout->levels && layout->levels[offset] & 0x80
+		};
+		if (style->run.image) {
+			// 图片像一个字，底边位于基线。
+			unit.class = BREAK_EMOJI;
+			unit.ascent = (Sint16)SDL_ceilf(style->run.image_height);
+			unit.below = 0;
+			if (!add_unit(layout, unit)) return false;
+			*x += (int)SDL_ceilf(style->run.image_width);
+			return true;
+		}
 		// \r 和 \n 不占宽度，单独处理。
 		if (*str == '\n' || *str == '\r') {
-			TextUnit unit = {
-				.offset = (Uint32)offset, .x = x, .class = *str == '\n' ? BREAK_NEWLINE : BREAK_SPACE, .run_start = true
-			};
+			unit.class = *str == '\n' ? BREAK_NEWLINE : BREAK_SPACE;
+			unit.level = 0;
 			if (!add_unit(layout, unit)) return false;
 			offset++;
 			continue;
 		}
 		bool is_emoji;
-		size_t run = next_run(emoji_set, str, strcspn(str, "\r\n"), &is_emoji);
+		size_t run = next_run(emoji_set, str, SDL_min(strcspn(str, "\r\n"), style->end - offset), &is_emoji);
 		if (is_emoji) {
-			if (!add_unit(layout, (TextUnit){
-				.offset = (Uint32)offset, .x = x, .class = BREAK_EMOJI, .run_start = true,
-				.level = get_level(layout, offset), .paragraph_rtl = layout->levels && layout->levels[offset] & 0x80,
-				.ascent = (Sint16)(set->emoji_height - set->emoji_below), .below = (Sint16)set->emoji_below
-			})) return false;
-			x += set->emoji_height;
+			unit.class = BREAK_EMOJI;
+			unit.ascent = (Sint16)SDL_max(ascent, set->emoji_height - set->emoji_below);
+			unit.below = (Sint16)SDL_max(below, set->emoji_below);
+			if (!add_unit(layout, unit)) return false;
+			*x += set->emoji_height;
 			offset += run;
 			continue;
 		}
 		for (size_t end = offset + run; offset < end;) {
 			int font;
 			size_t part = next_font_run(layout, set, offset, end - offset, &font);
-			if (!measure_run(layout, set, offset, part, font, &x)) return false;
+			if (!measure_run(layout, index, offset, part, font, x)) return false;
 			offset += part;
 		}
+	}
+	return true;
+}
+
+static bool measure_text(TextLayout *layout) {
+	int x = 0;
+	size_t offset = 0;
+	if (!resolve_levels(layout)) return false;
+	for (int i = 0; i < layout->style_count; i++) {
+		int first = layout->count, raise = (int)SDL_lroundf(layout->styles[i].raise);
+		if (!measure_style(layout, i, offset, &x)) return false;
+		for (int j = first; raise && j < layout->count; j++) {
+			layout->units[j].ascent = (Sint16)(layout->units[j].ascent + raise);
+			layout->units[j].below = (Sint16)(layout->units[j].below - raise);
+		}
+		offset = layout->styles[i].end;
 	}
 	// 末尾的单位只表示结束位置，不计入 count。
 	if (!add_unit(layout, (TextUnit){.offset = (Uint32)layout->length, .x = x, .class = BREAK_NONE, .run_start = true})) return false;
@@ -335,11 +410,17 @@ static bool measure_text(TextLayout *layout) {
 	return true;
 }
 
-TextLayout *text_layout_measure(TextLayout *layout, const char *text, TTF_Font *font) {
+// 段落的样式以第一个字为准。
+static const ParagraphStyle *get_paragraph(const TextLayout *layout, int unit) {
+	return &get_style(layout, SDL_min(unit, SDL_max(0, layout->count - 1)))->run.paragraph;
+}
+
+TextLayout *text_layout_measure(TextLayout *layout, const char *text, const AttributedText *attributed, TTF_Font *font) {
 	SDL_PropertiesID font_id = TTF_GetFontProperties(font);
-	Uint32 generation = TTF_GetFontGeneration(font);
+	Uint32 generation = TTF_GetFontGeneration(font), version = attributed ? attributed_text_get_version(attributed) : 0;
+	if (attributed) text = attributed_text_get_string(attributed);
 	if (layout && layout->font == font && layout->font_id == font_id && layout->font_generation == generation &&
-	    SDL_strcmp(layout->text, text) == 0) return layout;
+	    layout->version == version && SDL_strcmp(layout->text, text) == 0) return layout;
 
 	if (!layout) layout = SDL_calloc(1, sizeof *layout);
 	if (!layout) return NULL;
@@ -351,10 +432,11 @@ TextLayout *text_layout_measure(TextLayout *layout, const char *text, TTF_Font *
 	layout->font = font;
 	layout->font_id = font_id;
 	layout->font_generation = generation;
+	layout->version = version;
 	layout->count = 0;
 	layout->approximate = layout->wrapped = false;
-	layout->natural_width = layout->min_width = layout->ellipsis_width = -1;
-	bool measured = layout->text && layout->length <= SDL_MAX_SINT32 && measure_text(layout);
+	layout->natural_width = layout->min_width = -1;
+	bool measured = layout->text && layout->length <= SDL_MAX_SINT32 && resolve_styles(layout, attributed) && measure_text(layout);
 	SDL_free(layout->levels);
 	layout->levels = NULL;
 	if (!measured) {
@@ -366,7 +448,9 @@ TextLayout *text_layout_measure(TextLayout *layout, const char *text, TTF_Font *
 	int start = 0;
 	for (int i = 0; i <= layout->count; i++) {
 		if (i < layout->count && layout->units[i].class != BREAK_NEWLINE) continue;
-		layout->natural_width = SDL_max(layout->natural_width, layout->units[i].x - layout->units[start].x);
+		const ParagraphStyle *paragraph = get_paragraph(layout, start);
+		int indent = (int)SDL_ceilf(SDL_max(paragraph->first_line_indent, 0) + SDL_max(paragraph->tail_indent, 0));
+		layout->natural_width = SDL_max(layout->natural_width, layout->units[i].x - layout->units[start].x + indent);
 		start = i + 1 < layout->count ? i + 1 : i;
 	}
 	return layout;
@@ -375,6 +459,7 @@ TextLayout *text_layout_measure(TextLayout *layout, const char *text, TTF_Font *
 void text_layout_destroy(TextLayout *layout) {
 	if (!layout) return;
 	SDL_free(layout->text);
+	SDL_free(layout->styles);
 	SDL_free(layout->units);
 	SDL_free(layout->places);
 	SDL_free(layout->lines);
@@ -396,14 +481,13 @@ static int find_run_end(const TextLayout *layout, int start, int end) {
 
 // [start, end) 单独显示时的精确宽度。
 static int measure_exact(const TextLayout *layout, int start, int end) {
-	const FontSet *set = font_manager_find_set(layout->font);
 	const TextUnit *units = layout->units;
 	int total = 0;
 	for (int next; start < end; start = next) {
 		next = find_run_end(layout, start, end);
 		int width = units[next].x - units[start].x;
 		if (units[start].class != BREAK_EMOJI) {
-			TTF_GetStringSize(get_run_font(layout, set, units[start].font), layout->text + units[start].offset,
+			TTF_GetStringSize(get_run_font(get_style(layout, start), units[start].font), layout->text + units[start].offset,
 				units[next].offset - units[start].offset, &width, NULL);
 		}
 		total += width;
@@ -480,14 +564,12 @@ static int find_line_end(const TextLayout *layout, int start, float width) {
 }
 
 // 最后一行放不下全部内容时，尽量填满，为省略号留出位置。
-static int find_ellipsis_end(TextLayout *layout, int start, float width) {
-	if (layout->ellipsis_width < 0) {
-		layout->ellipsis_width = 0;
-		TTF_GetStringSize(layout->font, TEXT_ELLIPSIS, 0, &layout->ellipsis_width, NULL);
-	}
+static int find_ellipsis_end(TextLayout *layout, int start, float width, int *ellipsis_width) {
+	*ellipsis_width = 0;
+	TTF_GetStringSize(get_style(layout, start)->font, TEXT_ELLIPSIS, 0, ellipsis_width, NULL);
 	int end = start;
 	while (end < layout->count && layout->units[end].class != BREAK_NEWLINE &&
-	       (float)(layout->units[end + 1].x - layout->units[start].x + layout->ellipsis_width) <= width) end++;
+	       (float)(layout->units[end + 1].x - layout->units[start].x + *ellipsis_width) <= width) end++;
 	return end;
 }
 
@@ -500,34 +582,42 @@ const TextLine *text_layout_wrap(TextLayout *layout, float width, int max_lines,
 		layout->line_spacing = line_spacing;
 		layout->line_count = 0;
 		layout->height = 0;
-		const int line_skip = TTF_GetFontLineSkip(layout->font);
-		const int font_ascent = TTF_GetFontAscent(layout->font), font_below = -TTF_GetFontDescent(layout->font);
 		const TextUnit *units = layout->units;
 
 		for (int start = 0; start < layout->count && (max_lines <= 0 || layout->line_count < max_lines);) {
-			int end = find_line_end(layout, start, width);
+			bool paragraph_start = start == 0 || units[start - 1].class == BREAK_NEWLINE;
+			const ParagraphStyle *paragraph = get_paragraph(layout, start);
+			float indent = paragraph_start ? paragraph->first_line_indent : paragraph->indent;
+			float available = SDL_max(0, width - indent - paragraph->tail_indent);
+			int end = find_line_end(layout, start, available), ellipsis_width = 0;
 			bool ellipsis = false;
 			if (max_lines > 0 && layout->line_count == max_lines - 1) {
 				for (int i = end; i < layout->count && !ellipsis; i++) ellipsis = !is_blank(&units[i]);
-				if (ellipsis) end = find_ellipsis_end(layout, start, width);
+				if (ellipsis) end = find_ellipsis_end(layout, start, available, &ellipsis_width);
 			}
 			int draw_end = end;
 			while (draw_end > start && is_blank(&units[draw_end - 1])) draw_end--;
 
-			int ascent = font_ascent, below = font_below;
-			for (int i = start; i < draw_end; i++) {
+			// 行高由这一行最高的内容决定。空行使用换行符的样式。
+			int ascent = 0, below = 0, line_skip = 0;
+			for (int i = start; i < SDL_max(draw_end, start + 1); i++) {
 				ascent = SDL_max(ascent, units[i].ascent);
 				below = SDL_max(below, units[i].below);
+				if (i == start || units[i].style != units[i - 1].style) line_skip = SDL_max(line_skip, get_style(layout, i)->line_skip);
 			}
 			TextLine *line = add_line(layout);
 			if (!line) break;
-			if (layout->line_count > 1) layout->height += line_spacing;
+			if (layout->line_count > 1) {
+				layout->height += paragraph->line_spacing > 0 ? paragraph->line_spacing : line_spacing;
+				if (paragraph_start) layout->height += get_paragraph(layout, start - 1)->spacing;
+			}
 			*line = (TextLine){
 				.start_index = units[start].offset,
 				.length = units[end].offset - units[start].offset,
 				.draw_length = units[draw_end].offset - units[start].offset,
-				.width = (float)(units[draw_end].x - units[start].x + (ellipsis ? layout->ellipsis_width : 0)),
-				.y = layout->height, .ascent = (float)ascent, .ellipsis = ellipsis
+				.width = (float)(units[draw_end].x - units[start].x + ellipsis_width),
+				.y = layout->height, .ascent = (float)ascent, .ellipsis = ellipsis,
+				.indent = indent, .tail_indent = paragraph->tail_indent, .alignment = paragraph->alignment
 			};
 			layout->height += (float)SDL_max(line_skip, ascent + below);
 			start = end;
@@ -571,8 +661,11 @@ static void reorder_runs(TextRun *runs, int count) {
 	}
 }
 
-const TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *count) {
-	const FontSet *set = font_manager_find_set(layout->font);
+bool text_layout_matches(const TextLayout *layout, const AttributedText *attributed) {
+	return layout->version == (attributed ? attributed_text_get_version(attributed) : 0);
+}
+
+TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *count) {
 	const TextUnit *units = layout->units;
 	int start = 0, end = layout->count;
 	while (start < end) {
@@ -588,17 +681,19 @@ const TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, in
 	for (int i = start; i < end; i++) has_levels |= units[i].level > 0;
 	for (int i = start, next; i < end; i = next) {
 		next = find_run_end(layout, i, end);
-		bool is_emoji = units[i].class == BREAK_EMOJI;
+		const TextRunStyle *style = get_style(layout, i);
+		bool is_emoji = units[i].class == BREAK_EMOJI && !style->run.image;
 		TextRun run = {
 			.text = layout->text + units[i].offset, .length = units[next].offset - units[i].offset,
-			.font = is_emoji ? set->fallbacks[1] : get_run_font(layout, set, units[i].font),
-			.is_emoji = is_emoji, .level = units[i].level
+			.font = is_emoji ? style->set->fallbacks[1] : get_run_font(style, units[i].font),
+			.is_emoji = is_emoji, .level = units[i].level, .style = style
 		};
 		if (has_levels) run.direction = get_direction(run.level, units[i].class);
 		if (!add_run(layout, count, run)) return NULL;
 	}
+	const TextRunStyle *last = get_style(layout, end > start ? end - 1 : start);
 	if (line->ellipsis && !add_run(layout, count, (TextRun){
-		.text = TEXT_ELLIPSIS, .length = sizeof TEXT_ELLIPSIS - 1, .font = layout->font, .level = paragraph_rtl
+		.text = TEXT_ELLIPSIS, .length = sizeof TEXT_ELLIPSIS - 1, .font = last->font, .level = paragraph_rtl, .style = last
 	})) return NULL;
 	if (has_levels) reorder_runs(layout->runs, *count);
 	return layout->runs;
@@ -618,7 +713,7 @@ static int find_unit(const TextLayout *layout, size_t offset) {
 
 // 计算 [first, end) 这一段中每个字的范围，从 x 开始。返回这一段的宽度。
 static float place_run(TextLayout *layout, const TextRun *run, int first, int end, float x) {
-	FontSet *set = font_manager_find_set(layout->font);
+	FontSet *set = get_style(layout, first)->set;
 	const TextUnit *units = layout->units;
 	TextSpan *places = layout->places;
 	if (run->is_emoji) {

@@ -121,7 +121,7 @@ static SDL_GPUShader *create_shader(SDL_GPUDevice *device, ShaderName name, SDL_
 static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
 	SDL_GPUDevice *device,
 	SDL_GPUTextureFormat format,
-	ShaderName vertex, ShaderName fragment, Uint32 samplers
+	ShaderName vertex, ShaderName fragment, Uint32 samplers, bool additive
 ) {
 	SDL_GPUShader *vs = create_shader(device, vertex, SDL_GPU_SHADERSTAGE_VERTEX, 0);
 	if (!vs) return NULL;
@@ -141,6 +141,10 @@ static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
 	target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
 	target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
 	target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+	if (additive) {
+		target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+		target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+	}
 
 	SDL_GPUGraphicsPipelineCreateInfo p = {0};
 	p.vertex_shader = vs;
@@ -162,20 +166,24 @@ static bool load_pipelines(
 ) {
 	static const struct { ShaderName vertex, fragment; Uint32 samplers; } shaders[DRAW_KIND_COUNT] = {
 		[DRAW_VIEW] = {VS_VIEW, FS_VIEW, 0},
+		[DRAW_VIEW_ADD] = {VS_VIEW, FS_VIEW, 0},
 		[DRAW_SHADOW] = {VS_VIEW_SHADOW, FS_VIEW_SHADOW, 0},
 		[DRAW_TEXT] = {VS_TEXT, FS_TEXT, 1},
+		[DRAW_TEXT_ADD] = {VS_TEXT, FS_TEXT, 1},
 		[DRAW_IMAGE] = {VS_TEXT, FS_IMAGE, 1},
+		[DRAW_IMAGE_ADD] = {VS_TEXT, FS_IMAGE, 1},
 		[DRAW_GROUP] = {VS_GROUP, FS_GROUP, 1}
 	};
 	if (format == SDL_GPU_TEXTUREFORMAT_INVALID) return false;
 	bool ok = true;
 	for (int i = 0; ok && i < DRAW_KIND_COUNT; i++) {
 		pipelines[i] = make_ui_pipline(device, format,
-			shaders[i].vertex, shaders[i].fragment, shaders[i].samplers);
+			shaders[i].vertex, shaders[i].fragment, shaders[i].samplers,
+			i == DRAW_VIEW_ADD || i == DRAW_TEXT_ADD || i == DRAW_IMAGE_ADD);
 		ok = pipelines[i] != NULL;
 	}
 	if (ok && present) {
-		*present = make_ui_pipline(device, format, VS_GROUP, FS_PRESENT, 1);
+		*present = make_ui_pipline(device, format, VS_GROUP, FS_PRESENT, 1, false);
 		ok = *present != NULL;
 	}
 	for (int i = 0; !ok && i < DRAW_KIND_COUNT; i++) {
@@ -263,6 +271,15 @@ fail:
 	return false;
 }
 
+static TTF_TextEngine *create_text_engine(SDL_GPUDevice *device) {
+	SDL_PropertiesID props = SDL_CreateProperties();
+	SDL_SetPointerProperty(props, TTF_PROP_GPU_TEXT_ENGINE_DEVICE, device);
+	SDL_SetNumberProperty(props, TTF_PROP_GPU_TEXT_ENGINE_ATLAS_TEXTURE_SIZE, TEXT_ATLAS_SIZE);
+	TTF_TextEngine *engine = TTF_CreateGPUTextEngineWithProperties(props);
+	SDL_DestroyProperties(props);
+	return engine;
+}
+
 bool renderer_init(Renderer *renderer, SDL_Window *window) {
 	if (!window || !renderer) {
 		return SDL_SetError("Can not initialize renderer, window or renderer is NULL");
@@ -302,7 +319,7 @@ bool renderer_init(Renderer *renderer, SDL_Window *window) {
 	if (!renderer->image_sampler) goto fail;
 
 	if (!TTF_Init()) goto fail;
-	renderer->text_engine = TTF_CreateGPUTextEngine(renderer->device);
+	renderer->text_engine = create_text_engine(renderer->device);
 	if (!renderer->text_engine) {
 		TTF_Quit();
 		goto fail;
@@ -323,14 +340,15 @@ typedef struct RenderFont {
 	SDL_PropertiesID source;
 	Uint32 generation;
 	float scale;
-	TTF_Font *font, *fallback;
+	float weight; // 0 表示与 source 相同
+	TTF_Font *font;
+	struct RenderFont *chinese; // 用作后备的中文字体，几种粗细的英文共用
 	bool used;
 	struct RenderFont *next;
 } RenderFont;
 
 static void close_font(RenderFont *entry) {
 	TTF_CloseFont(entry->font);
-	TTF_CloseFont(entry->fallback);
 	SDL_free(entry);
 }
 
@@ -341,6 +359,14 @@ static void clear_text_lines(RenderList *list) {
 }
 
 static void release_unused_fonts(Renderer *r, bool all) {
+	// 粗细变化的途中，用过的档位保留到动画结束，改变方向时不必重新打开。
+	bool blending = r->blending && !all;
+	r->blending = false;
+	for (RenderFont *entry = r->fonts; blending && entry; entry = entry->next) {
+		if (entry->weight <= 0) continue;
+		entry->used = true;
+		if (entry->chinese) entry->chinese->used = true;
+	}
 	RenderFont **link = &r->fonts;
 	while (*link) {
 		RenderFont *entry = *link;
@@ -352,19 +378,100 @@ static void release_unused_fonts(Renderer *r, bool all) {
 			close_font(entry);
 		}
 	}
+	if (!blending && r->blend_engine) {
+		TTF_DestroyGPUTextEngine(r->blend_engine);
+		r->blend_engine = NULL;
+	}
+}
+
+static RenderFont *find_font(Renderer *r, TTF_Font *source, float scale, float weight) {
+	SDL_PropertiesID id = TTF_GetFontProperties(source);
+	Uint32 generation = TTF_GetFontGeneration(source);
+	for (RenderFont *entry = r->fonts; entry; entry = entry->next) {
+		if (entry->source != id || entry->generation != generation || entry->scale != scale || entry->weight != weight) continue;
+		entry->used = true;
+		if (entry->chinese) entry->chinese->used = true;
+		return entry;
+	}
+	return NULL;
+}
+
+// 加入缓存，之后由 release_unused_fonts 关闭。
+static void add_font(Renderer *r, RenderFont *entry, TTF_Font *source, float scale, float weight) {
+	entry->source = TTF_GetFontProperties(source);
+	entry->generation = TTF_GetFontGeneration(source);
+	entry->scale = scale;
+	entry->weight = weight;
+	entry->used = true;
+	entry->next = r->fonts;
+	r->fonts = entry;
+}
+
+// 把中文字体作为 entry 的后备，几种粗细的英文共用一份：打开苹方需要十几毫秒和几十 MB 内存。
+// 中文先加入缓存，会在使用它的英文之后关闭。
+static bool add_chinese(Renderer *r, RenderFont *entry, const FontSet *set, float scale) {
+	TTF_Font *source = set->fallbacks[0];
+	if (!source) return true;
+	if (scale == 1) return TTF_AddFallbackFont(entry->font, source);
+	entry->chinese = find_font(r, source, scale, 0);
+	if (!entry->chinese) {
+		RenderFont *copy = SDL_calloc(1, sizeof *copy);
+		if (!copy) return false;
+		copy->font = TTF_CopyFont(source);
+		if (!copy->font || !TTF_SetFontSize(copy->font, set->spec.size * scale)) {
+			close_font(copy);
+			return false;
+		}
+		add_font(r, copy, source, scale, 0);
+		entry->chinese = copy;
+	}
+	return TTF_AddFallbackFont(entry->font, entry->chinese->font);
+}
+
+// set 中英文字体的另一种粗细，不是可变字体时返回 NULL。
+static TTF_Font *get_step_font(Renderer *r, const FontSet *set, float scale, float weight) {
+	RenderFont *entry = find_font(r, set->base, scale, weight);
+	if (entry) return entry->font;
+	entry = SDL_calloc(1, sizeof *entry);
+	if (!entry) return NULL;
+	entry->font = font_set_open_weight(set, weight);
+	if (!entry->font || !TTF_SetFontSize(entry->font, set->spec.size * scale) || !add_chinese(r, entry, set, scale)) {
+		close_font(entry);
+		return NULL;
+	}
+	add_font(r, entry, set->base, scale, weight);
+	return entry->font;
+}
+
+bool renderer_get_blended_font(Renderer *r, TTF_Font *source, float scale, float weight, BlendedFont *result) {
+	const FontSet *set = font_manager_find_set(source), *neighbors[2];
+	if (!set) return SDL_SetError("Only system fonts can blend weights");
+	if (r->device && !r->blend_engine) r->blend_engine = create_text_engine(r->device);
+	if (r->device && !r->blend_engine) return false;
+	r->blending = true;
+	font_set_get_neighbors(set, weight, neighbors, &result->ratio);
+	// 相邻两档的笔画只差零点几个像素，合成后看不出重影。档位固定，动画途中不必反复打开字体。
+	const float step = 50;
+	float low = SDL_max(step, SDL_floorf(weight / step) * step);
+	result->step_ratio = SDL_clamp((weight - low) / step, 0.0f, 1.0f);
+	for (int i = 0; i < 2; i++) {
+		result->ends[i] = renderer_get_font(r, neighbors[i]->base, scale);
+		if (!result->ends[i]) return false;
+		result->steps[i] = get_step_font(r, neighbors[i], scale, low + step * (float)i);
+	}
+	if (!result->steps[0] || !result->steps[1]) {
+		result->steps[0] = result->ends[0];
+		result->steps[1] = result->ends[1];
+		result->step_ratio = result->ratio;
+	}
+	return true;
 }
 
 TTF_Font *renderer_get_font(Renderer *r, TTF_Font *source, float scale) {
 	if (scale == 1.0f) return source;
-	SDL_PropertiesID id = TTF_GetFontProperties(source);
-	if (!id) return NULL;
-	Uint32 generation = TTF_GetFontGeneration(source);
-	for (RenderFont *entry = r->fonts; entry; entry = entry->next) {
-		if (entry->source == id && entry->generation == generation && entry->scale == scale) {
-			entry->used = true;
-			return entry->font;
-		}
-	}
+	if (!TTF_GetFontProperties(source)) return NULL;
+	RenderFont *existing = find_font(r, source, scale, 0);
+	if (existing) return existing->font;
 
 	RenderFont *entry = SDL_calloc(1, sizeof *entry);
 	if (!entry) return NULL;
@@ -378,18 +485,9 @@ TTF_Font *renderer_get_font(Renderer *r, TTF_Font *source, float scale) {
 	if (set) {
 		// emoji 由 Label 单独绘制，这里只需要中文。
 		TTF_ClearFallbackFonts(entry->font);
-		if (set->fallbacks[0]) {
-			entry->fallback = TTF_CopyFont(set->fallbacks[0]);
-			if (!entry->fallback || !TTF_SetFontSize(entry->fallback, size) ||
-			    !TTF_AddFallbackFont(entry->font, entry->fallback)) goto fail;
-		}
+		if (!add_chinese(r, entry, set, scale)) goto fail;
 	}
-	entry->source = id;
-	entry->generation = generation;
-	entry->scale = scale;
-	entry->used = true;
-	entry->next = r->fonts;
-	r->fonts = entry;
+	add_font(r, entry, source, scale, 0);
 	return entry->font;
 
 fail:
@@ -896,6 +994,8 @@ bool renderer_handle_event(Renderer *r, const SDL_Event *event) {
 
 Uint64 renderer_wait_frame(Renderer *r, Uint64 next_update) {
 	if (!r || !r->window) return SDL_GetTicksNS();
+	if (r->animating) next_update = 0; // 刚开始的动画，view_update 还不知道
+	r->animating = false;
 	// 距离下次更新还早时先等待输入。提前约一帧醒来，再对齐到屏幕刷新。
 	const Uint64 margin = SDL_MS_TO_NS(16);
 	for (Uint64 now = SDL_GetTicksNS(); next_update > now && next_update - now > margin; now = SDL_GetTicksNS()) {

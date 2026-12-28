@@ -16,11 +16,14 @@ add_executable(
 	app 
 	tests/tests.h
 	main.c
+	# example.c
 	tests/render_demo.c
 	Button.c 
 	Focus.c
 	TextField.c
 	Label.c
+	AttributedText.c
+	Animation.c
 	Image.c
 	ImageLoader.c
 	SystemImage.c

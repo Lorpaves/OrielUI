@@ -18,14 +18,23 @@ bool system_text_get_font(SystemFontRole role, FontWeight weight, int order, Sys
 		{"msyh.ttc", "msyhl.ttc", "msyhbd.ttc"}, {"Deng.ttf", "Dengl.ttf", "Dengb.ttf"},
 		{"simhei.ttf", "simhei.ttf", "simhei.ttf"}, {"simsun.ttc", "simsun.ttc", "simsun.ttc"}
 	};
+	static const char *const styled_fonts[][3] = { // 依次为斜体、等宽、等宽斜体
+		{"segoeuii.ttf", "seguili.ttf", "segoeuiz.ttf"}, {"consola.ttf", "consola.ttf", "consolab.ttf"},
+		{"consolai.ttf", "consolai.ttf", "consolaz.ttf"}
+	};
 	if (order < 0) return false;
 	switch (role) {
+		case SYSTEM_FONT_ITALIC:
+		case SYSTEM_FONT_MONOSPACED:
+		case SYSTEM_FONT_MONOSPACED_ITALIC:
+			return order == 0 && set_path(font, styled_fonts[role - SYSTEM_FONT_ITALIC][weight], 0);
 		case SYSTEM_FONT_INTERFACE:
 			return order < (int)SDL_arraysize(interface_fonts) && set_path(font, interface_fonts[order][weight], 0);
 		case SYSTEM_FONT_CHINESE:
 			return order < (int)SDL_arraysize(chinese_fonts) && set_path(font, chinese_fonts[order][weight], 0);
 		case SYSTEM_FONT_EMOJI:
 			return order == 0 && set_path(font, "seguiemj.ttf", 0);
+		case SYSTEM_FONT_ROLE_COUNT: break;
 	}
 	return false;
 }

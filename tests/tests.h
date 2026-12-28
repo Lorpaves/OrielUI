@@ -6,6 +6,7 @@
 #include "test_view_align.h"
 #include "test_view_layout.h"
 #include "test_view_draw.h"
+#include "test_animation.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -54,6 +55,19 @@ void test(){
 	test_emoji_sequences();
 	test_line_break();
 	test_label_wrapping();
+	test_attributed_text();
+	test_markdown();
+	test_attributed_label();
+	test_animation_curves();
+	test_animation_values();
+	test_animation_layout();
+	test_animation_retarget();
+	test_animation_transition();
+	test_animation_first_display();
+	test_implicit_animation();
+	test_animation_gradient();
+	test_animation_font_size();
+	test_animation_image();
 	test_bidi();
 	test_languages();
 }

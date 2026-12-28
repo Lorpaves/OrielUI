@@ -1,6 +1,7 @@
 #include "Font.h"
 #include "FontFile.h"
 #include "SystemText.h"
+#include <float.h>
 #include <limits.h>
 #include <stdlib.h>
 
@@ -31,7 +32,7 @@ bool font_set_bitmap_height(TTF_Font *font, float height) {
 // 与系统排版一致：16pt 及以下放大到 1.25 倍，其中 1/5 在基线以下。
 // 24pt 及以上与字号相同，其中 1/8 在基线以下。中间线性过渡。
 static void set_emoji_metrics(FontSet *set) {
-	float size = set->size, height = size, below = size / 8;
+	float size = set->spec.size, height = size, below = size / 8;
 	if (size <= 16) {
 		height = size * 1.25f;
 		below = size / 4;
@@ -105,10 +106,12 @@ static float get_chinese_spacing(float size) {
 #endif
 }
 
-// 打开 face，每个字的宽度增加字号的 spacing 倍。
-static TTF_Font *open_found_face(const FontFace *face, float size, float spacing) {
+// 打开 face，每个字的宽度增加字号的 spacing 倍。weight 为 0 时使用 face 自己的粗细，不为 0 而字体不支持时返回 NULL。
+static TTF_Font *open_found_face(const FontFace *face, float size, float spacing, float weight) {
+	if (weight > 0 && !face->variable) return NULL;
 	if (face->variable) {
-		return font_file_open_variable(face->path, face->index, size, get_weight_value(face->weight), face->optical);
+		if (weight <= 0) weight = get_weight_value(face->weight);
+		return font_file_open_variable(face->path, face->index, size, weight, face->optical, spacing);
 	}
 	return spacing != 0 ? font_file_open_spaced(face->path, face->index, size, spacing) : open_face(face->path, size, face->index);
 }
@@ -128,7 +131,7 @@ static bool resolve_face(FontFace *face, const SystemFont *found, FontWeight wei
 	TTF_CloseFont(font);
 	// 编号的高 16 位是可变字体预设的样式，由系统选定时直接使用。
 	if (face->index >> 16 == 0) {
-		font = font_file_open_variable(found->path, face->index, 16, get_weight_value(weight), found->optical);
+		font = font_file_open_variable(found->path, face->index, 16, get_weight_value(weight), found->optical, 0);
 		face->variable = font != NULL;
 		TTF_CloseFont(font);
 	}
@@ -144,8 +147,7 @@ static bool resolve_face(FontFace *face, const SystemFont *found, FontWeight wei
 // 系统界面使用的字体，没有安装时返回 NULL。
 static const FontFace *get_system_face(SystemFontRole role, FontWeight weight) {
 	FontManager *manager = font_manager;
-	FontFace *face = role == SYSTEM_FONT_EMOJI ? &manager->emoji_face
-		: role == SYSTEM_FONT_CHINESE ? &manager->chinese_faces[weight] : &manager->interface_faces[weight];
+	FontFace *face = &manager->system_faces[role][role == SYSTEM_FONT_EMOJI ? FONT_WEIGHT_REGULAR : weight];
 	SystemFont found;
 	for (int order = 0; !face->path && !face->missing; order++) {
 		if (!system_text_get_font(role, weight, order, &found)) face->missing = true;
@@ -154,10 +156,23 @@ static const FontFace *get_system_face(SystemFontRole role, FontWeight weight) {
 	return face->path ? face : NULL;
 }
 
-static TTF_Font *open_system_font(SystemFontRole role, float size, FontWeight weight) {
-	const FontFace *face = get_system_face(role, weight);
+// weight 的含义与 open_found_face 相同。
+static TTF_Font *open_system_font(SystemFontRole role, FontSpec spec, float weight) {
+	const FontFace *face = get_system_face(role, spec.weight);
 	if (!face) return NULL;
-	return open_found_face(face, size, role == SYSTEM_FONT_CHINESE ? get_chinese_spacing(size) : 0);
+	float spacing = spec.tracking / spec.size;
+	if (role == SYSTEM_FONT_CHINESE) spacing += get_chinese_spacing(spec.size);
+	return open_found_face(face, spec.size, role == SYSTEM_FONT_EMOJI ? 0 : spacing, weight);
+}
+
+static TTF_Font *open_base(FontSpec spec, float weight) {
+	SystemFontRole role = spec.monospaced ? SYSTEM_FONT_MONOSPACED : SYSTEM_FONT_INTERFACE;
+	if (!get_system_face(role, spec.weight)) role = SYSTEM_FONT_INTERFACE;
+	SystemFontRole italic = spec.monospaced ? SYSTEM_FONT_MONOSPACED_ITALIC : SYSTEM_FONT_ITALIC;
+	bool slanted = spec.italic && !get_system_face(italic, spec.weight);
+	TTF_Font *font = open_system_font(spec.italic && !slanted ? italic : role, spec, weight);
+	if (font && slanted) TTF_SetFontStyle(font, TTF_STYLE_ITALIC); // 没有斜体的字体，由直立的倾斜得到
+	return font;
 }
 
 // 笔画的大小由字体决定，按 😀 的实际大小换算，让各种 emoji 字体显示得一样大。
@@ -184,19 +199,18 @@ static void close_set(FontSet *set) {
 	free(set);
 }
 
-static FontSet *create_set(float size, FontWeight weight) {
+static FontSet *create_set(FontSpec spec) {
 	FontSet *set = calloc(1, sizeof *set);
 	if (!set) return NULL;
-	set->size = size;
-	set->weight = weight;
+	set->spec = spec;
 	set_emoji_metrics(set);
 	// 每个字号的字形和字距都不同，分别打开。布局和绘制都使用同一个回退顺序。
-	set->base = open_system_font(SYSTEM_FONT_INTERFACE, size, weight);
+	set->base = open_base(spec, 0);
 	if (!set->base) goto fail;
-	set->fallbacks[0] = open_system_font(SYSTEM_FONT_CHINESE, size, weight);
+	set->fallbacks[0] = open_system_font(SYSTEM_FONT_CHINESE, spec, 0);
 	const FontSet *first = font_manager->sets;
 	if (!first) {
-		set->fallbacks[1] = open_system_font(SYSTEM_FONT_EMOJI, size, FONT_WEIGHT_REGULAR);
+		set->fallbacks[1] = open_system_font(SYSTEM_FONT_EMOJI, spec, 0);
 	} else if (first->fallbacks[1]) {
 		set->fallbacks[1] = TTF_CopyFont(first->fallbacks[1]);
 		if (!set->fallbacks[1]) goto fail;
@@ -214,15 +228,24 @@ fail:
 }
 
 TTF_Font *font_manager_get_font(float size, FontWeight weight) {
+	return font_manager_get_styled_font((FontSpec){.size = size, .weight = weight});
+}
+
+static bool is_same_spec(const FontSpec *a, const FontSpec *b) {
+	return a->size == b->size && a->weight == b->weight && a->italic == b->italic &&
+		a->monospaced == b->monospaced && a->tracking == b->tracking;
+}
+
+TTF_Font *font_manager_get_styled_font(FontSpec spec) {
 	if (!font_manager_init()) return NULL;
-	if (!(size > 0)) {
+	if (!(spec.size > 0)) {
 		SDL_SetError("Invalid font size");
 		return NULL;
 	}
 	for (FontSet *set = font_manager->sets; set; set = set->next) {
-		if (set->size == size && set->weight == weight) return set->base;
+		if (is_same_spec(&set->spec, &spec)) return set->base;
 	}
-	FontSet *set = create_set(size, weight);
+	FontSet *set = create_set(spec);
 	if (!set) return NULL;
 	set->next = font_manager->sets;
 	font_manager->sets = set;
@@ -248,11 +271,11 @@ static TTF_Font *open_extra(const FontSet *set, int index) {
 	for (const FontSet *other = face->variable ? NULL : font_manager->sets; other; other = other->next) {
 		if (!other->extras[index]) continue;
 		TTF_Font *font = TTF_CopyFont(other->extras[index]); // 其他字号已经打开过，共用同一个文件
-		if (font && TTF_SetFontSize(font, set->size)) return font;
+		if (font && TTF_SetFontSize(font, set->spec.size)) return font;
 		TTF_CloseFont(font);
 		return NULL;
 	}
-	return open_found_face(face, set->size, 0);
+	return open_found_face(face, set->spec.size, 0, 0);
 }
 
 // 向系统查找，返回 faces 中的位置，没有时返回 -1。
@@ -270,13 +293,39 @@ static int find_face(FontWeight weight, Uint32 cp) {
 	return manager->face_count++;
 }
 
+float font_get_weight(const TTF_Font *font) {
+	const FontSet *set = font_manager_find_set(font);
+	return get_weight_value(set ? set->spec.weight : FONT_WEIGHT_REGULAR);
+}
+
+TTF_Font *font_set_open_weight(const FontSet *set, float weight) {
+	return open_base(set->spec, weight);
+}
+
+void font_set_get_neighbors(const FontSet *set, float weight, const FontSet *neighbors[2], float *ratio) {
+	float low = -FLT_MAX, high = FLT_MAX;
+	neighbors[0] = neighbors[1] = NULL;
+	for (const FontSet *other = font_manager->sets; other; other = other->next) {
+		FontSpec spec = other->spec;
+		spec.weight = set->spec.weight;
+		if (!is_same_spec(&spec, &set->spec)) continue;
+		float value = get_weight_value(other->spec.weight);
+		if (value <= weight && value > low) low = value, neighbors[0] = other;
+		if (value >= weight && value < high) high = value, neighbors[1] = other;
+	}
+	// 回弹时可能超出最粗或最细的一组。
+	if (!neighbors[0]) neighbors[0] = neighbors[1] ? neighbors[1] : set;
+	if (!neighbors[1]) neighbors[1] = neighbors[0];
+	*ratio = neighbors[0] != neighbors[1] ? (weight - low) / (high - low) : 0;
+}
+
 int font_set_find_extra(FontSet *set, Uint32 cp) {
 	FontManager *manager = font_manager;
-	size_t slot = (cp * 3 + (Uint32)set->weight) % SDL_arraysize(manager->found);
-	if (manager->found[slot].codepoint != cp || manager->found[slot].weight != set->weight) {
+	size_t slot = (cp * 3 + (Uint32)set->spec.weight) % SDL_arraysize(manager->found);
+	if (manager->found[slot].codepoint != cp || manager->found[slot].weight != set->spec.weight) {
 		manager->found[slot].codepoint = cp;
-		manager->found[slot].weight = set->weight;
-		manager->found[slot].extra = find_face(set->weight, cp) + 1;
+		manager->found[slot].weight = set->spec.weight;
+		manager->found[slot].extra = find_face(set->spec.weight, cp) + 1;
 	}
 	int extra = manager->found[slot].extra;
 	if (!extra) return 0;
@@ -296,14 +345,14 @@ static TTF_Font *open_precise(TTF_Font *source, float size) {
 TTF_Font *font_set_get_precise(FontSet *set, int extra) {
 	if (extra) {
 		TTF_Font **font = &set->precise_extras[extra - 1];
-		if (!*font) *font = open_precise(set->extras[extra - 1], set->size);
+		if (!*font) *font = open_precise(set->extras[extra - 1], set->spec.size);
 		return *font;
 	}
 	if (!set->precise) {
-		set->precise = open_precise(set->base, set->size);
+		set->precise = open_precise(set->base, set->spec.size);
 		if (!set->precise) return NULL;
 		TTF_ClearFallbackFonts(set->precise);
-		set->precise_chinese = open_precise(set->fallbacks[0], set->size);
+		set->precise_chinese = open_precise(set->fallbacks[0], set->spec.size);
 		if (set->precise_chinese) TTF_AddFallbackFont(set->precise, set->precise_chinese);
 	}
 	return set->precise;
@@ -325,7 +374,8 @@ bool font_manager_init(void) {
 		TTF_Quit();
 		return SDL_OutOfMemory();
 	}
-	font_manager->latin = open_system_font(SYSTEM_FONT_INTERFACE, 16, FONT_WEIGHT_REGULAR);
+	font_manager->system_faces = calloc(SYSTEM_FONT_ROLE_COUNT, sizeof *font_manager->system_faces);
+	if (font_manager->system_faces) font_manager->latin = open_system_font(SYSTEM_FONT_INTERFACE, (FontSpec){.size = 16}, 0);
 	if (!font_manager->latin) {
 		font_manager_deinit();
 		SDL_SetError("No usable system font");
@@ -342,11 +392,9 @@ void font_manager_deinit(void) {
 		set = next;
 	}
 	for (int i = 0; i < font_manager->face_count; i++) free_face(&font_manager->faces[i]);
-	for (int i = 0; i < 3; i++) {
-		free_face(&font_manager->interface_faces[i]);
-		free_face(&font_manager->chinese_faces[i]);
-	}
-	free_face(&font_manager->emoji_face);
+	for (int i = 0; font_manager->system_faces && i < SYSTEM_FONT_ROLE_COUNT * 3; i++)
+		free_face(&font_manager->system_faces[i / 3][i % 3]);
+	free(font_manager->system_faces);
 	TTF_CloseFont(font_manager->latin);
 	system_text_quit();
 	free(font_manager);

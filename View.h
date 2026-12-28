@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <SDL3/SDL.h>
+#include "Animation.h"
 
 typedef struct View View;
 typedef struct Renderer Renderer;
@@ -172,6 +173,11 @@ typedef struct View {
 	// 以中心为原点旋转和缩放，包括全部子视图。只影响显示，不影响布局。
 	float rotation;         // 顺时针角度
 	float scale_x, scale_y; // view_init 默认设为 1，负数为镜像
+	// 设置后，自己和子视图的每次变化都带动画，不需要 animation_begin。窗口大小改变时直接跟随。
+	Animation animation;
+	Uint32 transition;      // 在动画中添加和移除时的效果，ViewTransition 的组合，默认淡入淡出
+	ViewAnimator *animator; // 正在进行的动画，由 Animation.c 管理
+	bool displayed;         // 已经绘制过。第一次显示时位置和大小直接到位，不带动画
 	Shadow shadow;
 	Border border;
 	FocusRule focus_rule;   // 默认不接收键盘
@@ -191,6 +197,7 @@ typedef struct View {
 	void SDLCALL (*handle_key)(View *view, KeyEvent *event);
 	void SDLCALL (*handle_text)(View *view, TextEvent *event); // 只发送给有焦点的视图
 	void SDLCALL (*focus_changed)(View *view); // focused 改变之后调用
+	void SDLCALL (*animatable)(View *view, AnimatableList *list); // 登记自己的数值和颜色，让它们也能带动画
 	void SDLCALL (* deinit)(View *view); // 释放内容，不包括子视图和 view 本身
 	bool allocated; // 由 *_create 创建，view_destroy 会释放它的内存
 
@@ -202,6 +209,8 @@ void view_init(View *view);
 // 释放 view 和它的全部子视图，并从父视图中移除。用 *_create 创建的连同内存一起释放，
 // 用 *_init 初始化的只释放内容，之后需要重新 init 才能使用。
 void view_destroy(View *view);
+// 播放移除的动画后再释放，动画由 animation_begin 或父视图的 animation 决定，没有动画时立即释放。
+void view_destroy_animated(View *view);
 void view_remove_subview(View *self, View *subview);
 void view_add_subview(View *self, View *subview); // 已经在其他视图中时会先移除
 void view_insert_subview_left(View *self,  View *subview, View *target_view);
@@ -257,10 +266,10 @@ static inline void view_request_update(Uint64 *next, Uint64 time) {
 	if (time < *next) *next = time;
 }
 
-bool view_prepare_draw(const View *root, Renderer *renderer);
+bool view_prepare_draw(View *root, Renderer *renderer);
 bool view_redraw(Renderer *renderer);
 
 // 首帧或视图变化后绘制整棵树。未变化的帧可直接 view_redraw，复用之前的命令。
-static inline bool view_draw(const View *root, Renderer *renderer) {
+static inline bool view_draw(View *root, Renderer *renderer) {
 	return view_prepare_draw(root, renderer) && view_redraw(renderer);
 }

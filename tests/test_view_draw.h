@@ -1,4 +1,5 @@
 #pragma once
+#include "../AttributedText.h"
 #include "../Bidi.h"
 #include "../Button.h"
 #include "../Emoji.h"
@@ -1658,6 +1659,149 @@ static void test_text_field_caret(void) {
 	printf("PASS: %s\n", __func__);
 }
 
+// 第 index 段的文字和设置的属性。
+static bool run_is(const AttributedText *text, int index, const char *expected, Uint32 attributes) {
+	int count;
+	const TextStyleRun *runs = attributed_text_get_runs(text, &count);
+	if (index >= count) return false;
+	const char *string = attributed_text_get_string(text);
+	size_t end = index + 1 < count ? runs[index + 1].start : SDL_strlen(string);
+	return end - runs[index].start == SDL_strlen(expected) && runs[index].style.attributes == attributes &&
+		SDL_memcmp(string + runs[index].start, expected, end - runs[index].start) == 0;
+}
+
+static void test_attributed_text(void) {
+	AttributedText *text = attributed_text_create("合计 128 元");
+	int count;
+	assert(text && run_is(text, 0, "合计 128 元", 0));
+	Uint32 version = attributed_text_get_version(text);
+	const SDL_Color red = {255, 0, 0, 255};
+	TextRange number = attributed_text_find(text, "128");
+	bool ok = attributed_text_add(text, number, (TextStyle){TEXT_WEIGHT | TEXT_COLOR, .weight = FONT_WEIGHT_BOLD, .color = red});
+	assert(ok && number.start == 7 && number.length == 3 && attributed_text_get_version(text) != version);
+	assert(run_is(text, 0, "合计 ", 0) && run_is(text, 1, "128", TEXT_WEIGHT | TEXT_COLOR) && run_is(text, 2, " 元", 0));
+	// 重叠的部分合并，后设置的优先。范围落在字符中间时扩大到完整的字符，超出末尾的忽略。
+	ok = attributed_text_add(text, (TextRange){9, 3}, (TextStyle){TEXT_COLOR | TEXT_UNDERLINE, .underline = TEXT_LINE_SINGLE});
+	assert(ok && run_is(text, 1, "12", TEXT_WEIGHT | TEXT_COLOR) && run_is(text, 2, "8", TEXT_WEIGHT | TEXT_COLOR | TEXT_UNDERLINE));
+	assert(run_is(text, 3, " 元", TEXT_COLOR | TEXT_UNDERLINE));
+	const TextStyleRun *runs = attributed_text_get_runs(text, &count);
+	assert(count == 4 && runs[1].style.color.r == 255 && runs[2].style.color.r == 0 && runs[2].style.weight == FONT_WEIGHT_BOLD);
+	version = attributed_text_get_version(text);
+	ok = attributed_text_add(text, attributed_text_find(text, "没有"), (TextStyle){.attributes = TEXT_COLOR}) &&
+		attributed_text_add(text, (TextRange){1000, 5}, (TextStyle){.attributes = TEXT_COLOR});
+	assert(ok && attributed_text_get_version(text) == version);
+	ok = attributed_text_add(text, TEXT_RANGE_ALL, (TextStyle){TEXT_SIZE, .size = 20});
+	runs = attributed_text_get_runs(text, &count);
+	assert(ok && count == 4 && runs[0].style.size == 20 && runs[3].style.size == 20);
+
+	// 链接复制一份，图片共用。
+	char link[] = "https://a.b";
+	TextRange range = attributed_text_append(text, "链接", (TextStyle){TEXT_LINK, .link = link});
+	SDL_memset(link, 'x', sizeof link - 1);
+	SDL_Surface *surface = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
+	TextRange image = attributed_text_append_image(text, surface, 30, 40, (TextStyle){0});
+	SDL_DestroySurface(surface);
+	runs = attributed_text_get_runs(text, &count);
+	assert(range.length == 6 && image.length == 3 && count == 6 && runs[5].image->w == 4);
+	assert(SDL_strcmp(runs[4].style.link, "https://a.b") == 0);
+	attributed_text_destroy(text);
+	attributed_text_destroy(NULL);
+	printf("PASS: %s\n", __func__);
+}
+
+static void test_markdown(void) {
+	AttributedText *text = attributed_text_create_markdown(
+		"普通 **粗 *粗斜* 体** *斜*~~删~~`a*b*`[链接 **粗**](https://a.b)"
+	);
+	assert(text && SDL_strcmp(attributed_text_get_string(text), "普通 粗 粗斜 体 斜删a*b*链接 粗") == 0);
+	const struct { const char *string; Uint32 attributes; } runs[] = {
+		{"普通 ", 0}, {"粗 ", TEXT_WEIGHT}, {"粗斜", TEXT_WEIGHT | TEXT_ITALIC}, {" 体", TEXT_WEIGHT}, {" ", 0}, {"斜", TEXT_ITALIC},
+		{"删", TEXT_STRIKETHROUGH}, {"a*b*", TEXT_MONOSPACED}, {"链接 ", TEXT_LINK}, {"粗", TEXT_LINK | TEXT_WEIGHT}
+	};
+	for (size_t i = 0; i < SDL_arraysize(runs); i++) assert(run_is(text, (int)i, runs[i].string, runs[i].attributes));
+	attributed_text_destroy(text);
+	// 不成对的符号、乘号和单词中的下划线保持原样，反斜杠表示符号本身。
+	const char *plain[][2] = {
+		{"2 * 3 * 4", "2 * 3 * 4"}, {"snake_case_name", "snake_case_name"}, {"**没有结束", "**没有结束"},
+		{"\\*星号\\* \\\\", "*星号* \\"}, {"[括号] (x)", "[括号] (x)"}, {"****", "****"}, {"", ""}
+	};
+	for (size_t i = 0; i < SDL_arraysize(plain); i++) {
+		int count;
+		text = attributed_text_create_markdown(plain[i][0]);
+		assert(text && SDL_strcmp(attributed_text_get_string(text), plain[i][1]) == 0);
+		const TextStyleRun *list = attributed_text_get_runs(text, &count);
+		for (int j = 0; j < count; j++) assert(!list[j].style.attributes);
+		attributed_text_destroy(text);
+	}
+	printf("PASS: %s\n", __func__);
+}
+
+static void test_attributed_label(void) {
+	Label plain, label;
+	label_init(&plain, "Hello 你好");
+	label_init(&label, "ignored");
+	AttributedText *text = attributed_text_create("Hello 你好");
+	label.attributed = text;
+	view_layout(&plain.base);
+	view_layout(&label.base);
+	assert(label.base.width == plain.base.width && label.base.height == plain.base.height); // 没有样式时完全相同
+	// 只改颜色不影响大小，改字体后重新测量。
+	attributed_text_add(text, (TextRange){0, 5}, (TextStyle){TEXT_COLOR, .color = {255, 0, 0, 255}});
+	view_layout(&label.base);
+	assert(is_close(label.base.width, plain.base.width, 1) && label.base.height == plain.base.height);
+	attributed_text_add(text, (TextRange){0, 5}, (TextStyle){TEXT_SIZE, .size = 32});
+	view_layout(&label.base);
+	float ascent = label.lines[0].ascent;
+	assert(label.base.width > plain.base.width * 1.3f && ascent == TTF_GetFontAscent(font_manager_get_font(32, FONT_WEIGHT_REGULAR)));
+	// 整行都是小字时，行高也变小，不受 Label 默认字体的影响。
+	attributed_text_add(text, TEXT_RANGE_ALL, (TextStyle){TEXT_SIZE, .size = 9});
+	view_layout(&label.base);
+	assert(label.base.height < plain.base.height);
+	// 上标超出一行的高度时，行高随之增加。
+	attributed_text_add(text, (TextRange){0, 1}, (TextStyle){TEXT_BASELINE_OFFSET, .baseline_offset = 10});
+	view_layout(&label.base);
+	assert(label.lines[0].ascent == TTF_GetFontAscent(font_manager_get_font(9, FONT_WEIGHT_REGULAR)) + 10);
+	attributed_text_destroy(text);
+
+	// 图片参与排版，像一个字一样换行。
+	SDL_Surface *surface = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_RGBA32);
+	text = attributed_text_create("ab");
+	attributed_text_append_image(text, surface, 50, 60, (TextStyle){TEXT_BASELINE_OFFSET, .baseline_offset = -10});
+	SDL_DestroySurface(surface);
+	label.attributed = text;
+	label_wrap_lines(&label, 1000);
+	assert(label.line_nums == 1 && label.lines[0].ascent == 50 && label.text_height == 60);
+	int count;
+	const TextRun *runs = text_layout_get_runs(label.layout, &label.lines[0], &count);
+	assert(count == 2 && !runs[1].is_emoji && runs[1].style->run.image);
+	label_wrap_lines(&label, 55);
+	assert(label.line_nums == 2 && label.lines[1].start_index == 2);
+	attributed_text_destroy(text);
+
+	// 段落：缩进占用宽度，对齐和间距只作用于所在的段落。
+	text = attributed_text_create("一二三四五六\n七八\n九");
+	attributed_text_set_paragraph(text, attributed_text_find(text, "三"), (ParagraphStyle){
+		.first_line_indent = 32, .indent = 16, .tail_indent = 8, .line_spacing = 5, .spacing = 20
+	});
+	attributed_text_set_paragraph(text, attributed_text_find(text, "七八"), (ParagraphStyle){.alignment = TEXT_ALIGN_RIGHT});
+	label.attributed = text;
+	label_wrap_lines(&label, 90);
+	const TextLine *lines = label.lines;
+	assert(label.line_nums == 4 && lines[0].length == 9 && lines[0].indent == 32 && lines[1].indent == 16 && lines[1].tail_indent == 8);
+	float line = lines[1].y - 5;
+	assert(lines[2].y == lines[1].y + line + 20 && lines[3].y == lines[2].y + line);
+	assert(lines[0].alignment == TEXT_ALIGN_NATURAL && lines[2].alignment == TEXT_ALIGN_RIGHT && lines[3].alignment == TEXT_ALIGN_NATURAL);
+	assert(text_layout_matches(label.layout, text));
+	attributed_text_append(text, "十", (TextStyle){0});
+	assert(!text_layout_matches(label.layout, text)); // 修改后需要重新布局
+	attributed_text_destroy(text);
+	label.attributed = NULL;
+	label_deinit(&label);
+	label_deinit(&plain);
+	font_manager_deinit();
+	printf("PASS: %s\n", __func__);
+}
+
 static void test_image_layout(void) {
 	View column;
 	init_box(&column, 100, 300);
@@ -1699,7 +1843,7 @@ static void test_font_sizes(void) {
 			TTF_Font *font = font_manager_get_font(sizes[j], weights[i]);
 			assert(font);
 			const FontSet *set = font_manager_find_set(font);
-			assert(set && set->size == sizes[j] && set->weight == weights[i]);
+			assert(set && set->spec.size == sizes[j] && set->spec.weight == weights[i]);
 			if (set->fallbacks[0]) {
 				// 每种字号都带有同样大小的中文，10 个汉字的宽度与系统排版的实测值一致。
 				const float widths[] = {109.4f, 158.8f, 266.6f, 603.9f};

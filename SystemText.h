@@ -14,8 +14,12 @@ typedef struct SystemFont {
 
 typedef enum SystemFontRole {
 	SYSTEM_FONT_INTERFACE, // 界面默认的英文字体
+	SYSTEM_FONT_ITALIC,
+	SYSTEM_FONT_MONOSPACED,
+	SYSTEM_FONT_MONOSPACED_ITALIC,
 	SYSTEM_FONT_CHINESE,
-	SYSTEM_FONT_EMOJI
+	SYSTEM_FONT_EMOJI,
+	SYSTEM_FONT_ROLE_COUNT
 } SystemFontRole;
 
 // 系统界面使用的字体。order 从 0 开始，依次为首选和备选，没有更多时返回 false。字体不一定已经安装。

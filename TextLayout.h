@@ -1,4 +1,5 @@
 #pragma once
+#include "AttributedText.h"
 #include "Font.h"
 #include <SDL3_ttf/SDL_textengine.h>
 
@@ -10,14 +11,17 @@ typedef struct TextLine {
 	float y;            // 相对于文字块顶部的偏移
 	float ascent;       // 行顶到基线的距离，混排时取各字体中最大的
 	bool ellipsis;      // 后面还有内容没有显示，在末尾绘制省略号
+	float indent, tail_indent; // 左右两侧的缩进
+	TextAlignment alignment;
 } TextLine;
 
 // 文字只测量一次，记录每个字的位置，之后换行只需要加减法。
 typedef struct TextLayout TextLayout;
 
-// 测量 text。文字和字体都没有变化时直接返回 layout，否则重新测量。layout 可以为 NULL。
+// 测量 text，attributed 不为 NULL 时测量富文本，font 用于没有指定字体的部分。
+// 内容和字体都没有变化时直接返回 layout，否则重新测量。layout 可以为 NULL。
 // 失败时返回 NULL，并释放原来的 layout。
-TextLayout *text_layout_measure(TextLayout *layout, const char *text, TTF_Font *font);
+TextLayout *text_layout_measure(TextLayout *layout, const char *text, const AttributedText *attributed, TTF_Font *font);
 void text_layout_destroy(TextLayout *layout);
 
 // 只按换行符分行时，最长一行的宽度。
@@ -28,7 +32,17 @@ float text_layout_get_min_width(TextLayout *layout);
 // 超过 max_lines 时，最后一行尽量填满并以省略号结尾。
 const TextLine *text_layout_wrap(TextLayout *layout, float width, int max_lines, float line_spacing, int *count, float *height);
 
-// 使用同一种字体、同一个方向的一段文字，或一个 emoji。
+// 一种样式，以及它实际使用的字体。
+typedef struct TextRunStyle {
+	TextStyleRun run;
+	size_t end;
+	TTF_Font *font;
+	FontSet *set; // 不是由 FontManager 提供的字体时为 NULL
+	float raise;  // 向上移动的距离
+	int line_skip;
+} TextRunStyle;
+
+// 使用同一种样式、字体和方向的一段文字，或一个 emoji、一张图片。
 typedef struct TextRun {
 	const char *text;
 	size_t length;
@@ -36,10 +50,15 @@ typedef struct TextRun {
 	bool is_emoji;           // 使用 FontSet 中规定的大小，而不是字体自身的
 	TTF_Direction direction; // TTF_DIRECTION_INVALID 表示由 SDL_ttf 决定
 	Uint8 level;             // 双向文字的层级
+	const TextRunStyle *style;
+	float pixel_width;       // 占用的物理像素，绘制时填写
+	int text_count;          // 绘制时创建了几份文字，图片为 0
 } TextRun;
 
 // 把一行分成几段，按从左到右的显示顺序排列，包括省略号。结果由 layout 持有，下次调用时失效。
-const TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *count);
+TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *count);
+// attributed 在测量之后又修改过时返回 false。
+bool text_layout_matches(const TextLayout *layout, const AttributedText *attributed);
 
 // 以下用于单行的输入框，文字中不能有换行符。offset 为字节位置，x 从最左边的文字算起。
 typedef struct TextSpan {

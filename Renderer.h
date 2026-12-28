@@ -34,6 +34,8 @@ typedef struct {
 	float _pad;
 } ShadowInstance;
 
+enum { TEXT_ATLAS_SIZE = 1024 }; // 字形图集的边长
+
 typedef struct {
 	_Alignas(16) SDL_FPoint pos;
 	SDL_FPoint uv;
@@ -49,7 +51,10 @@ typedef struct {
 	Uint32 _pad[2];
 } ClipMask;
 
-typedef enum { DRAW_VIEW, DRAW_SHADOW, DRAW_TEXT, DRAW_IMAGE, DRAW_GROUP, DRAW_KIND_COUNT } DrawKind;
+// 名称以 ADD 结尾的与已有的内容相加，而不是盖在上面。两种画面在同一个组中按比例相加，就是准确的淡入淡出。
+typedef enum {
+	DRAW_VIEW, DRAW_VIEW_ADD, DRAW_SHADOW, DRAW_TEXT, DRAW_TEXT_ADD, DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_GROUP, DRAW_KIND_COUNT
+} DrawKind;
 
 // 半透明、旋转或缩放的子树先画到离屏纹理，再作为一个整体叠加，内部重叠的部分不会互相透出。
 typedef struct {
@@ -117,6 +122,8 @@ typedef struct Renderer {
 	SDL_GPUSampler *text_sampler;
 	SDL_GPUSampler *image_sampler;
 	TTF_TextEngine *text_engine;
+	TTF_TextEngine *blend_engine; // 粗细变化的途中使用，结束后连同其中的字形一起释放
+	bool blending;                // 这一帧用到了 blend_engine
 	struct RenderFont *fonts;
 	struct RenderImage *images;
 	struct RenderTarget *targets;
@@ -132,6 +139,7 @@ typedef struct Renderer {
 	SDL_GPUTransferBuffer *transfer_buffer;
 
 	struct FrameClock *clock;
+	bool animating;    // 上次绘制时有动画，下一次刷新需要更新
 
 	// 正在输入文字的位置，绘制时由有焦点的输入框填写，绘制后据此打开或关闭系统输入法。
 	struct {
@@ -188,6 +196,16 @@ bool render_list_begin_group(RenderList *list, RenderGroup group, SDL_Rect clip,
 // bounds 为叠加后在外层占据的范围，NULL 表示与组内范围相同。
 void render_list_end_group(RenderList *list, const SDL_FRect *bounds);
 TTF_Font *renderer_get_font(Renderer *renderer, TTF_Font *source, float scale);
+
+// 粗细变化的途中，由相近的两种粗细按比例合成。
+typedef struct BlendedFont {
+	TTF_Font *ends[2];  // 起点和终点的字体，每个字的位置在两者之间按 ratio 过渡
+	TTF_Font *steps[2]; // 更接近的两种粗细，用来绘制，使用 blend_engine。不是可变字体时与 ends 相同
+	float ratio, step_ratio; // 后一种所占的比例。steps 中的后备字体（中文）与 ends 相同，使用 ratio
+} BlendedFont;
+
+// source 为 FontManager 提供的字体，weight 为数值，见 font_get_weight。
+bool renderer_get_blended_font(Renderer *renderer, TTF_Font *source, float scale, float weight, BlendedFont *result);
 
 typedef struct RenderTexture {
 	SDL_GPUTexture *texture;

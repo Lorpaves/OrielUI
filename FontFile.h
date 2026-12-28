@@ -5,7 +5,8 @@
 
 // 可变字体：使用任意粗细，weight 为 1–1000，常规体是 400。optical 表示使用为这个字号设计的字形和字距，
 // 否则各种字号都用默认的字形。不是可变字体或打开失败时返回 NULL。
-TTF_Font *font_file_open_variable(const char *path, int face, float size, float weight, bool optical);
+// spacing 的含义同下。
+TTF_Font *font_file_open_variable(const char *path, int face, float size, float weight, bool optical, float spacing);
 
 // 普通字体：每个字的宽度增加字号的 spacing 倍，可以为负数。
 TTF_Font *font_file_open_spaced(const char *path, int face, float size, float spacing);
