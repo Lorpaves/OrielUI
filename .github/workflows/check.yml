@@ -174,7 +174,7 @@ jobs:
           curl -fsSL -o core.zip $base/SDL/releases/download/release-$SDL_VERSION/SDL3-devel-$SDL_VERSION-VC.zip
           curl -fsSL -o ttf.zip $base/SDL_ttf/releases/download/release-$SDL_TTF_VERSION/SDL3_ttf-devel-$SDL_TTF_VERSION-VC.zip
           curl -fsSL -o image.zip $base/SDL_image/releases/download/release-$SDL_IMAGE_VERSION/SDL3_image-devel-$SDL_IMAGE_VERSION-VC.zip
-          for file in *.zip; do unzip -q $file; done
+          for file in *.zip; do cmake -E tar xf $file; done  # Windows 的 bash 里没有 unzip
 
       - name: 编译
         run: |
