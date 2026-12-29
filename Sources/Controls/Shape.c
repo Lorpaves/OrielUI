@@ -98,7 +98,7 @@ void shape_init(Shape *shape, Path *path) {
 	SDL_zerop(shape);
 	view_init(&shape->base);
 	shape->path = path;
-	shape->fill_color = (SDL_Color){0, 0, 0, 255};
+	shape->fill_color = COLOR_TEXT;
 	shape->stroke = (StrokeStyle){.width = 1, .trim_end = 1};
 	shape->base.get_drawn_bounds = get_drawn_bounds;
 	shape->base.fitting_size = fitting_size;

@@ -231,7 +231,7 @@ void scroll_view_init(ScrollView *scroll) {
 	scroll_gesture_init();
 	*scroll = (ScrollView){
 		.vertical = true, .bounces = true, .shows_bars = true,
-		.bar_color = {33, 33, 33, 147}, .latency = 0.008
+		.bar_color = color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145}), .latency = 0.008
 	};
 	view_init(&scroll->base);
 	scroll->base.scrolling = &scrolling;
@@ -502,9 +502,9 @@ static bool draw_bar(const ScrollView *scroll, bool vertical, ViewDrawContext *c
 	float width = BAR_WIDTH + (BAR_EXPANDED_WIDTH - BAR_WIDTH) * axis->expansion;
 
 	if (axis->expansion > 0) {
-		// 变宽时露出浅色的轨道。
+		// 变宽时露出轨道。
 		float box = BAR_EXPANDED_WIDTH + BAR_INSET;
-		View track = {.opacity = scroll->bar_alpha * axis->expansion, .background_color = {250, 250, 250, 217}};
+		View track = {.opacity = scroll->bar_alpha * axis->expansion, .background_color = color_create_dynamic((SDL_Color){250, 250, 250, 217}, (SDL_Color){44, 44, 44, 217})};
 		track.x = vertical ? base->x + base->width - box : base->x;
 		track.y = vertical ? base->y : base->y + base->height - box;
 		track.width = vertical ? box : base->width;

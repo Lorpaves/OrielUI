@@ -1176,7 +1176,7 @@ static void test_focus_order(void) {
 	// 默认跟随系统的“键盘导航”设置。
 	focus_set(&root, NULL);
 	for (int i = 0; i < 4; i++) buttons[i].base.focus_rule = FOCUS_SYSTEM;
-	bool enabled = focus_get_preferences().keyboard_navigation;
+	bool enabled = focus_get_preferences(false).keyboard_navigation;
 	assert(send_key(&root, SDLK_TAB, 0, false) == enabled && (focus_get(&root) != NULL) == enabled);
 	for (int i = 0; i < 4; i++) button_deinit(&buttons[i]);
 	printf("PASS: %s\n", __func__);

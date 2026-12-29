@@ -109,7 +109,7 @@ bool label_set_font(Label *label, float size, FontWeight weight) {
 }
 
 void label_init(Label *label, char *text) {
-	*label = (Label){.text = text, .text_color = {0, 0, 0, 255}};
+	*label = (Label){.text = text, .text_color = COLOR_TEXT};
 	view_init(&label->base);
 	label_set_font(label, 16.0f, FONT_WEIGHT_REGULAR);
 	label->base.deinit = deinit_view;

@@ -1601,6 +1601,7 @@ int render_demo(DemoMode mode, const char *argument) {
 	root.sizing_rule_horizontal = root.sizing_rule_vertical = SIZING_RULE_FIXED;
 	root.alignment_x = root.alignment_y = 0.5f;
 	root.background_color = (SDL_Color){217, 228, 244, 255};
+	root.appearance = APPEARANCE_LIGHT; // 演示中的颜色都是写死的浅色。深色外观见 --review dark
 
 	card.sizing_rule_horizontal = card.sizing_rule_vertical = SIZING_RULE_FIXED;
 	card.width = 240;

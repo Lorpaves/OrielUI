@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu
 ```
 
 ## 目录
@@ -46,6 +46,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Label` | 一种样式的文字 |
 | `AttributedLabel` | 富文本，可以有链接、图片和视图 |
 | `Button` | 按钮，其中有一个 `Label` |
+| `Menu` | 右键菜单和弹出菜单 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
 | `Image` | 图片、动图、图片着色 |
@@ -76,9 +77,11 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `RenderFrame` | 把一帧的绘制命令提交给 GPU，包括阴影、毛玻璃和液态玻璃 |
 | `Gradient` | 线性、径向和角向渐变，用于视图的背景、`Shape` 和文字 |
 | `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |
+| `SystemColor` | 随浅色、深色外观变化的颜色，与 `NSColor` 相同 |
 | `BlendMode` | 与后面的画面混合的方式 |
 | `Path` | 直线和曲线组成的图形，可以读取 SVG 的路径 |
 | `ImageLoader` | 读取图片文件 |
+| `ImageSlices` | 图片的九宫格和平铺 |
 | `Shaders/` | 着色器。修改 `view_shader.hlsl` 后运行 `compile.sh`，macOS 使用的 `.metal` 需要一起修改 |
 
 ### Text

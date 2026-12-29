@@ -8,11 +8,11 @@
 //	view_add_subview(&glass->base, &button->base);
 //
 // 后面的画面会在边缘折射，窗口激活时上下边缘有高光。自带阴影，设置 base.shadow 后用自己的。
-// 上面的文字用 glass_get_content_color 得到合适的颜色，不会自动改变。
+// 没有染色时，文字用 COLOR_TEXT 就会随外观变化；染色后用 glass_get_content_color 得到合适的颜色。
 // 只能透出同一个窗口中的内容。每一块都需要单独取景，不要在列表的每一行中使用。
 typedef struct GlassEffectView {
 	View base;
-	GlassEffect effect; // 样式、染色、色调和深浅，默认为浅色的 Regular，色调跟随系统
+	GlassEffect effect; // 样式、染色、色调和深浅，默认为 Regular，深浅随外观变化，色调跟随系统
 	// 与 NSGlassEffectView 的 effectIsInteractive 相同：按住时有弹性地放大，手指处有淡淡的光。
 	// 默认关闭。只有变化的效果，需要点击时使用玻璃样式的 Button。
 	bool effect_is_interactive;

@@ -29,10 +29,12 @@ add_library(
 	Sources/Graphics/Glass.c
 	Sources/Graphics/Gradient.c
 	Sources/Graphics/ImageLoader.c
+	Sources/Graphics/ImageSlices.c
 	Sources/Graphics/Material.c
 	Sources/Graphics/Path.c
 	Sources/Graphics/RenderFrame.c
 	Sources/Graphics/Renderer.c
+	Sources/Graphics/SystemColor.c
 	Sources/View/Animation.c
 	Sources/View/Focus.c
 	Sources/View/ImageDraw.c
@@ -47,6 +49,7 @@ add_library(
 	Sources/Controls/GlassEffectView.c
 	Sources/Controls/Image.c
 	Sources/Controls/Label.c
+	Sources/Controls/Menu.c
 	Sources/Controls/ScrollView.c
 	Sources/Controls/Shape.c
 	Sources/Controls/TableView.c

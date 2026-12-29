@@ -22,10 +22,10 @@ typedef struct Button {
 	bool enabled;            // 默认开启。关闭后变淡，不再响应点击和按键
 	// 按下这个键等于点击，不需要焦点。对话框的默认按钮用 SDLK_RETURN（包括小键盘），取消按钮用 SDLK_ESCAPE。
 	SDL_Keycode shortcut;
-	SDL_Color pressed_color; // 按下时叠加在背景上的颜色。默认适合浅色外观，深色外观可以换成 {255, 255, 255, 25}
+	SDL_Color pressed_color; // 按下时叠加在背景上的颜色，默认随外观变化
 
 	BezelStyle bezel_style; // 用 button_set_bezel_style 修改
-	// 玻璃样式的参数，直接修改，与 NSButton 的 bezelColor 相同的是 glass.tint_color。默认为浅色，色调跟随系统。
+	// 玻璃样式的参数，直接修改，与 NSButton 的 bezelColor 相同的是 glass.tint_color。默认深浅随外观变化，色调跟随系统。
 	GlassEffect glass;
 	// 玻璃样式的文字颜色，与 NSButton 的 contentTintColor 相同。
 	// a 为 0 时自动选择白色或黑色，见 glass_get_content_color。

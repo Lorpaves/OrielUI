@@ -4,22 +4,29 @@
 #include "Foundation/utils.h"
 #include <float.h>
 
+// 九宫格或平铺。
+static bool is_resizable(const Image *image) {
+	const EdgeInset *caps = &image->cap_insets;
+	return image->resizing_mode == IMAGE_RESIZING_TILE || caps->top > 0 || caps->bottom > 0 || caps->left > 0 || caps->right > 0;
+}
+
 // 默认按 1 像素 = 1 逻辑单位显示，宽度确定后高度按比例计算。
 static Size SDLCALL fitting_size(View *view, float width, float height) {
 	(void)height;
 	const Image *image = TO_VIEW(view, Image);
+	if (is_resizable(image) && view->first_child) return (Size){-1, -1}; // 由子视图决定
 	if (!image->surface) return (Size){0};
 	int natural_width = image->natural_width ? image->natural_width : image->surface->w;
 	int natural_height = image->natural_height ? image->natural_height : image->surface->h;
 	if (natural_width <= 0 || natural_height <= 0) return (Size){0};
 	if (width == FLT_MAX) width = (float)natural_width;
+	if (is_resizable(image)) return (Size){.width = width, .height = (float)natural_height}; // 不需要保持比例
 	return (Size){.width = width, .height = width * (float)natural_height / (float)natural_width};
 }
 
 // 图片可以缩到比原图更小，下限由 min_width / min_height 控制。
 static float SDLCALL no_min_size(View *view) {
-	(void)view;
-	return 0;
+	return is_resizable(TO_VIEW(view, Image)) && view->first_child ? -1 : 0;
 }
 
 // MARK: ---Fade---
@@ -98,7 +105,58 @@ static bool SDLCALL get_drawn_bounds(const View *view, SDL_FRect *bounds) {
 	return !TO_VIEW(view, Image)->fade.tracked;
 }
 
-static bool draw_fitted(const Image *image, SDL_Surface *surface, ViewDrawContext *ctx, bool adds) {
+static bool is_same_axis(const ImageAxis *a, const ImageAxis *b) {
+	return a->size == b->size && a->low == b->low && a->high == b->high;
+}
+
+// 相同的图片和设置只排列一次。失败时返回 NULL。
+static SDL_Surface *get_tiles(Image *image, SDL_Surface *surface, const ImageAxis *columns, const ImageAxis *rows) {
+	SDL_PropertiesID source = SDL_GetSurfaceProperties(surface);
+	ImageTiles *empty = NULL;
+	for (size_t i = 0; i < SDL_arraysize(image->tiles); i++) {
+		ImageTiles *tiles = &image->tiles[i];
+		if (tiles->surface && tiles->source == source && is_same_axis(&tiles->columns, columns) && is_same_axis(&tiles->rows, rows)) {
+			tiles->used = true;
+			return tiles->surface;
+		}
+		if (!tiles->used) empty = tiles;
+	}
+	if (!empty) return NULL;
+	SDL_DestroySurface(empty->surface);
+	*empty = (ImageTiles){.surface = image_create_tiles(surface, columns, rows), .source = source, .columns = *columns, .rows = *rows, .used = true};
+	return empty->surface;
+}
+
+// 释放上一次绘制之后没有再用到的。
+static void clean_tiles(Image *image, bool all) {
+	for (size_t i = 0; i < SDL_arraysize(image->tiles); i++) {
+		ImageTiles *tiles = &image->tiles[i];
+		if (tiles->surface && (all || !tiles->used)) {
+			SDL_DestroySurface(tiles->surface);
+			*tiles = (ImageTiles){0};
+		}
+		tiles->used = false;
+	}
+}
+
+// 分成许多小块，铺满 area。
+static bool draw_slices(Image *image, SDL_Surface *surface, ViewDrawContext *ctx, SDL_FRect area, bool adds) {
+	bool tiles = image->resizing_mode == IMAGE_RESIZING_TILE;
+	const EdgeInset *caps = &image->cap_insets;
+	ImageAxis columns = image_axis_create(surface->w, (float)image->natural_width, caps->left, caps->right, tiles);
+	ImageAxis rows = image_axis_create(surface->h, (float)image->natural_height, caps->top, caps->bottom, tiles);
+	if (tiles && !(surface = get_tiles(image, surface, &columns, &rows))) return false;
+	int limit = image_axis_split(&columns, area.w, NULL);
+	ImageSpan *spans = SDL_malloc((size_t)(limit + image_axis_split(&rows, area.h, NULL)) * sizeof *spans);
+	if (!spans) return false;
+	int column_count = image_axis_split(&columns, area.w, spans), row_count = image_axis_split(&rows, area.h, spans + limit);
+	bool ok = image_draw_slices(ctx, surface, (SDL_FPoint){area.x, area.y}, spans, column_count, spans + limit, row_count, adds,
+		image->tinted ? &image->tint_color : NULL);
+	SDL_free(spans);
+	return ok;
+}
+
+static bool draw_fitted(Image *image, SDL_Surface *surface, ViewDrawContext *ctx, bool adds) {
 	const View *v = &image->base;
 	if (!surface || surface->w <= 0 || surface->h <= 0) return true;
 
@@ -106,6 +164,11 @@ static bool draw_fitted(const Image *image, SDL_Surface *surface, ViewDrawContex
 	float left = v->x + ctx->offset_x + v->padding.left, top = v->y + ctx->offset_y + v->padding.top;
 	float width = v->width - v->padding.left - v->padding.right;
 	float height = v->height - v->padding.top - v->padding.bottom;
+	if (is_resizable(image)) {
+		// 有子视图时，padding 是子视图的边距，图片仍然铺满整个视图。
+		SDL_FRect area = v->first_child ? (SDL_FRect){v->x + ctx->offset_x, v->y + ctx->offset_y, v->width, v->height} : (SDL_FRect){left, top, width, height};
+		return area.w <= 0 || area.h <= 0 || draw_slices(image, surface, ctx, area, adds);
+	}
 	if (width <= 0 || height <= 0) return true;
 	float sx = width / (float)surface->w, sy = height / (float)surface->h;
 	if (image->fit == IMAGE_FIT_CONTAIN) sx = sy = SDL_min(sx, sy);
@@ -127,6 +190,7 @@ static bool draw_fitted(const Image *image, SDL_Surface *surface, ViewDrawContex
 static bool SDLCALL image_draw(const View *v, ViewDrawContext *ctx) {
 	Image *image = TO_VIEW(v, Image);
 	float progress = update_fade(image);
+	clean_tiles(image, !is_resizable(image) || image->resizing_mode != IMAGE_RESIZING_TILE);
 	if (progress >= 1) return draw_fitted(image, image->surface, ctx, false);
 
 	// 切换途中，每张图片乘以各自的比例后相加，透明的部分和大小不同的图片也不会突然变化。
@@ -189,7 +253,7 @@ bool image_init_scaled(Image *image, const char *path, int max_size) {
 	view_init(&image->base);
 	image->base.get_drawn_bounds = get_drawn_bounds;
 	image->base.draws_single_layer = true;
-	image->tint_color = (SDL_Color){0, 0, 0, 255};
+	image->tint_color = COLOR_TEXT;
 	image->base.alignment_x = image->base.alignment_y = 0.5f;
 	image->base.clip_to_bounds = true; // 图片不盖住边框，并跟随圆角
 	image->base.fitting_size = fitting_size;
@@ -226,6 +290,7 @@ void image_deinit(Image *image) {
 	image_animation_destroy(image->animation);
 	image->animation = NULL;
 	reset_fade(&image->fade);
+	clean_tiles(image, true);
 	SDL_DestroySurface(image->surface);
 	image->surface = NULL;
 }

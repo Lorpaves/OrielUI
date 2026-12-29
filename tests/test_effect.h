@@ -1,6 +1,7 @@
 #pragma once
 #include "Controls/Button.h"
 #include "Controls/GlassEffectView.h"
+#include "Controls/Image.h"
 #include "Controls/Label.h"
 #include "Controls/ScrollView.h"
 #include "Controls/Shape.h"
@@ -532,6 +533,164 @@ static void test_glass_button(void) {
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && button.label.text_color.g == 2);
 	renderer_deinit(&r);
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
+// 画出来的第 index 个像素取自图片的什么位置，单位为像素，0 为第一个像素的中心。
+static float sample_axis(const ImageAxis *axis, float length, int index, int size, float scale) {
+	ImageSpan spans[64];
+	assert(image_axis_split(axis, length, NULL) <= 64);
+	int count = image_axis_split(axis, length, spans);
+	float at = ((float)index + 0.5f) / scale;
+	for (int i = 0; i < count; i++) {
+		if (at < spans[i].start || at >= spans[i].end) continue;
+		return (spans[i].from + (spans[i].to - spans[i].from) * (at - spans[i].start) / (spans[i].end - spans[i].start)) * (float)size - 0.5f;
+	}
+	return -1;
+}
+
+// 第 x 列的颜色为 x。
+static SDL_Surface *create_numbered(int size) {
+	SDL_Surface *surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_RGBA32);
+	for (int y = 0; y < size; y++) {
+		for (int x = 0; x < size; x++) SDL_WriteSurfacePixel(surface, x, y, (Uint8)x, (Uint8)y, 0, 255);
+	}
+	return surface;
+}
+
+// 结果来自 NSImage：每个像素取自原图的第几列。
+static void test_dynamic_color(void) {
+	// 数值与 NSColor 相同，普通颜色不变。
+	SDL_Color light = color_resolve(COLOR_SECONDARY_LABEL, false), dark = color_resolve(COLOR_SECONDARY_LABEL, true);
+	assert(light.r == 0 && light.a == 127 && dark.r == 255 && dark.a == 140);
+	assert(color_resolve((SDL_Color){1, 2, 3, 4}, true).b == 3 && COLOR_LABEL.a);
+	SDL_Color off = COLOR_LABEL, faint = color_with_alpha(COLOR_LABEL, 0.2f);
+	off.a = 0; // 设为 0 后不再显示
+	assert(!color_is_dynamic(off) && color_resolve(off, true).a == 0);
+	assert(color_is_dynamic(faint) && color_resolve(faint, false).a == 51 && color_resolve(faint, true).r == 255 && color_resolve(faint, true).a == 51);
+	SDL_Color own = color_create_dynamic((SDL_Color){10, 20, 30, 255}, COLOR_LINK), same = color_create_dynamic((SDL_Color){10, 20, 30, 255}, COLOR_LINK);
+	assert(color_is_dynamic(own) && SDL_memcmp(&own, &same, sizeof own) == 0 && color_resolve(own, false).g == 20 && color_resolve(own, true).r == 65);
+	assert(color_resolve(COLOR_ACCENT, false).a == 255);
+	const Gradient fixed = {.stop_count = 2, .stops = {{.color = {1, 1, 1, 255}}, {.color = {2, 2, 2, 255}}}};
+	Gradient dynamic = fixed, copy;
+	dynamic.stops[1].color = own;
+	assert(gradient_resolve(&fixed, true, &copy) == &fixed && gradient_resolve(&dynamic, true, &copy) == &copy && copy.stops[1].color.r == 65 && copy.stops[0].color.r == 1);
+	assert(material_resolve(material_get_dynamic(MATERIAL_HUD), true) == material_get(MATERIAL_HUD, true) && material_resolve(material_get(MATERIAL_HUD, false), true) == material_get(MATERIAL_HUD, false));
+	printf("PASS: %s\n", __func__);
+}
+
+// 外观由最近的一个设置了的视图决定，包括渐变、边框和阴影。
+static void test_appearance(void) {
+	Renderer r = {0};
+	View root, panel, child;
+	view_init(&root);
+	init_box(&root, 200, 200);
+	init_box(&panel, 100, 100);
+	init_box(&child, 50, 50);
+	root.background_color = child.background_color = COLOR_WINDOW_BACKGROUND;
+	const Gradient gradient = {.end = {1, 0}, .stop_count = 2, .stops = {{.color = COLOR_WINDOW_BACKGROUND}, {.color = {9, 9, 9, 255}}}};
+	panel.background_gradient = &gradient;
+	panel.appearance = APPEARANCE_DARK;
+	child.border = (Border){.width = 1, .color = COLOR_TEXT};
+	child.shadow = (Shadow){.color = COLOR_TEXT, .radius = 2, .opacity = 1};
+	view_add_subview(&root, &panel);
+	view_add_subview(&panel, &child);
+	view_layout(&root);
+	bool ok = view_prepare_draw(&root, &r);
+	const float black = 30 / 255.0f;
+	assert(ok && !view_is_dark(&root) && view_is_dark(&child) && r.view_count == 3 && r.shadow_count == 1);
+	assert(r.views[0].color[0] == 1 && is_close(r.views[2].color[0], black, 1e-4f) && r.views[2].border_color[0] == 1 && r.shadows[0].color[0] == 1);
+	assert(is_close(r.list.gradients[0].colors[0][0], black, 1e-4f));
+	child.appearance = APPEARANCE_LIGHT;
+	ok = view_prepare_draw(&root, &r);
+	assert(ok && r.views[2].color[0] == 1 && r.views[2].border_color[0] == 0);
+	// 改变外观可以带动画，视图中的颜色保持为动态颜色。
+	Uint64 now = SDL_NS_PER_SECOND, next;
+	animation_begin(&root, ANIMATION_LINEAR(1));
+	root.appearance = APPEARANCE_DARK;
+	animation_end();
+	ok = view_prepare_draw(&root, &r);
+	view_update(&root, now, &next);
+	view_update(&root, now += SDL_NS_PER_SECOND / 2, &next);
+	ok = ok && view_prepare_draw(&root, &r);
+	assert(ok && r.views[0].color[0] > 0.3f && r.views[0].color[0] < 0.8f && color_is_dynamic(root.background_color));
+	view_update(&root, now += SDL_NS_PER_SECOND, &next);
+	ok = view_prepare_draw(&root, &r);
+	assert(ok && is_close(r.views[0].color[0], black, 1e-4f));
+	SDL_Event event = {.type = SDL_EVENT_SYSTEM_THEME_CHANGED};
+	assert(view_handle_event(&root, &event)); // 系统切换后需要重新绘制
+	renderer_deinit(&r);
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
+static void test_image_slices(void) {
+	SDL_Surface *source = create_numbered(12), *large = create_numbered(24);
+	const struct { SDL_Surface *surface; float low, high, length, scale; int expected[33]; } cases[] = {
+		{source, 0, 0, 30, 1, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, -1}},
+		{source, 0, 0, 8, 1, {0, 1, 2, 3, 4, 5, 6, 7, -1}},
+		{source, 3, 5, 23, 1, {0, 1, 2, 3, 4, 5, 6, 3, 4, 5, 6, 3, 4, 5, 6, 3, 4, 5, 7, 8, 9, 10, 11, -1}},
+		{source, 3, 5, 8, 1, {0, 1, 2, 7, 8, 9, 10, 11, -1}},
+		{source, 3, 5, 6, 1, {0, 7, 8, 9, 10, 11, -1}}, // 放不下时裁掉左边
+		{large, 3, 5, 16, 2, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, -1}}
+	};
+	for (size_t i = 0; i < SDL_arraysize(cases); i++) {
+		ImageAxis axis = image_axis_create(cases[i].surface->w, 12, cases[i].low, cases[i].high, true);
+		SDL_Surface *tiles = image_create_tiles(cases[i].surface, &axis, &axis);
+		assert(tiles);
+		for (int k = 0; cases[i].expected[k] >= 0; k++) {
+			float at = sample_axis(&axis, cases[i].length, k, tiles->w, cases[i].scale);
+			Uint8 x, y;
+			assert(is_close(at, SDL_roundf(at), 0.01f) && SDL_ReadSurfacePixel(tiles, (int)SDL_lroundf(at), (int)SDL_lroundf(at), &x, &y, NULL, NULL));
+			assert(x == cases[i].expected[k] && y == x);
+		}
+		// 每一段的旁边是相邻的一块，放大后接缝平滑。
+		int start = axis.low + axis.padding * 2;
+		Uint8 before, first, last;
+		assert(axis.padding && SDL_ReadSurfacePixel(tiles, start - 1, 0, &before, NULL, NULL, NULL) && SDL_ReadSurfacePixel(tiles, start, 0, &first, NULL, NULL, NULL) &&
+			SDL_ReadSurfacePixel(tiles, start + axis.count - 1, 0, &last, NULL, NULL, NULL));
+		assert(first == axis.start && last == axis.start + axis.count - 1 && before == last);
+		SDL_DestroySurface(tiles);
+	}
+	// 拉伸：两端不变，中间不会取到两端的颜色。
+	ImageAxis axis = image_axis_create(12, 12, 3, 5, false);
+	for (int i = 0; i < 24; i++) {
+		float at = sample_axis(&axis, 24, i, 12, 1), expected = i < 3 ? (float)i : i >= 19 ? (float)(i - 12) : SDL_clamp(3 + ((float)(i - 3) + 0.5f) / 4 - 0.5f, 3, 6);
+		assert(is_close(at, expected, 0.01f));
+	}
+	// 两端占满整张图片时，用交界处的像素填充中间。
+	axis = image_axis_create(12, 12, 6, 6, false);
+	assert(axis.count == 1 && is_close(sample_axis(&axis, 18, 9, 12, 1), 6, 0.01f) && is_close(sample_axis(&axis, 18, 17, 12, 1), 11, 0.01f));
+	SDL_DestroySurface(source);
+	SDL_DestroySurface(large);
+	printf("PASS: %s\n", __func__);
+}
+
+// 有子视图的九宫格图片，大小由子视图决定。
+static void test_image_bubble(void) {
+	View root, content;
+	view_init(&root);
+	init_box(&root, 300, 200);
+	Image image;
+	image_init(&image, NULL);
+	image.surface = create_numbered(12);
+	view_add_subview(&root, &image.base);
+	view_layout(&root);
+	assert(image.base.width == 12 && image.base.height == 12);
+	image.cap_insets = (EdgeInset){.top = 2, .bottom = 4, .left = 3, .right = 5};
+	image.base.sizing_rule_horizontal = SIZING_RULE_GROW; // 只变宽，不保持比例
+	view_layout(&root);
+	assert(image.base.width == 300 && image.base.height == 12);
+	image.base.sizing_rule_horizontal = SIZING_RULE_FIT;
+	image.base.padding = (EdgeInset){.top = 5, .bottom = 6, .left = 7, .right = 8};
+	init_box(&content, 80, 30);
+	view_add_subview(&image.base, &content);
+	view_layout(&root);
+	assert(image.base.width == 95 && image.base.height == 41 && content.x == image.base.x + 7 && content.y == image.base.y + 5);
+	image.cap_insets = (EdgeInset){0}; // 普通图片仍然使用自己的大小
+	view_layout(&root);
+	assert(image.base.width == 27 && image.base.height == 23);
 	view_destroy(&root);
 	printf("PASS: %s\n", __func__);
 }

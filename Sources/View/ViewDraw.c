@@ -18,7 +18,9 @@ static SDL_FRect get_bounds(const SDL_FPoint points[4]) {
 	return (SDL_FRect){x0, y0, x1 - x0, y1 - y0};
 }
 
-static void color_to_float(float out[4], SDL_Color color) {
+// 动态颜色换成当前外观的数值。
+static void color_to_float(const ViewDrawContext *ctx, float out[4], SDL_Color color) {
+	color = color_resolve(color, ctx->dark);
 	out[0] = color.r / 255.0f;
 	out[1] = color.g / 255.0f;
 	out[2] = color.b / 255.0f;
@@ -89,7 +91,7 @@ static bool append_shadow(const View *v, const ViewDrawContext *ctx, float opaci
 		.offset = {v->shadow.offset_x, v->shadow.offset_y},
 		.opacity = opacity * SDL_clamp(v->shadow.opacity, 0.0f, 1.0f)
 	};
-	color_to_float(shadow->color, v->shadow.color);
+	color_to_float(ctx, shadow->color, v->shadow.color);
 	return render_list_append(list, (DrawCommand){
 		.kind = DRAW_SHADOW, .first = index, .count = 1, .clip = ctx->clip, .mask = ctx->mask
 	}, bounds);
@@ -98,7 +100,8 @@ static bool append_shadow(const View *v, const ViewDrawContext *ctx, float opaci
 _Static_assert((int)GRADIENT_MAX_STOPS == (int)GRADIENT_DATA_STOPS, "gradient stops");
 
 // 返回渐变编号，失败时返回 0。
-static Uint32 append_gradient(RenderList *list, const Gradient *gradient) {
+static Uint32 append_gradient(const ViewDrawContext *ctx, const Gradient *gradient) {
+	RenderList *list = &ctx->renderer->list;
 	int count = gradient->stop_count;
 	if (!gradient_validate(gradient)) return 0;
 	GradientData data = {
@@ -107,9 +110,9 @@ static Uint32 append_gradient(RenderList *list, const Gradient *gradient) {
 	};
 	for (int i = 0; i < count; i++) {
 		data.positions[i] = gradient_get_position(gradient, i);
-		color_to_float(data.colors[i], gradient->stops[i].color);
+		color_to_float(ctx, data.colors[i], gradient->stops[i].color);
 	}
-	return render_list_add_gradient(list, &data, gradient);
+	return render_list_add_gradient(list, &data, (const char *)gradient + ctx->dark); // 同一个渐变在两种外观下不同
 }
 
 static bool append_view(const View *v, const ViewDrawContext *ctx, float opacity, DrawKind kind) {
@@ -119,7 +122,7 @@ static bool append_view(const View *v, const ViewDrawContext *ctx, float opacity
 	if (!view_is_visible(ctx, bounds)) return true;
 	Uint32 gradient = 0;
 	if (v->background_gradient) {
-		gradient = append_gradient(list, v->background_gradient);
+		gradient = append_gradient(ctx, v->background_gradient);
 		if (!gradient) return false;
 	}
 	ViewInstance *items = render_list_reserve(list->views, list->view_count + 1,
@@ -139,8 +142,8 @@ static bool append_view(const View *v, const ViewDrawContext *ctx, float opacity
 		.border_width = SDL_max(0.0f, v->border.width),
 		.opacity = opacity, .gradient = gradient
 	};
-	color_to_float(view->color, v->background_color);
-	color_to_float(view->border_color, v->border.color);
+	color_to_float(ctx, view->color, v->background_color);
+	color_to_float(ctx, view->border_color, v->border.color);
 	return render_list_append(list, (DrawCommand){
 		.kind = kind, .first = index, .count = 1, .clip = ctx->clip, .mask = ctx->mask
 	}, bounds);
@@ -150,8 +153,9 @@ static bool append_view(const View *v, const ViewDrawContext *ctx, float opacity
 // adds 为真时与边框相加，所以到边框的内侧为止。
 static bool clip_to_outline(const View *v, ViewDrawContext *ctx, bool adds) {
 	View part = *v;
-	bool bordered = v->border.width > 0 && v->border.color.a;
-	part.border.width = !bordered || (v->border.color.a < 255 && !adds) ? 0 : adds ? v->border.width : v->border.width / 2;
+	SDL_Color color = color_resolve(v->border.color, ctx->dark);
+	bool bordered = v->border.width > 0 && color.a;
+	part.border.width = !bordered || (color.a < 255 && !adds) ? 0 : adds ? v->border.width : v->border.width / 2;
 	return view_clip_to_bounds(&part, ctx);
 }
 
@@ -199,7 +203,7 @@ static bool append_background(const View *v, const ViewDrawContext *ctx, float o
 }
 
 static bool has_inner_shadow(const View *v) {
-	return v->width > 0 && v->height > 0 && v->inner_shadow.opacity > 0 && v->inner_shadow.color.a > 0;
+	return v->width > 0 && v->height > 0 && v->inner_shadow.opacity > 0 && v->inner_shadow.color.a;
 }
 
 // 使用 ViewInstance，border_color 改为偏移和模糊的距离。
@@ -224,7 +228,7 @@ bool view_draw_background(const View *v, ViewDrawContext *ctx) {
 }
 
 static bool has_shadow(const View *v) {
-	return v->width > 0 && v->height > 0 && v->shadow.opacity > 0 && v->shadow.color.a > 0;
+	return v->width > 0 && v->height > 0 && v->shadow.opacity > 0 && v->shadow.color.a;
 }
 
 static bool has_background(const View *v) {
@@ -443,7 +447,10 @@ static bool add_liquid(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
 		if (!group.count) return true;
 	}
 	// 样式以第一块为准，厚度以最大的一块为准。
-	const GlassEffect *effect = group.views[0]->background_glass;
+	GlassEffect own = *group.views[0]->background_glass;
+	const GlassEffect *effect = &own;
+	own.dark |= ctx->dark;
+	own.tint_color = color_resolve(own.tint_color, ctx->dark);
 	float size = 0;
 	GlassItem item = {0};
 	LiquidUniform *liquid = &item.liquid;
@@ -487,10 +494,10 @@ static bool add_liquid(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
 // 取出现在的画面并模糊，在画阴影之前调用。glass 返回编号，从 1 开始，看不见时为 0。
 static bool capture_backdrop(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
 	*glass = 0;
-	const Material *material = view->background_material;
+	const Material *material = material_resolve(view->background_material, ctx->dark);
 	bool supported = renderer_supports_liquid(ctx->renderer), liquid = supported && (view->background_glass || view->merges_glass);
 	if (supported && view->background_glass && is_merged_glass(view)) return true;
-	if (view->background_glass && !liquid) material = material_get(MATERIAL_HUD, view->background_glass->dark);
+	if (view->background_glass && !liquid) material = material_get(MATERIAL_HUD, view->background_glass->dark || ctx->dark);
 	if (!liquid && !material) return true;
 	SDL_Rect region = get_pixel_rect(view, ctx, 0), visible;
 	if (!liquid && (!SDL_GetRectIntersection(&region, &ctx->limit, &region) || !SDL_GetRectIntersection(&region, &ctx->clip, &visible))) return true;
@@ -513,7 +520,9 @@ static bool capture_backdrop(const View *view, ViewDrawContext *ctx, Uint32 *gla
 
 // 液态玻璃自带的阴影，没有设置 shadow 时使用。
 static bool append_glass_shadow(const View *view, const ViewDrawContext *ctx) {
-	GlassValues values = glass_get_values(view->background_glass, view->width, view->height, is_window_active(ctx));
+	GlassEffect effect = *view->background_glass;
+	effect.dark |= ctx->dark;
+	GlassValues values = glass_get_values(&effect, view->width, view->height, is_window_active(ctx));
 	View part = *view;
 	SDL_FRect rect = get_glass_rect(view, view->x, view->y);
 	part.x = rect.x;
@@ -611,10 +620,9 @@ static bool draw_in_group(const View *view, const ViewDrawContext *ctx, bool sha
 	RenderGroup group = {.opacity = ctx->opacity, .scale = ctx->scale, .in_transform = ctx->transformed};
 	if (shadow) {
 		const Shadow *style = &view->shadow;
-		SDL_FColor color = {
-			style->color.r / 255.0f, style->color.g / 255.0f, style->color.b / 255.0f,
-			style->color.a / 255.0f * SDL_clamp(style->opacity, 0.0f, 1.0f) * ctx->opacity
-		};
+		float parts[4];
+		color_to_float(ctx, parts, style->color);
+		SDL_FColor color = {parts[0], parts[1], parts[2], parts[3] * SDL_clamp(style->opacity, 0.0f, 1.0f) * ctx->opacity};
 		if (!render_list_set_shadow(list, &group, color, style->radius * ctx->scale,
 				(SDL_FPoint){style->offset_x * ctx->scale, style->offset_y * ctx->scale})) return false;
 		// 看不见的部分也可能产生看得见的阴影，所以多画一圈。
@@ -793,7 +801,7 @@ static bool draw_blended(const View *view, const ViewDrawContext *ctx, float opa
 	return true;
 }
 
-bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
+static bool draw_tree(const View *view, ViewDrawContext *ctx) {
 	float own = SDL_clamp(view->opacity, 0.0f, 1.0f);
 	if (view->get_opacity) own *= view->get_opacity(view);
 	float opacity = ctx->opacity * own;
@@ -814,6 +822,14 @@ bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
 	if (!draw_layers(view, inner)) return false; // 出错后整个列表都会清空
 	render_list_end_group(list, NULL);
 	return true;
+}
+
+bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
+	bool dark = ctx->dark;
+	if (view->appearance != APPEARANCE_INHERIT) ctx->dark = view->appearance == APPEARANCE_DARK;
+	bool ok = draw_tree(view, ctx);
+	ctx->dark = dark;
+	return ok;
 }
 
 static bool update_tree(View *view, bool hidden, Uint64 now, Uint64 *next) {
@@ -866,7 +882,8 @@ bool view_prepare_draw(View *root, Renderer *renderer) {
 		.renderer = renderer,
 		.scale = renderer->window ? renderer_get_scale(renderer) : 1.0f,
 		.opacity = 1.0f,
-		.clip = {0, 0, 1 << 24, 1 << 24} // 提交时再与实际窗口求交
+		.clip = {0, 0, 1 << 24, 1 << 24}, // 提交时再与实际窗口求交
+		.dark = view_is_dark(root)
 	};
 	ctx.limit = ctx.clip;
 	ctx.to_window[0].x = ctx.to_window[1].y = ctx.scale;

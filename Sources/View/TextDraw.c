@@ -539,7 +539,7 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 			SDL_FRect rect = {(float)x / scale, (float)baseline / scale - run_style->ascent, run_style->width, run_style->height};
 			if (!attachment->view && !image_draw_surface(&inner, attachment->image, rect, (SDL_FRect){0, 0, 1, 1})) return false;
 		} else {
-			SDL_Color c = get_text_color(block, style);
+			SDL_Color c = color_resolve(get_text_color(block, style), ctx->dark);
 			placement.color = (SDL_FColor){c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f * ctx->opacity};
 			// 单独指定了颜色的部分和链接不使用渐变。
 			placement.gradient = style->attributes & TEXT_COLOR || text_style_is_link(style) ? NULL : area.gradient;
@@ -584,6 +584,15 @@ static bool draw_lines(const TextBlock *block, const View *view, const View *are
 	gradient.area.x += ctx->offset_x;
 	gradient.area.y += ctx->offset_y;
 	gradient.mixed = animation_get_gradients(view, block->gradient, gradient.weights);
+	Gradient resolved, mixed[GRADIENT_TYPE_COUNT];
+	if (gradient.gradient) gradient.gradient = gradient_resolve(gradient.gradient, ctx->dark, &resolved);
+	if (gradient.mixed) {
+		for (int i = 0; i < GRADIENT_TYPE_COUNT; i++) {
+			const Gradient *part = gradient_resolve(&gradient.mixed[i], ctx->dark, &mixed[i]);
+			if (part != &mixed[i]) mixed[i] = *part;
+		}
+		gradient.mixed = mixed;
+	}
 	for (int i = 0; i < block->line_count; i++) {
 		const TextLine *line = &block->lines[i];
 		if (changed || line->start_index > bytes || line->length > bytes - line->start_index)

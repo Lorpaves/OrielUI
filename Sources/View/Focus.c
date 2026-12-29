@@ -24,7 +24,7 @@ static View *find_focused(View *view) {
 
 View *focus_get(View *root) {
 	View *focused = root ? find_focused(root) : NULL;
-	return focused && can_focus(focused, focus_get_preferences().keyboard_navigation) ? focused : NULL;
+	return focused && can_focus(focused, focus_get_preferences(false).keyboard_navigation) ? focused : NULL;
 }
 
 static bool assign_focus(View *view, const View *target) {
@@ -83,7 +83,7 @@ static void search(View *view, bool visible, FocusSearch *result) {
 
 bool focus_move(View *root, bool backward) {
 	if (!root) return false;
-	FocusSearch result = {.keyboard_navigation = focus_get_preferences().keyboard_navigation};
+	FocusSearch result = {.keyboard_navigation = focus_get_preferences(false).keyboard_navigation};
 	search(root, true, &result);
 	View *next = backward ? result.before : result.after;
 	if (!next) next = backward ? result.last : result.first;
@@ -100,9 +100,18 @@ static void send_shortcut(View *view, KeyEvent *event) {
 
 // 依次交给有焦点的视图、快捷键，都不处理时 Tab 用来切换焦点。
 bool focus_handle_key(View *root, const SDL_KeyboardEvent *key) {
+	if (!root) return false;
 	KeyEvent event = {
 		.key = key->key, .mod = key->mod, .repeat = key->repeat, .time = SDL_GetTicksNS(), .focused = true
 	};
+	// 盖在上面的内容（如菜单）先收到。
+	for (View *child = root->last_child; child && !event.handled; child = child->prev_sibling) {
+		if (child->floating && !child->hidden && child->handle_key) child->handle_key(child, &event);
+	}
+	if (event.handled) {
+		if (event.action) event.action(event.target);
+		return event.changed;
+	}
 	View *focused = focus_get(root);
 	if (focused && focused->handle_key) focused->handle_key(focused, &event);
 	event.focused = false;
@@ -114,6 +123,9 @@ bool focus_handle_key(View *root, const SDL_KeyboardEvent *key) {
 }
 
 bool focus_handle_text(View *root, TextEvent *event) {
+	for (const View *child = root ? root->last_child : NULL; child; child = child->prev_sibling) {
+		if (child->floating && !child->hidden && child->handle_key) return false; // 菜单打开时不输入文字
+	}
 	View *focused = focus_get(root);
 	if (!focused || !focused->handle_text) return false;
 	focused->handle_text(focused, event);
@@ -127,7 +139,7 @@ bool focus_draw_ring(const View *view, ViewDrawContext *ctx) {
 	// 窗口没有激活时按键不会送到这里，不显示焦点框。
 	SDL_Window *window = ctx->renderer->window;
 	if (window && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) return true;
-	FocusPreferences preferences = focus_get_preferences();
+	FocusPreferences preferences = focus_get_preferences(ctx->dark);
 	if (!can_focus(view, preferences.keyboard_navigation)) return true;
 	const CornerRadii *radii = &view->corner_radius;
 	View ring = {

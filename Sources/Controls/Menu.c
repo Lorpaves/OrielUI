@@ -1,0 +1,694 @@
+#include "Menu.h"
+#include "Foundation/math.h"
+#include "Label.h"
+#include "Shape.h"
+#include <stdlib.h>
+
+// 以下数值与 macOS 27 的右键菜单一致，由实测得到。
+#define PADDING 5.0f        // 四周，子菜单也叠进去这么多
+#define ROW_HEIGHT 24.0f
+#define SEPARATOR_HEIGHT 11.0f
+#define CORNER_RADIUS 13.0f
+#define ROW_RADIUS 8.0f
+#define TITLE_X 16.0f       // 没有对勾时文字的位置
+#define MARKED_TITLE_X 30.0f
+#define MARK_X 13.0f
+#define TRAILING 18.0f      // 快捷键和箭头到右边的距离
+#define COLUMN_GAP 20.0f
+#define FONT_SIZE 13.0f
+#define SCREEN_MARGIN 5.0f  // 到窗口边缘的距离
+
+#define SUBMENU_DELAY SDL_MS_TO_NS(120)
+#define SWITCH_DELAY SDL_MS_TO_NS(300) // 向子菜单移动时，经过其他行不会立即切换
+#define HOLD_TIME SDL_MS_TO_NS(400)    // 按住右键超过这个时间，松开时选择所在的一项
+#define SCROLL_EDGE 18.0f
+#define SCROLL_SPEED 320.0f
+
+#ifdef SDL_PLATFORM_APPLE
+#define COMMAND_MOD SDL_KMOD_GUI
+#else
+#define COMMAND_MOD SDL_KMOD_CTRL
+#endif
+
+enum { MAX_DEPTH = 8, SHORTCUT_SIZE = 48 };
+
+typedef struct MenuRow {
+	View base;
+	MenuItem *item;
+	Label title, shortcut;
+	Shape mark, arrow;
+	View line;
+	char *text; // 自己的一份，菜单淡出时菜单项可能已经销毁
+	char shortcut_text[SHORTCUT_SIZE];
+} MenuRow;
+
+typedef struct MenuPanel {
+	View base;
+	Menu *menu;
+	MenuRow **rows;
+	int count, selected; // selected 没有时为 -1
+	SDL_FRect frame;
+	float title_x, scroll, content_height;
+} MenuPanel;
+
+// 盖住整个窗口，接收全部鼠标和键盘事件。
+typedef struct MenuWindow {
+	View base;
+	View *root;
+	Menu *menu;
+	MenuPanel *panels[MAX_DEPTH];
+	Menu *menus[MAX_DEPTH]; // 每一级的菜单
+	int depth;
+	SDL_FPoint opened_at, pointer;
+	Uint64 opened_time, scroll_time;
+	bool pressed; // 在菜单中按下，还没有松开
+	struct { int panel, row; Uint64 time; } pending; // 等待选中的行，panel 为 -1 时没有
+	int waiting;  // 等待展开子菜单的一级，-1 时没有
+	Uint64 waiting_time;
+} MenuWindow;
+
+static MenuWindow *current;
+static MenuWindow *closing; // 已经关闭，等待移除
+static MenuItem *chosen;    // 菜单移除后执行
+
+static bool is_selectable(const MenuItem *item) {
+	return !item->is_separator && item->enabled;
+}
+
+// MARK: ---Shortcut---
+static const char *get_key_name(SDL_Keycode key, char letter[8]) {
+#ifdef SDL_PLATFORM_APPLE
+	switch (key) {
+		case SDLK_RETURN: return "↩";
+		case SDLK_BACKSPACE: return "⌫";
+		case SDLK_DELETE: return "⌦";
+		case SDLK_ESCAPE: return "⎋";
+		case SDLK_TAB: return "⇥";
+		case SDLK_UP: return "↑";
+		case SDLK_DOWN: return "↓";
+		case SDLK_LEFT: return "←";
+		case SDLK_RIGHT: return "→";
+		default: break;
+	}
+#endif
+	if (key >= 'a' && key <= 'z') {
+		letter[0] = (char)(key - 'a' + 'A');
+		letter[1] = '\0';
+		return letter;
+	}
+	return SDL_GetKeyName(key);
+}
+
+static void write_shortcut(const MenuItem *item, char *out) {
+	*out = '\0';
+	if (!item->key_equivalent) return;
+#ifdef SDL_PLATFORM_APPLE
+	static const struct { SDL_Keymod mod; const char *name; } mods[] = {{SDL_KMOD_CTRL, "⌃"}, {SDL_KMOD_ALT, "⌥"}, {SDL_KMOD_SHIFT, "⇧"}, {SDL_KMOD_GUI, "⌘"}};
+	const char *separator = "\u2009"; // 很窄的空格
+#else
+	static const struct { SDL_Keymod mod; const char *name; } mods[] = {{SDL_KMOD_CTRL, "Ctrl"}, {SDL_KMOD_ALT, "Alt"}, {SDL_KMOD_SHIFT, "Shift"}, {SDL_KMOD_GUI, "Super"}};
+	const char *separator = "+";
+#endif
+	char letter[8];
+	for (size_t i = 0; i < SDL_arraysize(mods); i++) {
+		if (!(item->key_equivalent_modifiers & mods[i].mod)) continue;
+		SDL_strlcat(out, mods[i].name, SHORTCUT_SIZE);
+		SDL_strlcat(out, separator, SHORTCUT_SIZE);
+	}
+	SDL_strlcat(out, get_key_name(item->key_equivalent, letter), SHORTCUT_SIZE);
+}
+
+static bool matches_shortcut(const MenuItem *item, SDL_Keycode key, SDL_Keymod mod) {
+	if (!item->key_equivalent || item->key_equivalent != key) return false;
+	const SDL_Keymod groups[] = {SDL_KMOD_CTRL, SDL_KMOD_ALT, SDL_KMOD_SHIFT, SDL_KMOD_GUI};
+	for (size_t i = 0; i < SDL_arraysize(groups); i++) {
+		if (!(mod & groups[i]) != !(item->key_equivalent_modifiers & groups[i])) return false;
+	}
+	return true;
+}
+
+// MARK: ---Row---
+static void SDLCALL deinit_row(View *view) {
+	MenuRow *row = TO_VIEW(view, MenuRow);
+	SDL_free(row->text);
+}
+
+static void set_row_colors(MenuRow *row, bool selected, bool expanded) {
+	const SDL_Color white = {255, 255, 255, 255};
+	bool active = selected && !expanded; // 子菜单中有选中的一项时，这一行只有淡淡的背景
+	SDL_Color text = active ? white : row->item->enabled ? COLOR_LABEL : COLOR_TERTIARY_LABEL;
+	row->base.background_color = active ? COLOR_ACCENT : selected ? COLOR_QUATERNARY_LABEL : (SDL_Color){0};
+	row->title.text_color = row->mark.stroke_color = row->arrow.stroke_color = text;
+	row->shortcut.text_color = active ? white : COLOR_TERTIARY_LABEL;
+}
+
+static void init_icon(Shape *shape, Path **path, const char *data, float size) {
+	if (!*path) *path = path_create_svg(data); // 一直保留，所有菜单共用
+	shape_init(shape, *path);
+	shape->view_box = (SDL_FRect){0, 0, 12, 12};
+	shape->fill_color.a = 0;
+	shape->stroke = (StrokeStyle){.width = 1.8f, .cap = LINE_CAP_ROUND, .join = LINE_JOIN_ROUND, .trim_end = 1};
+	shape->base.sizing_rule_horizontal = shape->base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	shape->base.width = shape->base.height = size;
+}
+
+static bool SDLCALL layout_row(View *view, LayoutStep step) {
+	MenuRow *row = TO_VIEW(view, MenuRow);
+	const MenuPanel *panel = TO_VIEW(view->parent, MenuPanel);
+	if (step != LAYOUT_POSITION) return true;
+	float middle = view->y + view->height / 2, right = panel->base.x + panel->base.width - TRAILING;
+	if (row->item->is_separator) {
+		row->line.x = panel->base.x + panel->title_x;
+		row->line.width = panel->base.width - panel->title_x - TITLE_X;
+		row->line.y = view->y + 5;
+		return true;
+	}
+	row->title.base.x = panel->base.x + panel->title_x;
+	row->title.base.y = middle - row->title.base.height / 2;
+	row->shortcut.base.x = right - row->shortcut.base.width;
+	row->shortcut.base.y = middle - row->shortcut.base.height / 2;
+	row->mark.base.x = panel->base.x + MARK_X;
+	row->mark.base.y = middle - row->mark.base.height / 2;
+	row->arrow.base.x = right - row->arrow.base.width + 3;
+	row->arrow.base.y = middle - row->arrow.base.height / 2;
+	return true;
+}
+
+static void add_label(MenuRow *row, Label *label, char *text) {
+	label_init(label, text);
+	label_set_font(label, FONT_SIZE, FONT_WEIGHT_REGULAR);
+	label->max_lines = 1;
+	view_add_subview(&row->base, &label->base);
+}
+
+static MenuRow *create_row(MenuItem *item) {
+	static Path *check, *dash, *chevron;
+	MenuRow *row = calloc(1, sizeof *row);
+	if (!row) return NULL;
+	view_init(&row->base);
+	row->base.allocated = true;
+	row->base.deinit = deinit_row;
+	row->base.layout_subviews = layout_row;
+	row->base.corner_radius = (CornerRadii){ROW_RADIUS, ROW_RADIUS, ROW_RADIUS, ROW_RADIUS};
+	row->item = item;
+	if (item->is_separator) {
+		view_init(&row->line);
+		row->line.sizing_rule_horizontal = row->line.sizing_rule_vertical = SIZING_RULE_FIXED;
+		row->line.height = 1;
+		row->line.background_color = COLOR_SEPARATOR;
+		view_add_subview(&row->base, &row->line);
+		return row;
+	}
+	row->text = SDL_strdup(item->title ? item->title : "");
+	write_shortcut(item, row->shortcut_text);
+	add_label(row, &row->title, row->text);
+	add_label(row, &row->shortcut, row->shortcut_text);
+	init_icon(&row->mark, item->state == MENU_ITEM_MIXED ? &dash : &check, item->state == MENU_ITEM_MIXED ? "M2 6H10" : "M2 6.8L4.8 10L10 2", 11);
+	init_icon(&row->arrow, &chevron, "M4 1.8L8.2 6L4 10.2", 11);
+	row->mark.base.hidden = item->state == MENU_ITEM_OFF;
+	row->arrow.base.hidden = !item->submenu;
+	view_add_subview(&row->base, &row->mark.base);
+	view_add_subview(&row->base, &row->arrow.base);
+	set_row_colors(row, false, false);
+	return row;
+}
+
+// MARK: ---Panel---
+static void SDLCALL deinit_panel(View *view) {
+	MenuPanel *panel = TO_VIEW(view, MenuPanel);
+	free(panel->rows); // 每一行随子视图释放
+}
+
+static float get_row_height(const MenuItem *item) {
+	return item->is_separator ? SEPARATOR_HEIGHT : ROW_HEIGHT;
+}
+
+// 第 index 行的上边，相对于全部内容。
+static float get_row_top(const MenuPanel *panel, int index) {
+	float top = PADDING;
+	for (int i = 0; i < index; i++) top += get_row_height(panel->rows[i]->item);
+	return top;
+}
+
+static bool SDLCALL layout_panel(View *view, LayoutStep step) {
+	MenuPanel *panel = TO_VIEW(view, MenuPanel);
+	float y = view->y + PADDING - panel->scroll;
+	for (int i = 0; i < panel->count; i++) {
+		View *row = &panel->rows[i]->base;
+		float height = get_row_height(panel->rows[i]->item);
+		if (step == LAYOUT_WIDTH) row->width = view->width - PADDING * 2;
+		if (step == LAYOUT_HEIGHT) row->height = height;
+		if (step == LAYOUT_POSITION) row->x = view->x + PADDING, row->y = y;
+		y += height;
+	}
+	return true;
+}
+
+static bool SDLCALL layout_window(View *view, LayoutStep step) {
+	MenuWindow *window = TO_VIEW(view, MenuWindow);
+	for (int i = 0; i < window->depth; i++) {
+		View *panel = &window->panels[i]->base;
+		const SDL_FRect *frame = &window->panels[i]->frame;
+		if (step == LAYOUT_WIDTH) panel->width = frame->w;
+		if (step == LAYOUT_HEIGHT) panel->height = frame->h;
+		if (step == LAYOUT_POSITION) panel->x = view->x + frame->x, panel->y = view->y + frame->y;
+	}
+	return true;
+}
+
+static void layout_now(MenuWindow *window) {
+	const View *root = window->root;
+	SDL_FPoint offset = root->scrolling ? root->scrolling->get_offset(root) : (SDL_FPoint){0};
+	view_layout_in(&window->base, (SDL_FRect){root->x + offset.x, root->y + offset.y, root->width, root->height});
+}
+
+static MenuPanel *create_panel(Menu *menu) {
+	if (menu->needs_update) menu->needs_update(menu);
+	MenuPanel *panel = calloc(1, sizeof *panel);
+	if (!panel) return NULL;
+	int count = 0;
+	for (MenuItem *item = menu->first_item; item; item = item->next) count++;
+	view_init(&panel->base);
+	panel->base.allocated = true;
+	panel->base.deinit = deinit_panel;
+	panel->base.layout_subviews = layout_panel;
+	panel->base.corner_radius = (CornerRadii){CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS};
+	panel->base.background_material = material_get_dynamic(MATERIAL_MENU);
+	panel->base.border = (Border){.width = 0.5f, .color = color_create_dynamic((SDL_Color){0, 0, 0, 40}, (SDL_Color){255, 255, 255, 45})};
+	panel->base.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 22, .offset_y = 8, .opacity = 0.28f};
+	panel->base.clip_to_bounds = true;
+	panel->menu = menu;
+	panel->selected = -1;
+	panel->rows = calloc((size_t)SDL_max(count, 1), sizeof *panel->rows);
+	bool marked = false;
+	float titles = 0, shortcuts = 0;
+	for (MenuItem *item = menu->first_item; item && panel->rows; item = item->next) {
+		MenuRow *row = item->hidden ? NULL : create_row(item);
+		if (!row) continue;
+		panel->rows[panel->count++] = row;
+		view_attach_subview(&panel->base, &row->base);
+		marked |= item->state != MENU_ITEM_OFF;
+		if (item->is_separator) continue;
+		view_fit_width(&row->title.base);
+		view_fit_width(&row->shortcut.base);
+		titles = maxf(titles, row->title.base.width);
+		shortcuts = maxf(shortcuts, item->submenu ? 8 : row->shortcut_text[0] ? row->shortcut.base.width : 0);
+	}
+	panel->title_x = marked ? MARKED_TITLE_X : TITLE_X;
+	panel->frame.w = SDL_ceilf(panel->title_x + titles + (shortcuts > 0 ? COLUMN_GAP + shortcuts + TRAILING : TITLE_X));
+	panel->content_height = get_row_top(panel, panel->count) + PADDING;
+	return panel;
+}
+
+// 放在 (x, y)。右边放不下时改为右边对齐 other_x，上下超出时移进来，比窗口还高时可以滚动。
+static void place_panel(const MenuWindow *window, MenuPanel *panel, float x, float y, float other_x) {
+	SDL_FRect *frame = &panel->frame;
+	float width = window->root->width, height = window->root->height;
+	frame->h = minf(panel->content_height, height - SCREEN_MARGIN * 2);
+	if (x + frame->w > width - SCREEN_MARGIN && other_x - frame->w >= SCREEN_MARGIN) x = other_x - frame->w;
+	frame->x = maxf(SCREEN_MARGIN, minf(x, width - SCREEN_MARGIN - frame->w));
+	frame->y = maxf(SCREEN_MARGIN, minf(y, height - SCREEN_MARGIN - frame->h));
+}
+
+static float get_max_scroll(const MenuPanel *panel) {
+	return maxf(0, panel->content_height - panel->frame.h);
+}
+
+static void update_colors(MenuWindow *window) {
+	for (int i = 0; i < window->depth; i++) {
+		MenuPanel *panel = window->panels[i];
+		bool expanded = i + 1 < window->depth && window->panels[i + 1]->selected >= 0;
+		for (int k = 0; k < panel->count; k++) {
+			if (!panel->rows[k]->item->is_separator) set_row_colors(panel->rows[k], k == panel->selected, expanded);
+		}
+	}
+}
+
+// 只保留前 depth 级。
+static void collapse(MenuWindow *window, int depth) {
+	while (window->depth > depth) {
+		MenuPanel *panel = window->panels[--window->depth];
+		panel->menu->is_open = false;
+		view_detach_subview(&panel->base);
+		view_destroy(&panel->base);
+	}
+	if (window->waiting >= depth) window->waiting = -1;
+}
+
+static bool expand(MenuWindow *window, int level) {
+	MenuPanel *panel = window->panels[level];
+	if (panel->selected < 0 || window->depth == MAX_DEPTH) return false;
+	const MenuItem *item = panel->rows[panel->selected]->item;
+	if (!item->submenu || !item->enabled || item->submenu->is_open) return false;
+	collapse(window, level + 1);
+	MenuPanel *child = create_panel(item->submenu);
+	if (!child) return false;
+	child->menu->is_open = true;
+	child->menu->view = window->menu->view;
+	float top = panel->frame.y + get_row_top(panel, panel->selected) - panel->scroll;
+	place_panel(window, child, panel->frame.x + panel->frame.w - PADDING, top - PADDING, panel->frame.x + PADDING);
+	window->menus[window->depth] = child->menu;
+	window->panels[window->depth++] = child;
+	view_attach_subview(&window->base, &child->base);
+	layout_now(window);
+	return true;
+}
+
+// 选中 level 级的第 row 行，-1 表示取消。delay 之后展开它的子菜单。
+static void select_row(MenuWindow *window, int level, int row, Uint64 time) {
+	MenuPanel *panel = window->panels[level];
+	window->pending.panel = -1;
+	if (panel->selected != row) {
+		collapse(window, level + 1);
+		panel->selected = row;
+		window->waiting = row >= 0 && panel->rows[row]->item->submenu ? level : -1;
+		window->waiting_time = time + SUBMENU_DELAY;
+	}
+	update_colors(window);
+}
+
+// MARK: ---Close---
+// 处理事件时视图树正在遍历，不能增删视图，所以分为两步：立即停止响应，之后在 event->action 中移除。
+static void stop_tracking(void) {
+	if (!current) return;
+	for (int i = 0; i < current->depth; i++) current->menus[i]->is_open = false;
+	closing = current;
+	current = NULL;
+}
+
+static void remove_window(void) {
+	MenuWindow *window = closing;
+	if (!window) return;
+	closing = NULL; // did_close 中可以再次弹出
+	Menu *menu = window->menu;
+	animation_begin(window->root, ANIMATION_EASE_OUT(0.15f));
+	view_destroy_animated(&window->base);
+	animation_end();
+	if (menu->did_close) menu->did_close(menu);
+}
+
+void menu_cancel_tracking(void) {
+	stop_tracking();
+	remove_window();
+}
+
+static void SDLCALL finish(View *view) {
+	(void)view;
+	MenuItem *item = chosen; // did_close 中菜单项可能被移除，这时 chosen 变为 NULL
+	remove_window();
+	if (!chosen) return;
+	chosen = NULL;
+	if (item->action) item->action(item);
+}
+
+// 选择一项并关闭菜单，返回 true 时需要在 action 中调用 finish。
+static bool choose(MenuWindow *window, int level, int row) {
+	MenuItem *item = window->panels[level]->rows[row]->item;
+	if (!is_selectable(item) || item->submenu) return false;
+	chosen = item;
+	stop_tracking();
+	return true;
+}
+
+// MARK: ---Pointer---
+// 最上面的菜单中的位置，level 为 -1 时在菜单以外，row 为 -1 时不在任何一行上。
+static void find_row(const MenuWindow *window, SDL_FPoint point, int *level, int *row) {
+	*level = *row = -1;
+	for (int i = window->depth - 1; i >= 0; i--) {
+		const MenuPanel *panel = window->panels[i];
+		const View *view = &panel->base;
+		if (point.x < view->x || point.x >= view->x + view->width || point.y < view->y || point.y >= view->y + view->height) continue;
+		*level = i;
+		for (int k = 0; k < panel->count; k++) {
+			const View *line = &panel->rows[k]->base;
+			if (point.y >= line->y && point.y < line->y + line->height) *row = k;
+		}
+		return;
+	}
+}
+
+static void move_pointer(MenuWindow *window, SDL_FPoint point, Uint64 time) {
+	int level, row;
+	find_row(window, point, &level, &row);
+	float dx = point.x - window->pointer.x;
+	window->pointer = point;
+	if (level < 0) { // 离开后取消最里面一级的选中，展开的子菜单保留
+		window->pending.panel = -1;
+		select_row(window, window->depth - 1, -1, time);
+		return;
+	}
+	if (row >= 0 && !is_selectable(window->panels[level]->rows[row]->item)) row = -1;
+	bool switches = level + 1 < window->depth && window->panels[level]->selected != row;
+	const MenuPanel *child = switches ? window->panels[level + 1] : NULL;
+	bool toward = child && (child->frame.x > window->panels[level]->frame.x ? dx > 0 : dx < 0);
+	if (toward) { // 斜着移向子菜单时会经过其他行
+		if (window->pending.panel != level || window->pending.row != row) window->pending.time = time + SWITCH_DELAY;
+		window->pending.panel = level;
+		window->pending.row = row;
+		return;
+	}
+	if (level + 1 < window->depth && window->panels[level]->selected == row) { // 回到展开的一行
+		window->pending.panel = -1;
+		window->panels[level + 1]->selected = -1;
+		collapse(window, level + 2);
+		update_colors(window);
+		return;
+	}
+	select_row(window, level, row, time);
+}
+
+static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
+	MenuWindow *window = TO_VIEW(view, MenuWindow);
+	if (window != current) return;
+	event->handled = event->changed = true;
+	event->cursor = SDL_SYSTEM_CURSOR_DEFAULT;
+	SDL_FPoint point = {event->x, event->y};
+	int level, row;
+	if (event->phase == POINTER_MOVED) {
+		move_pointer(window, point, event->time);
+		return;
+	}
+	find_row(window, point, &level, &row);
+	if (event->phase == POINTER_DOWN) {
+		window->pressed = level >= 0;
+		if (level >= 0) {
+			move_pointer(window, point, event->time);
+			if (row >= 0) expand(window, level);
+			update_colors(window);
+			return;
+		}
+		stop_tracking();
+		event->action = finish;
+		event->handled = !event->right; // 在外面点右键时，关闭后在那里弹出新的菜单
+		return;
+	}
+	// 弹出时按住右键不放，移到一项上松开就选择它。只是点一下时菜单保留。
+	bool dragged = SDL_fabsf(point.x - window->opened_at.x) + SDL_fabsf(point.y - window->opened_at.y) > 5 || event->time > window->opened_time + HOLD_TIME;
+	bool accepts = window->pressed || (event->right && dragged);
+	window->pressed = false;
+	if (accepts && row >= 0 && choose(window, level, row)) event->action = finish;
+}
+
+// MARK: ---Key---
+static void reveal_row(MenuWindow *window, MenuPanel *panel, int row) {
+	float top = get_row_top(panel, row), bottom = top + get_row_height(panel->rows[row]->item);
+	float scroll = panel->scroll;
+	if (top - PADDING < scroll) scroll = top - PADDING;
+	if (bottom + PADDING > scroll + panel->frame.h) scroll = bottom + PADDING - panel->frame.h;
+	if (scroll == panel->scroll) return;
+	panel->scroll = SDL_clamp(scroll, 0, get_max_scroll(panel));
+	layout_now(window);
+}
+
+// 从 row 开始（不包括它）沿 direction 找到下一个可以选择的，到头后回到另一端。
+static int find_selectable(const MenuPanel *panel, int row, int direction) {
+	for (int i = 0; i < panel->count; i++) {
+		row = row < 0 && direction < 0 ? panel->count - 1 : (row + direction + panel->count) % panel->count;
+		if (is_selectable(panel->rows[row]->item)) return row;
+	}
+	return -1;
+}
+
+static void select_with_key(MenuWindow *window, int row) {
+	if (row < 0) return;
+	select_row(window, window->depth - 1, row, 0);
+	window->waiting = -1; // 用键盘时按右方向键才展开
+	reveal_row(window, window->panels[window->depth - 1], row);
+}
+
+static void SDLCALL handle_key(View *view, KeyEvent *event) {
+	MenuWindow *window = TO_VIEW(view, MenuWindow);
+	if (window != current) return;
+	event->handled = event->changed = true; // 菜单打开时，其他视图不会收到按键
+	int level = window->depth - 1;
+	MenuPanel *panel = window->panels[level];
+	SDL_Keycode key = event->key == SDLK_KP_ENTER ? SDLK_RETURN : event->key;
+	for (int i = 0; i <= level && !event->repeat; i++) {
+		for (int k = 0; k < window->panels[i]->count; k++) {
+			if (!matches_shortcut(window->panels[i]->rows[k]->item, event->key, event->mod) || !choose(window, i, k)) continue;
+			event->action = finish;
+			return;
+		}
+	}
+	if (key == SDLK_ESCAPE) {
+		stop_tracking();
+		event->action = finish;
+	} else if (key == SDLK_UP || key == SDLK_DOWN) {
+		select_with_key(window, find_selectable(panel, panel->selected, key == SDLK_UP ? -1 : 1));
+	} else if (key == SDLK_HOME || key == SDLK_END) {
+		select_with_key(window, find_selectable(panel, -1, key == SDLK_HOME ? 1 : -1));
+	} else if (key == SDLK_LEFT) {
+		if (level > 0) collapse(window, level);
+		update_colors(window);
+	} else if (key == SDLK_RIGHT || key == SDLK_RETURN || key == SDLK_SPACE) {
+		if (panel->selected < 0) return;
+		if (expand(window, level)) {
+			select_with_key(window, find_selectable(window->panels[level + 1], -1, 1));
+		} else if (key != SDLK_RIGHT && choose(window, level, panel->selected)) {
+			event->action = finish;
+		}
+	} else if (key > SDLK_SPACE && key < SDLK_DELETE && !(event->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+		// 选择以这个字母开头的下一项。
+		for (int i = 0, row = panel->selected; i < panel->count; i++) {
+			row = find_selectable(panel, row, 1);
+			if (row < 0) break;
+			if (SDL_tolower((unsigned char)panel->rows[row]->text[0]) != (int)key) continue;
+			select_with_key(window, row);
+			break;
+		}
+	}
+}
+
+// MARK: ---Update---
+static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
+	MenuWindow *window = TO_VIEW(view, MenuWindow);
+	if (window != current) return false; // 正在淡出
+	bool changed = false;
+	if (window->pending.panel >= 0) {
+		if (now >= window->pending.time) {
+			select_row(window, window->pending.panel, window->pending.row, now);
+			changed = true;
+		} else {
+			view_request_update(next, window->pending.time);
+		}
+	}
+	if (window->waiting >= 0) {
+		if (now >= window->waiting_time) {
+			int level = window->waiting;
+			window->waiting = -1;
+			changed |= expand(window, level);
+			update_colors(window);
+		} else {
+			view_request_update(next, window->waiting_time);
+		}
+	}
+	// 菜单比窗口高时，指针停在上下边缘就会滚动。
+	int level, row;
+	find_row(window, window->pointer, &level, &row);
+	Uint64 last = window->scroll_time;
+	window->scroll_time = 0;
+	if (level < 0) return changed;
+	MenuPanel *panel = window->panels[level];
+	float top = window->pointer.y - panel->base.y, bottom = panel->frame.h - top;
+	float direction = top < SCROLL_EDGE ? -1 : bottom < SCROLL_EDGE ? 1 : 0;
+	float limit = direction < 0 ? 0 : get_max_scroll(panel);
+	if (direction == 0 || panel->scroll == limit) return changed;
+	window->scroll_time = now;
+	view_request_update(next, now);
+	if (!last) return changed;
+	float moved = direction * SCROLL_SPEED * (float)(now - last) / (float)SDL_NS_PER_SECOND;
+	panel->scroll = SDL_clamp(panel->scroll + moved, 0, get_max_scroll(panel));
+	layout_now(window);
+	move_pointer(window, window->pointer, now);
+	return true;
+}
+
+// 菜单打开时销毁整个窗口的视图，子视图已经先释放。
+static void SDLCALL deinit_window(View *view) {
+	MenuWindow *window = TO_VIEW(view, MenuWindow);
+	if (window == closing) closing = NULL;
+	if (window != current) return;
+	for (int i = 0; i < window->depth; i++) window->menus[i]->is_open = false;
+	current = NULL;
+}
+
+// MARK: ---Public---
+// point 为最外层视图中的位置。menu 为 NULL 时关闭正在显示的菜单。
+static void SDLCALL present(Menu *menu, View *view, SDL_FPoint point) {
+	menu_cancel_tracking();
+	if (!menu) return;
+	menu->view = view;
+	View *root = view;
+	while (root->parent) root = root->parent;
+	MenuPanel *panel = create_panel(menu);
+	MenuWindow *window = panel && panel->count ? calloc(1, sizeof *window) : NULL;
+	if (!window) { // 没有内容时不弹出
+		if (panel) view_destroy(&panel->base);
+		return;
+	}
+	*window = (MenuWindow){
+		.root = root, .menu = menu, .panels = {panel}, .menus = {menu}, .depth = 1, .opened_at = point, .pointer = point,
+		.opened_time = SDL_GetTicksNS(), .pending.panel = -1, .waiting = -1
+	};
+	View *base = &window->base;
+	view_init(base);
+	base->allocated = true;
+	base->floating = true;
+	base->appearance = view_is_dark(view) ? APPEARANCE_DARK : APPEARANCE_LIGHT;
+	base->layout_subviews = layout_window;
+	base->handle_pointer = handle_pointer;
+	base->handle_key = handle_key;
+	base->update = update;
+	base->deinit = deinit_window;
+	menu->is_open = true;
+	place_panel(window, panel, point.x, point.y, point.x);
+	view_attach_subview(base, &panel->base);
+	view_attach_subview(root, base);
+	layout_now(window);
+	current = window;
+}
+
+void menu_pop_up(Menu *menu, View *view, SDL_FPoint point) {
+	if (menu && view) present(menu, view, view_convert_to_root(view, point));
+}
+
+Menu *menu_create(void) {
+	view_set_menu_presenter(present);
+	return calloc(1, sizeof(Menu));
+}
+
+void menu_remove_all_items(Menu *menu) {
+	while (menu->first_item) {
+		MenuItem *item = menu->first_item;
+		menu->first_item = item->next;
+		if (chosen == item) chosen = NULL;
+		menu_destroy(item->submenu);
+		free(item);
+	}
+	menu->last_item = NULL;
+}
+
+void menu_destroy(Menu *menu) {
+	if (!menu) return;
+	if (menu->is_open || (closing && closing->menu == menu)) menu_cancel_tracking();
+	menu_remove_all_items(menu);
+	free(menu);
+}
+
+MenuItem *menu_add_item(Menu *menu, char *title, void SDLCALL (*action)(MenuItem *item), SDL_Keycode key_equivalent) {
+	MenuItem *item = calloc(1, sizeof *item);
+	if (!item) return NULL;
+	*item = (MenuItem){
+		.title = title, .action = action, .key_equivalent = key_equivalent, .key_equivalent_modifiers = COMMAND_MOD, .enabled = true, .menu = menu
+	};
+	if (menu->last_item) menu->last_item->next = item;
+	else menu->first_item = item;
+	menu->last_item = item;
+	return item;
+}
+
+MenuItem *menu_add_separator(Menu *menu) {
+	MenuItem *item = menu_add_item(menu, NULL, NULL, 0);
+	if (item) item->is_separator = true;
+	return item;
+}

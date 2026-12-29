@@ -33,6 +33,9 @@ static inline float gradient_get_position(const Gradient *gradient, int index) {
 	return gradient->stops[last].position <= 0 ? (float)index / (float)last : gradient->stops[index].position;
 }
 
+// 其中有动态颜色时，把实际的颜色写入 copy 并返回它，否则返回 gradient。
+const Gradient *gradient_resolve(const Gradient *gradient, bool dark, Gradient *copy);
+
 // 颜色的个数是否正确。
 bool gradient_validate(const Gradient *gradient);
 

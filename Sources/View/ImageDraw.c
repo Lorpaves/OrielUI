@@ -22,17 +22,13 @@ static bool append(ViewDrawContext *ctx, RenderTexture texture, SDL_FRect bounds
 	}, bounds);
 }
 
-static bool draw_quad(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source, DrawKind kind, const SDL_Color *tint) {
-	RenderTexture texture;
-	SDL_FRect bounds;
-	if (!prepare(ctx, surface, &rect, tint != NULL, &texture, &bounds)) return false;
-	if (!texture.texture) return true;
-	RenderList *list = &ctx->renderer->list;
-	Uint32 first = list->vertex_count;
-	TextVertex *vertices = render_list_add_vertices(list, 6);
-	if (!vertices) return false;
-	SDL_FColor color = {1, 1, 1, ctx->opacity};
-	if (tint) color = (SDL_FColor){tint->r / 255.0f, tint->g / 255.0f, tint->b / 255.0f, tint->a / 255.0f * ctx->opacity};
+static SDL_FColor get_color(const ViewDrawContext *ctx, const SDL_Color *tint) {
+	if (!tint) return (SDL_FColor){1, 1, 1, ctx->opacity};
+	SDL_Color color = color_resolve(*tint, ctx->dark);
+	return (SDL_FColor){color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f * ctx->opacity};
+}
+
+static void set_quad(TextVertex vertices[6], SDL_FRect rect, SDL_FRect source, SDL_FColor color) {
 	float x0 = rect.x, x1 = rect.x + rect.w, y0 = rect.y, y1 = rect.y + rect.h;
 	float u0 = source.x, u1 = source.x + source.w, v0 = source.y, v1 = source.y + source.h;
 	const TextVertex corners[4] = {
@@ -43,11 +39,47 @@ static bool draw_quad(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect
 	};
 	const int order[6] = {0, 1, 2, 2, 3, 0};
 	for (int i = 0; i < 6; i++) vertices[i] = corners[order[i]];
+}
+
+static bool draw_quad(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source, DrawKind kind, const SDL_Color *tint) {
+	RenderTexture texture;
+	SDL_FRect bounds;
+	if (!prepare(ctx, surface, &rect, tint != NULL, &texture, &bounds)) return false;
+	if (!texture.texture) return true;
+	RenderList *list = &ctx->renderer->list;
+	Uint32 first = list->vertex_count;
+	TextVertex *vertices = render_list_add_vertices(list, 6);
+	if (!vertices) return false;
+	set_quad(vertices, rect, source, get_color(ctx, tint));
 	return append(ctx, texture, bounds, first, kind);
 }
 
 bool image_draw_part(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source, bool adds, const SDL_Color *tint) {
 	return draw_quad(ctx, surface, rect, source, adds ? DRAW_IMAGE_ADD : DRAW_IMAGE, tint);
+}
+
+bool image_draw_slices(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FPoint origin, const ImageSpan *columns, int column_count,
+		const ImageSpan *rows, int row_count, bool adds, const SDL_Color *tint) {
+	if (column_count <= 0 || row_count <= 0) return true;
+	SDL_FRect rect = {origin.x, origin.y, columns[column_count - 1].end, rows[row_count - 1].end}, bounds;
+	RenderTexture texture;
+	if (!prepare(ctx, surface, &rect, tint != NULL, &texture, &bounds)) return false;
+	if (!texture.texture) return true;
+	RenderList *list = &ctx->renderer->list;
+	Uint32 first = list->vertex_count;
+	SDL_FColor color = get_color(ctx, tint);
+	for (int y = 0; y < row_count; y++) {
+		SDL_FRect part = {.y = rect.y + rows[y].start, .h = rows[y].end - rows[y].start};
+		if (!view_is_visible(ctx, (SDL_FRect){bounds.x, part.y * ctx->scale, bounds.w, part.h * ctx->scale})) continue; // 很大的背景只画看得见的部分
+		for (int x = 0; x < column_count; x++) {
+			TextVertex *vertices = render_list_add_vertices(list, 6);
+			if (!vertices) return false;
+			part.x = rect.x + columns[x].start;
+			part.w = columns[x].end - columns[x].start;
+			set_quad(vertices, part, (SDL_FRect){columns[x].from, rows[y].from, columns[x].to - columns[x].from, rows[y].to - rows[y].from}, color);
+		}
+	}
+	return list->vertex_count == first || append(ctx, texture, bounds, first, adds ? DRAW_IMAGE_ADD : DRAW_IMAGE);
 }
 
 bool image_apply_mask(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect) {
@@ -60,6 +92,8 @@ bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect
 	SDL_FRect bounds;
 	if (!gradient_validate(gradient) || !prepare(ctx, mask, &rect, true, &texture, &bounds)) return false;
 	if (!texture.texture) return true;
+	Gradient resolved;
+	gradient = gradient_resolve(gradient, ctx->dark, &resolved);
 	GradientMesh mesh = {0};
 	if (!gradient_add_mesh(&mesh, gradient, rect, area, ctx->scale)) {
 		SDL_free(mesh.vertices);

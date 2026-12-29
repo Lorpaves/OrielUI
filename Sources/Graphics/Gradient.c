@@ -1,4 +1,5 @@
 #include "Gradient.h"
+#include "SystemColor.h"
 
 // 一块多边形，t 为每个顶点在渐变中的位置，内部线性变化。
 typedef struct Polygon {
@@ -247,6 +248,15 @@ SDL_FColor gradient_get_color(const Gradient *gradient, SDL_FRect area, SDL_FPoi
 	int band = 0;
 	while (band < gradient->stop_count && t >= gradient_get_position(gradient, band)) band++;
 	return get_band_color(gradient, band, t);
+}
+
+const Gradient *gradient_resolve(const Gradient *gradient, bool dark, Gradient *copy) {
+	bool dynamic = false;
+	for (int i = 0; i < gradient->stop_count && i < GRADIENT_MAX_STOPS; i++) dynamic |= color_is_dynamic(gradient->stops[i].color);
+	if (!dynamic) return gradient;
+	*copy = *gradient;
+	for (int i = 0; i < gradient->stop_count && i < GRADIENT_MAX_STOPS; i++) copy->stops[i].color = color_resolve(copy->stops[i].color, dark);
+	return copy;
 }
 
 bool gradient_validate(const Gradient *gradient) {

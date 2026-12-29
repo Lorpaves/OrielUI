@@ -11,6 +11,7 @@
 #include "test_table_view.h"
 #include "test_shape.h"
 #include "test_effect.h"
+#include "test_menu.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -74,6 +75,16 @@ void test(){
 	test_glass_tint();
 	test_glass_content_color();
 	test_glass_button();
+	test_dynamic_color();
+	test_menu_pointer();
+	test_menu_keyboard();
+	test_menu_submenu();
+	test_menu_scroll();
+	test_menu_lookup();
+	test_menu_controls();
+	test_appearance();
+	test_image_slices();
+	test_image_bubble();
 	test_inner_shadow();
 	test_blend_mode();
 	test_glass_effect_view();

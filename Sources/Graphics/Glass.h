@@ -16,7 +16,7 @@ typedef struct GlassEffect {
 	// 0 最透明，折射最明显，1 接近毛玻璃，与系统设置“外观”中液态玻璃的滑块相同。
 	// 为负数（GLASS_TINT_SYSTEM）时跟随这个设置。
 	float tint_amount;
-	bool dark;
+	bool dark; // 总是深色。为 false 时由视图的 appearance 决定
 } GlassEffect;
 
 // 着色器使用的参数，与 LiquidUniform 对应。

@@ -1,4 +1,5 @@
 #include "TextField.h"
+#include "Menu.h"
 #include "Text/LineBreak.h"
 #include "Graphics/Renderer.h"
 #include "Platform/SystemFocus.h"
@@ -574,15 +575,80 @@ static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
 }
 
 // 用键盘切换过来时全选，离开后从头显示。
+// MARK: ---Menu---
+// 默认的右键菜单，所有输入框共用。
+enum { EDIT_CUT, EDIT_COPY, EDIT_PASTE, EDIT_SELECT_ALL, EDIT_COUNT };
+static Menu *edit_menu;
+static TextField *edited;
+
+static void SDLCALL edit_with_menu(MenuItem *item) {
+	TextField *field = edited;
+	if (!field) return;
+	int command = (int)(intptr_t)item->userdata;
+	bool changed = false;
+	if (command == EDIT_SELECT_ALL) text_field_select(field, 0, field->length);
+	if (command == EDIT_COPY || command == EDIT_CUT) copy_selection(field);
+	if (command == EDIT_CUT) changed = delete_to(field, field->caret);
+	if (command == EDIT_PASTE) changed = paste(field);
+	if (changed) send_change(&field->base);
+}
+
+static void SDLCALL update_edit_menu(Menu *menu) {
+	bool selected = edited && has_selection(edited);
+	for (MenuItem *item = menu->first_item; item; item = item->next) {
+		int command = (int)(intptr_t)item->userdata;
+		item->enabled = command == EDIT_PASTE ? SDL_HasClipboardText() : command == EDIT_SELECT_ALL ? edited && edited->length : selected;
+	}
+}
+
+// 按系统的语言，中文和英文。
+static Menu *get_edit_menu(void) {
+	if (edit_menu) return edit_menu;
+	static char *const titles[2][EDIT_COUNT] = {{"Cut", "Copy", "Paste", "Select All"}, {"剪切", "拷贝", "粘贴", "全选"}};
+	int count = 0;
+	SDL_Locale **locales = SDL_GetPreferredLocales(&count);
+	bool chinese = locales && count > 0 && SDL_strncmp(locales[0]->language, "zh", 2) == 0;
+	SDL_free(locales);
+	edit_menu = menu_create();
+	if (!edit_menu) return NULL;
+	edit_menu->needs_update = update_edit_menu;
+	for (int i = 0; i < EDIT_COUNT; i++) {
+		MenuItem *item = menu_add_item(edit_menu, titles[chinese][i], edit_with_menu, 0);
+		if (item) item->userdata = (void *)(intptr_t)i;
+	}
+	return edit_menu;
+}
+
+// 与系统相同：点在选中的文字上时保留选择，否则选中点击处的词，再弹出菜单。
+static Menu *SDLCALL menu_for_event(View *view, PointerEvent *event) {
+	TextField *field = TO_VIEW(view, TextField);
+	if (!field->enabled) return view->menu;
+	finish_composition(field);
+	size_t offset = get_offset_at(field, event->x);
+	if (!view->focused || !has_selection(field) || offset < get_start(field) || offset > get_end(field)) {
+		TextLayout *layout = get_layout(field);
+		if (layout && offset && text_layout_get_x(layout, offset) > event->x - get_origin(field, layout)) offset = text_layout_step(layout, offset, true);
+		size_t start = offset, end = offset;
+		if (field->length) find_word_at(field, offset, &start, &end);
+		text_field_select(field, start, end);
+	}
+	event->focus = true;
+	event->target = view;
+	field->keeps_selection = !view->focused;
+	edited = field;
+	return view->menu ? view->menu : get_edit_menu();
+}
+
 static void SDLCALL focus_changed(View *view) {
 	TextField *field = TO_VIEW(view, TextField);
 	finish_composition(field);
 	end_step(field);
 	if (!view->focused) field->selecting = false;
-	else if (!field->selecting) {
+	else if (!field->selecting && !field->keeps_selection) {
 		field->anchor = 0;
 		field->caret = field->length;
 	}
+	field->keeps_selection = false;
 	reset_caret(field);
 }
 
@@ -682,7 +748,7 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	if (!field->enabled) inner.opacity *= DISABLED_OPACITY;
 
 	FocusPreferences colors = {0};
-	if (focused) colors = focus_get_preferences();
+	if (focused) colors = focus_get_preferences(ctx->dark);
 	float caret_x = origin + (layout ? text_layout_get_x(layout, field->caret) : 0);
 	if (active) {
 		float start = layout && field->mark_length ? origin + text_layout_get_x(layout, field->mark_start) : caret_x;
@@ -696,7 +762,7 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	TextSpan spans[SPAN_COUNT];
 	if (focused && layout && has_selection(field)) {
 		SDL_Color color = field->selection_color.a ? field->selection_color : colors.selection_color;
-		if (!active) color = (SDL_Color){220, 220, 220, 255};
+		if (!active) color = COLOR_UNEMPHASIZED_SELECTION;
 		int count = text_layout_get_spans(layout, get_start(field), get_end(field), spans, SPAN_COUNT);
 		for (int i = 0; i < count; i++) {
 			SDL_FRect rect = {origin + spans[i].left, top, spans[i].right - spans[i].left, line_height};
@@ -750,6 +816,10 @@ static void SDLCALL deinit_view(View *view) {
 
 void text_field_deinit(TextField *field) {
 	if (!field) return;
+	if (edited == field) {
+		if (edit_menu && edit_menu->is_open) menu_cancel_tracking();
+		edited = NULL;
+	}
 	label_deinit(&field->label);
 	destroy_history(field);
 	if (field->capacity) SDL_free((char *)field->text);
@@ -763,7 +833,8 @@ static bool SDLCALL can_focus(const View *view) {
 
 bool text_field_init(TextField *field, const char *text) {
 	*field = (TextField){
-		.enabled = true, .placeholder_color = {0, 0, 0, 127}, .border_color = {0, 0, 0, 38}, .caret_alpha = 1
+		.enabled = true, .placeholder_color = COLOR_PLACEHOLDER_TEXT,
+		.border_color = color_create_dynamic((SDL_Color){0, 0, 0, 38}, (SDL_Color){255, 255, 255, 25}), .caret_alpha = 1
 	};
 	View *base = &field->base;
 	view_init(base);
@@ -773,7 +844,7 @@ bool text_field_init(TextField *field, const char *text) {
 	base->padding = (EdgeInset){.top = PADDING_Y, .bottom = PADDING_Y, .left = PADDING_X, .right = PADDING_X};
 	base->min_height = MIN_HEIGHT;
 	base->corner_radius = (CornerRadii){CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS};
-	base->background_color = (SDL_Color){255, 255, 255, 250};
+	base->background_color = color_create_dynamic((SDL_Color){255, 255, 255, 250}, (SDL_Color){22, 22, 22, 217});
 	base->focus_rule = FOCUS_ALWAYS;
 	base->fitting_size = fitting_size;
 	base->get_min_width = get_min_width;
@@ -781,12 +852,13 @@ bool text_field_init(TextField *field, const char *text) {
 	base->update = update;
 	base->handle_pointer = handle_pointer;
 	base->handle_key = handle_key;
+	base->menu_for_event = menu_for_event;
 	base->handle_text = handle_text;
 	base->focus_changed = focus_changed;
 	base->deinit = deinit_view;
 	label_init(&field->label, NULL);
 	label_set_font(&field->label, FONT_SIZE, FONT_WEIGHT_REGULAR);
-	field->label.text_color = (SDL_Color){0, 0, 0, 216};
+	field->label.text_color = COLOR_LABEL;
 	field->label.max_lines = 1;
 	if (reserve(field, 0)) return text_field_set_text(field, text);
 	field->text = "";

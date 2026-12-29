@@ -51,3 +51,16 @@ SDL_FColor color_to_p3(SDL_FColor color) {
 		to_encoded(0.0170827f * red + 0.0723974f * green + 0.9105199f * blue), color.a
 	};
 }
+
+static const Material dynamic_materials[MATERIAL_KIND_COUNT]; // 只使用地址
+
+const Material *material_get_dynamic(MaterialKind kind) {
+	return &dynamic_materials[(int)kind < 0 || kind >= MATERIAL_KIND_COUNT ? MATERIAL_MENU : kind];
+}
+
+const Material *material_resolve(const Material *material, bool dark) {
+	for (int i = 0; i < MATERIAL_KIND_COUNT; i++) {
+		if (material == &dynamic_materials[i]) return material_get((MaterialKind)i, dark);
+	}
+	return material;
+}

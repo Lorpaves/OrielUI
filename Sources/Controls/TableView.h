@@ -50,6 +50,9 @@ typedef struct TableView {
 	int selected_row; // 没有时为 -1，用 table_view_select 修改。选择了多行时为其中一行
 	// 用户改变选择后调用，再次点击同一行时也会调用。row 为点击的行，选择多行时它可能刚刚取消选择。
 	void SDLCALL (*on_select)(TableView *table, int row);
+	// 设置 base.menu 后，右键点击时弹出，与 NSTableView 相同：clicked_row 为点击的行，在菜单的 needs_update 和 action 中使用，
+	// 不会改变选择，点在空白处时为 -1。菜单打开时，这一行有边框。
+	int clicked_row;
 	SDL_Color selected_color;
 	float selected_corner_radius;
 

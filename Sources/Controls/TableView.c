@@ -1,4 +1,5 @@
 #include "TableView.h"
+#include "Menu.h"
 #include "View/Focus.h"
 #include "Foundation/utils.h"
 
@@ -625,17 +626,30 @@ static bool is_under_header(const TableView *table, float y) {
 	return y >= top && y < top + header->height;
 }
 
+// y 处可以选择的行，在行之间、标题或空白处时返回 -1。
+static int find_row_at(const TableView *table, float y) {
+	if (!table->loaded || !table->count) return -1;
+	double offset = (double)(y - table->base.y - table->base.padding.top) + (double)scroll_view_get_offset(&table->scroll).y;
+	int row = find_row(table, offset);
+	double distance = offset - get_row_offset(table, row);
+	if (distance < 0 || distance >= (double)get_row_height(table, row)) return -1;
+	return is_header(table, row) || is_under_header(table, y) ? -1 : row;
+}
+
+static Menu *SDLCALL menu_for_event(View *view, PointerEvent *event) {
+	TableView *table = TO_VIEW(view, TableView);
+	table->clicked_row = find_row_at(table, event->y);
+	return view->menu;
+}
+
 static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
 	TableView *table = TO_VIEW(view, TableView);
 	table->handle_scroll(view, event);
 	if (event->phase != POINTER_DOWN || !event->over || event->handled || !table->allows_selection || !table->loaded || !table->count) return;
-	double offset = (double)(event->y - view->y - view->padding.top) + (double)scroll_view_get_offset(&table->scroll).y;
-	int row = find_row(table, offset);
-	double distance = offset - get_row_offset(table, row);
 	event->handled = event->focus = true;
 	event->target = view;
-	if (distance < 0 || distance >= (double)get_row_height(table, row)) return; // 行之间或末尾的空白
-	if (is_header(table, row) || is_under_header(table, event->y)) return;
+	int row = find_row_at(table, event->y);
+	if (row < 0) return;
 	bool multiple = table->allows_multiple_selection;
 	if (multiple && event->mod & SDL_KMOD_SHIFT) {
 		event->changed |= select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row);
@@ -720,13 +734,21 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	SDL_FPoint shift = animation_get_shift(view);
 	float offset = SDL_roundf(scroll_view_get_offset(&table->scroll).y * ctx->scale) / ctx->scale;
 	float_header(table, view->y - shift.y + offset);
-	if (!table->selected_color.a) return true;
+	bool outlined = view->menu && view->menu->is_open && view->menu->view == view && table->clicked_row >= 0;
+	if (!table->selected_color.a && !outlined) return true;
 	ViewDrawContext inner = *ctx;
 	inner.offset_x += shift.x;
 	inner.offset_y += shift.y - offset;
 	for (int i = 0; i < table->cell_count; i++) {
 		const TableCell *cell = &table->cells[i];
-		if (cell->row >= 0 && table_view_is_selected(table, cell->row) && !draw_selection(table, cell, &inner)) return false;
+		if (cell->row >= 0 && table->selected_color.a && table_view_is_selected(table, cell->row) && !draw_selection(table, cell, &inner)) return false;
+		if (!outlined || cell->row != table->clicked_row) continue;
+		float radius = table->selected_corner_radius;
+		const View outline = {
+			.x = cell->view->x + 1, .y = cell->view->y + 1, .width = cell->view->width - 2, .height = cell->view->height - 2, .opacity = 1,
+			.corner_radius = {radius, radius, radius, radius}, .border = {.width = 2, .color = COLOR_ACCENT}
+		};
+		if (!view_draw_background(&outline, &inner)) return false;
 	}
 	return true;
 }
@@ -854,13 +876,14 @@ void table_view_init(TableView *table) {
 		.row_height = 44, .estimated_row_height = 44, .allows_selection = true, .selected_row = -1,
 		.row_transition = TRANSITION_OPACITY, .showing_row = -1, .pending = {.row = -1},
 		.floating = -1, .anchor_row = -1, .lead_row = -1, .acted_row = -1,
-		.selected_color = {0, 122, 255, 46}, .selected_corner_radius = 6
+		.selected_color = color_create_dynamic((SDL_Color){0, 122, 255, 46}, (SDL_Color){0, 145, 255, 90}), .selected_corner_radius = 6, .clicked_row = -1
 	};
 	scroll_view_init(&table->scroll);
 	View *base = &table->base;
 	table->handle_scroll = base->handle_pointer;
 	base->handle_pointer = handle_pointer;
 	base->handle_key = handle_key;
+	base->menu_for_event = menu_for_event;
 	base->focus_rule = FOCUS_ALWAYS;
 	base->shows_focus_ring = false; // 选中的行已经表示了焦点
 	base->draw_content = draw_content;

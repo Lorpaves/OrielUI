@@ -7,6 +7,7 @@ typedef struct TextField TextField;
 // 单行输入框。默认外观、光标和键盘操作与 macOS 的输入框一致，支持输入法、复制粘贴和撤销。
 // 大小、背景、圆角直接修改 base，默认占满可用的宽度。字体和文字颜色修改 label，它只用来绘制，text 由输入框管理。
 // 点击或按 Tab 后开始输入，也可以用 focus_set 主动设置。
+// 右键菜单默认为剪切、拷贝、粘贴和全选，设置 base.menu 后使用自己的。
 typedef struct TextField {
 	View base;
 	Label label;
@@ -28,6 +29,7 @@ typedef struct TextField {
 	float scroll;          // 内容比输入框长时，向左移动的距离
 
 	bool selecting;        // 正在用鼠标选择
+	bool keeps_selection;  // 这次获得焦点时不全选
 	int clicks;            // 双击按词选择，三击全选
 	size_t word_start, word_end; // 双击选中的词，拖动时始终包括它
 	float pointer_x;

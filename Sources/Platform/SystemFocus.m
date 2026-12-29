@@ -12,13 +12,15 @@ static SDL_Color to_color(NSColor *color) {
 	};
 }
 
-FocusPreferences focus_get_preferences(void) {
+FocusPreferences focus_get_preferences(bool dark) {
 	@autoreleasepool {
 		__block FocusPreferences result = {.keyboard_navigation = NSApplication.sharedApplication.fullKeyboardAccessEnabled};
-		[[NSAppearance appearanceNamed:NSAppearanceNameAqua] performAsCurrentDrawingAppearance:^{
+		[[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua] performAsCurrentDrawingAppearance:^{
 			result.ring_color = to_color(NSColor.keyboardFocusIndicatorColor);
 			result.caret_color = to_color(NSColor.textInsertionPointColor);
 			result.selection_color = to_color(NSColor.selectedTextBackgroundColor);
+			result.accent_color = to_color(NSColor.controlAccentColor);
+			result.selected_content_color = to_color(NSColor.selectedContentBackgroundColor);
 		}];
 		return result;
 	}

@@ -7,6 +7,7 @@
 #include "Graphics/Glass.h"
 #include "Graphics/Gradient.h"
 #include "Graphics/Material.h"
+#include "Graphics/SystemColor.h"
 #include <stddef.h>
 
 // 控件和 View 之间的转换：AS_VIEW(button) 得到其中的 View，TO_VIEW(view, Button) 反过来。
@@ -27,6 +28,7 @@
 typedef struct View View;
 typedef struct Renderer Renderer;
 typedef struct Path Path;
+typedef struct Menu Menu;
 
 // 同一棵树的所有节点共用本次绘制的资源和屏幕缩放比例。
 typedef struct ViewDrawContext {
@@ -38,6 +40,7 @@ typedef struct ViewDrawContext {
 	SDL_Rect clip;  // 可见区域，单位为物理像素
 	SDL_Rect limit; // 当前画布的范围，clip 可能比它大
 	bool transformed; // 位于旋转或缩放过的视图之内
+	bool dark;        // 当前视图为深色外观，用 color_resolve 换算动态颜色。view_draw_* 会自动处理
 	Uint32 mask;    // 圆角裁剪，指向 RenderList.clips，0 表示没有
 	// 现在的坐标怎样换算到窗口中的物理像素，依次为 x、y 方向的单位向量和原点。旋转和缩放过的视图中，毛玻璃按它取景。
 	SDL_FPoint to_window[3];
@@ -89,6 +92,13 @@ typedef struct {
 	float top_left, top_right, bottom_left, bottom_right;
 } CornerRadii;
 
+// 与 NSView 的 appearance 相同。
+typedef enum Appearance {
+	APPEARANCE_INHERIT, // 与父视图相同，最外层的视图跟随系统
+	APPEARANCE_LIGHT,
+	APPEARANCE_DARK
+} Appearance;
+
 typedef enum PointerPhase {
 	POINTER_MOVED,
 	POINTER_DOWN,
@@ -102,6 +112,7 @@ typedef struct PointerEvent {
 	bool held;    // 左键仍然按住
 	bool over;    // 落在 view 或它的子视图上，没有被裁剪或挡住，也没有被子视图处理
 	int clicks;   // 按下时，在同一位置连续点击的次数
+	bool right;   // 右键。只发送给 right_mouse_down、menu_for_event 和正在显示的菜单
 	SDL_Keymod mod;
 	Uint64 time;  // 纳秒，与 view_update 的 now 同一时间轴
 
@@ -207,6 +218,9 @@ typedef struct View {
 	SizingRule sizing_rule_horizontal, sizing_rule_vertical;
 	enum Axis axis;
 
+	// 外观，包括全部子视图。动态颜色（见 SystemColor.h）、动态材质和液态玻璃随它变化，系统切换后立即重新绘制。
+	// 颜色都写死为浅色的程序，把最外层的视图设为 APPEARANCE_LIGHT。
+	Appearance appearance;
 	SDL_Color background_color;
 	const Gradient *background_gradient; // 借用，可以由多个视图共用。设置后代替 background_color
 	// 毛玻璃：模糊后面已经画好的内容，画在 background_color 和渐变的下面，它们一般留空。借用，一般用 material_get 得到。
@@ -220,6 +234,9 @@ typedef struct View {
 	// 与 NSView 的 hidden 相同，包括全部子视图：不显示，不响应点击和键盘，排列子视图时也不占位置（与 NSStackView 相同）。
 	// 改变后需要 view_set_needs_layout。不能带动画，需要淡出时先改变 opacity，在 animation_on_complete 中隐藏。
 	bool hidden;
+	// 不参与父视图的排列，占满父视图，里面的位置由自己的 layout_subviews 决定，相当于 NSStackView 中不在 arrangedSubviews 的子视图。
+	// 添加到最外层时，最先收到按键。用于菜单等盖在上面的内容。
+	bool floating;
 	float opacity;          // 当前节点及全部子视图作为整体的透明度，view_init 默认设为 1。为 0 时仍然响应点击和键盘
 	bool clip_to_bounds;    // 将内容和子视图裁剪到边框以内（含圆角），默认 false
 	// 按任意形状裁剪整个视图，包括背景、边框和子视图，也不响应形状以外的点击。阴影按裁剪后的形状。
@@ -252,6 +269,7 @@ typedef struct View {
 	bool shows_focus_ring;  // 有焦点时在边缘外显示焦点框，view_init 默认开启。关闭后仍然可以获得焦点
 	AttachmentState attachment;
 
+	// 内容的大小。返回负数时按子视图计算，与没有设置时相同。get_min_width 和 get_min_height 也一样。
 	Size SDLCALL (*fitting_size)(View* view, float width, float height);
 	float SDLCALL (*get_min_width)(View *view);
 	float SDLCALL (*get_min_height)(View *view);
@@ -273,6 +291,13 @@ typedef struct View {
 	//	View *hit = view_default_hit_test(view, point);
 	//	return hit == view ? NULL : hit;
 	View *SDLCALL (*hit_test)(View *view, SDL_FPoint point);
+	// 与 NSView 的 menu 相同，在自己或子视图上点右键时弹出，macOS 上包括按住 Control 点击。里面的视图没有菜单时使用外层的。
+	// 用 menu_create 创建，见 Menu.h。借用，可以由多个视图共用。
+	Menu *menu;
+	// 与 menuForEvent: 相同，设置后代替 menu，可以根据点击的位置返回不同的菜单，返回 NULL 时使用外层的。
+	Menu *SDLCALL (*menu_for_event)(View *view, PointerEvent *event);
+	// 与 rightMouseDown: 相同，自己处理右键时设置 event->handled，就不会弹出菜单。
+	void SDLCALL (*right_mouse_down)(View *view, PointerEvent *event);
 	// 每次指针事件都会调用，包括指针不在 view 上时，这样才能结束之前的按下或悬停。
 	void SDLCALL (*handle_pointer)(View *view, PointerEvent *event);
 	void SDLCALL (*handle_key)(View *view, KeyEvent *event);
@@ -345,6 +370,10 @@ bool view_dismiss_subview(View *subview);
 SDL_FPoint view_to_local(const View *view, SDL_FPoint point);
 SDL_FPoint view_to_local_delta(const View *view, SDL_FPoint delta);
 
+// view 中的位置换算到最外层的视图，也就是窗口中的位置，以及反过来。包括滚动、旋转和缩放，与 convertPoint:toView: 相同。
+SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point);
+SDL_FPoint view_convert_from_root(const View *view, SDL_FPoint point);
+
 // MARK: ---Window---
 // 1 个逻辑单位等于多少窗口坐标。macOS 和 Wayland 的窗口坐标就是逻辑坐标，总是 1。
 // Windows 和 X11 的窗口坐标是物理像素，等于系统的缩放比例，如 150% 时为 1.5。
@@ -358,9 +387,12 @@ bool view_fit_window(View *root, SDL_Window *window);
 // 不会重新布局，点击回调里改变了文字或大小时，由调用方执行 view_layout。
 bool view_handle_event(View *root, const SDL_Event *event);
 bool view_contains(const View *view, SDL_FPoint point); // point 与 view 的 x、y 使用同一坐标
+bool view_is_dark(const View *view); // 与 NSView 的 effectiveAppearance 相同，是否为深色
 bool view_is_hidden(const View *view); // 自己隐藏、缩放为 0 或所在的文字没有显示，不响应任何事件
 // point 处响应点击和滚动的视图，没有时返回 NULL。point 使用 view 的父视图的坐标，view 为最外层时就是窗口中的位置。
 View *view_hit_test(View *view, SDL_FPoint point);
+// 由 Menu.c 设置，View 不需要知道菜单怎样显示。point 为最外层视图中的位置，menu 为 NULL 时关闭正在显示的菜单。
+void view_set_menu_presenter(void SDLCALL (*present)(Menu *menu, View *view, SDL_FPoint point));
 // 没有设置 hit_test 时的做法，相当于 [super hitTest:]：最上面的子视图优先，都没有时为自己。
 // 只响应 view 的范围以内，子视图超出的部分即使显示出来也点不到。
 View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point);

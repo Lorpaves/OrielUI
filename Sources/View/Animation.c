@@ -116,6 +116,7 @@ typedef struct GradientField {
 struct AnimatableList {
 	AnimatableField fields[MAX_FIELDS];
 	int count, size; // size 为占用的 float 个数，颜色占 4 个
+	bool dark;       // 动态颜色使用深色的数值
 	bool layout[MAX_FLOATS]; // 每个 float 是否与布局有关
 	const ViewAnimator *animator;
 	GradientField gradients[MAX_GRADIENTS]; // fields 指向其中的数值，所以 AnimatableList 不能复制
@@ -198,6 +199,7 @@ void animatable_add_gradient(AnimatableList *list, const Gradient **slot, SDL_Co
 static void list_fields(View *view, AnimatableList *list) {
 	list->count = list->size = list->gradient_count = 0;
 	list->animator = view->animator;
+	list->dark = view_is_dark(view);
 	add_field(list, (AnimatableField){.number = &view->x, .layout = true});
 	add_field(list, (AnimatableField){.number = &view->y, .layout = true});
 	animatable_add_layout_number(list, &view->width);
@@ -270,7 +272,8 @@ static SDL_Color decode_color(const float in[4]) {
 		c = c <= 0.0031308f ? c * 12.92f : 1.055f * SDL_powf(c, 1 / 2.4f) - 0.055f;
 		bytes[i] = (Uint8)SDL_lroundf(SDL_clamp(c, 0.0f, 1.0f) * 255);
 	}
-	return (SDL_Color){bytes[0], bytes[1], bytes[2], (Uint8)SDL_lroundf(alpha * 255)};
+	SDL_Color color = {bytes[0], bytes[1], bytes[2], (Uint8)SDL_lroundf(alpha * 255)};
+	return color_is_dynamic(color) ? (SDL_Color){0} : color; // 几乎透明，正好与动态颜色相同
 }
 
 static void encode_fields(const AnimatableList *list, float *out) {
@@ -283,7 +286,7 @@ static void encode_fields(const AnimatableList *list, float *out) {
 		} else {
 			// 渐变中有很多重复的颜色，不必每次重新计算。
 			if (last && SDL_memcmp(last, field->color, sizeof *last) == 0) SDL_memcpy(out, last_out, 4 * sizeof *out);
-			else encode_color(*field->color, out);
+			else encode_color(color_resolve(*field->color, list->dark), out);
 			last = field->color;
 			last_out = out;
 		}
@@ -914,7 +917,7 @@ static void present_view(View *view, SDL_FPoint shift) {
 					SDL_memcpy(saved, field->color, sizeof *field->color);
 					if (residual[0] != 0 || residual[1] != 0 || residual[2] != 0 || residual[3] != 0) {
 						float value[4];
-						encode_color(*field->color, value);
+						encode_color(color_resolve(*field->color, list.dark), value);
 						for (int j = 0; j < 4; j++) value[j] += residual[j];
 						*field->color = decode_color(value);
 					}

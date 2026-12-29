@@ -7,9 +7,9 @@ static bool layout_subviews(View *view, LayoutStep step) {
 	return view->layout_subviews && view->layout_subviews(view, step);
 }
 
-// 与 NSStackView 相同，隐藏的子视图不占位置，也不需要布局。
+// 与 NSStackView 相同，隐藏的和盖在上面的子视图不占位置。
 static View *skip_hidden(View *view) {
-	while (view && view->hidden) view = view->next_sibling;
+	while (view && (view->hidden || view->floating)) view = view->next_sibling;
 	return view;
 }
 
@@ -84,8 +84,8 @@ void view_fit_width(View *view) {
 
 	View *subview= first_shown(view);
 	int child_count;
-	if (view->fitting_size) {
-		Size view_size = view->fitting_size(view, FLT_MAX, FLT_MAX);
+	Size view_size = view->fitting_size ? view->fitting_size(view, FLT_MAX, FLT_MAX) : (Size){-1, -1};
+	if (view_size.width >= 0) {
 		content_width += view_size.width;
 		content_min_width += view_size.width;
 	} else if (subview) {
@@ -115,7 +115,8 @@ void view_fit_width(View *view) {
 	// if it's a label, it needs to have a min width.
 	// NEW: to expand view's capbility, I add this min width function to each view.
 	if (view->get_min_width) {
-		content_min_width = view->get_min_width(view);
+		float own = view->get_min_width(view);
+		if (own >= 0) content_min_width = own;
 	}
 	if (scrolls_horizontally(view)) content_min_width = 0;
 	float padding_horizontal = view->padding.left + view->padding.right;
@@ -312,13 +313,9 @@ static void measure_height(View *view) {
 	// calculate view's content height and min content height
 	float content_height = 0;
 	float content_min_height = 0;
-	if (view->fitting_size) {
-			// this is the only view and we need call fit size;
-			Size fitting_size = view->fitting_size(
-					view, 
-					maxf(0, view->width - view->padding.left - view->padding.right), 
-					FLT_MAX
-			);
+	Size fitting_size = {-1, -1};
+	if (view->fitting_size) fitting_size = view->fitting_size(view, maxf(0, view->width - view->padding.left - view->padding.right), FLT_MAX);
+	if (fitting_size.height >= 0) {
 			content_height = fitting_size.height;
 			content_min_height = fitting_size.height;
 	} else {
@@ -355,7 +352,8 @@ static void measure_height(View *view) {
 		}
 	}
 	if (view->get_min_height) {
-		content_min_height = view->get_min_height(view);
+		float own = view->get_min_height(view);
+		if (own >= 0) content_min_height = own;
 	}
 	if (scrolls_vertically(view)) content_min_height = 0;
 	content_height += (view->padding.top + view->padding.bottom);
@@ -637,6 +635,11 @@ void view_layout(View *view) {
 
 	// 6. align views from top to bottom
 	view_align_view(view);
+
+	// 7. 盖在上面的内容占满整个视图
+	for (View *child = view->first_child; child; child = child->next_sibling) {
+		if (child->floating && !child->hidden) view_layout_in(child, (SDL_FRect){view->x, view->y, view->width, view->height});
+	}
 }
 
 void view_layout_in(View *view, SDL_FRect frame) {

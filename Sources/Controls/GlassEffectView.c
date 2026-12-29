@@ -1,16 +1,21 @@
 #include "GlassEffectView.h"
 #include <stdlib.h>
 
+static void resolve_effect(GlassEffectView *glass) {
+	glass->shown = glass_resolve(glass->effect);
+	glass->shown.dark |= view_is_dark(&glass->base);
+	glass->shown.tint_color = color_resolve(glass->effect.tint_color, glass->shown.dark);
+}
+
 static void SDLCALL animatable(View *view, AnimatableList *list) {
 	GlassEffectView *glass = TO_VIEW(view, GlassEffectView);
-	glass->shown = glass_resolve(glass->effect);
+	resolve_effect(glass);
 	animatable_add_color(list, &glass->shown.tint_color);
 	animatable_add_number(list, &glass->shown.tint_amount);
 }
 
 static void SDLCALL prepare_draw(View *view) {
-	GlassEffectView *glass = TO_VIEW(view, GlassEffectView);
-	glass->shown = glass_resolve(glass->effect);
+	resolve_effect(TO_VIEW(view, GlassEffectView));
 }
 
 static void SDLCALL handle_pointer(View *view, PointerEvent *event) {

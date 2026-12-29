@@ -286,7 +286,7 @@ bool attributed_label_set_font(AttributedLabel *label, float size, FontWeight we
 }
 
 void attributed_label_init(AttributedLabel *label, AttributedText *text) {
-	*label = (AttributedLabel){.text = text, .text_color = {0, 0, 0, 255}, .link_color = {0, 104, 218, 255}};
+	*label = (AttributedLabel){.text = text, .text_color = COLOR_TEXT, .link_color = COLOR_LINK};
 	View *base = &label->base;
 	view_init(base);
 	attributed_label_set_font(label, 16, FONT_WEIGHT_REGULAR);

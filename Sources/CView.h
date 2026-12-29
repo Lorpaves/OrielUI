@@ -14,6 +14,7 @@
 #include "Controls/GlassEffectView.h"
 #include "Controls/Image.h"
 #include "Controls/Label.h"
+#include "Controls/Menu.h"
 #include "Controls/ScrollView.h"
 #include "Controls/Shape.h"
 #include "Controls/TableView.h"
@@ -29,3 +30,4 @@
 #include "Graphics/Material.h"
 #include "Graphics/Path.h"
 #include "Graphics/Renderer.h"
+#include "Graphics/SystemColor.h"

@@ -30,6 +30,11 @@ void view_init(View *view) {
 	};
 }
 
+bool view_is_dark(const View *view) {
+	while (view && view->appearance == APPEARANCE_INHERIT) view = view->parent;
+	return view ? view->appearance == APPEARANCE_DARK : SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK;
+}
+
 // 0.  make sure it's parent must be `self`.
 // 1. check the subview's position: head, tail or in the middle
 // 2. head:  check if it's only child of it's parent.
@@ -284,6 +289,28 @@ View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point) {
 		if (hit) return hit;
 	}
 	return view;
+}
+
+SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point) {
+	for (; view; view = view->parent) {
+		SDL_FPoint center = {view->x + view->width / 2, view->y + view->height / 2};
+		SDL_FPoint delta = view_to_parent_delta(view, (SDL_FPoint){point.x - center.x, point.y - center.y}), shift = view->attachment.shift;
+		point = (SDL_FPoint){center.x + delta.x + shift.x, center.y + delta.y + shift.y};
+		if (!view->parent || !view->parent->scrolling) continue;
+		SDL_FPoint offset = view->parent->scrolling->get_offset(view->parent);
+		point.x -= offset.x;
+		point.y -= offset.y;
+	}
+	return point;
+}
+
+SDL_FPoint view_convert_from_root(const View *view, SDL_FPoint point) {
+	if (view->parent) {
+		point = view_convert_from_root(view->parent, point);
+		SDL_FPoint offset = view->parent->scrolling ? view->parent->scrolling->get_offset(view->parent) : (SDL_FPoint){0}, shift = view->attachment.shift;
+		point = (SDL_FPoint){point.x + offset.x - shift.x, point.y + offset.y - shift.y};
+	}
+	return view_to_local(view, point);
 }
 
 View *view_hit_test(View *view, SDL_FPoint point) {

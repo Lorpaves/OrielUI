@@ -18,7 +18,7 @@ typedef struct Shape {
 	// 否则 path 的坐标从视图的左上角算起，不缩放。
 	SDL_FRect view_box;
 
-	SDL_Color fill_color; // 默认黑色
+	SDL_Color fill_color; // 默认黑色，深色外观为白色
 	// 渐变，设置后代替上面的颜色。借用，可以由多个视图共用，start 和 end 相对于视图的大小。
 	const Gradient *fill_gradient;
 	bool even_odd;        // 重叠奇数次的部分才填充，默认重叠的部分都填充

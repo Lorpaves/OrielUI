@@ -10,6 +10,20 @@ typedef enum ImageFit {
 	IMAGE_FIT_FILL     // 拉伸铺满，不保持比例
 } ImageFit;
 
+// 与 NSImage 的 resizingMode 相同，中间的部分怎样填满。
+typedef enum ImageResizingMode {
+	IMAGE_RESIZING_STRETCH, // 拉伸
+	IMAGE_RESIZING_TILE     // 平铺，从左上角开始重复，最后一块裁掉多余的部分
+} ImageResizingMode;
+
+// 平铺用的图片，由 Image 管理。
+typedef struct ImageTiles {
+	SDL_Surface *surface;
+	SDL_PropertiesID source; // 从哪一张图片得到
+	ImageAxis columns, rows;
+	bool used;
+} ImageTiles;
+
 // 切换图片的动画。途中又切换时，正在消失的可能不止一张，超出时去掉最早的。
 enum { IMAGE_FADE_COUNT = 4 };
 
@@ -31,9 +45,17 @@ typedef struct Image {
 	// 在动画中替换时淡入淡出，动图播放到下一帧不算。
 	SDL_Surface *surface;
 	ImageFit fit;
+	// 九宫格，与 NSImage 的 capInsets 相同：四边各留出多少保持原样，只有中间拉伸或平铺，适合聊天气泡和带花纹的边框。
+	// 单位与 natural_width 相同。设置了它或者使用平铺时，总是铺满内容区，不使用 fit。
+	// 这时如果有子视图，大小由子视图和 padding 决定，气泡会随里面的文字变大：
+	//
+	//	bubble->cap_insets = (EdgeInset){.top = 16, .bottom = 16, .left = 20, .right = 20};
+	//	view_add_subview(&bubble->base, &label->base);
+	EdgeInset cap_insets;
+	ImageResizingMode resizing_mode;
 	// 单色图标：只使用图片的不透明度，颜色全部换成 tint_color，可以带动画。
 	bool tinted;
-	SDL_Color tint_color; // 默认黑色
+	SDL_Color tint_color; // 默认黑色，深色外观为白色
 	int natural_width, natural_height; // 原图尺寸，用于排版。为 0 时使用 surface 的尺寸
 
 	// 动图由 view_update 推进，每次只解码一帧。静态图片为 NULL，播放完毕后也会变为 NULL。
@@ -43,6 +65,7 @@ typedef struct Image {
 	Uint64 next_frame_time; // 0 表示尚未开始计时
 
 	ImageFade fade;
+	ImageTiles tiles[IMAGE_FADE_COUNT + 1];
 } Image;
 
 // 支持 PNG、JPEG、WebP、AVIF、GIF、TIFF、SVG 等 SDL_image 能解码的格式。

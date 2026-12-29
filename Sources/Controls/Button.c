@@ -40,7 +40,9 @@ static bool SDLCALL button_draw(const View *view, ViewDrawContext *ctx) {
 static void update_glass(Button *button) {
 	if (button->bezel_style != BEZEL_STYLE_GLASS) return;
 	button->shown_glass = glass_resolve(button->glass);
-	button->label.text_color = button->content_tint_color.a ? button->content_tint_color : glass_get_content_color(&button->glass);
+	button->shown_glass.dark |= view_is_dark(&button->base);
+	button->shown_glass.tint_color = color_resolve(button->glass.tint_color, button->shown_glass.dark);
+	button->label.text_color = button->content_tint_color.a ? button->content_tint_color : glass_get_content_color(&button->shown_glass);
 }
 
 static void SDLCALL prepare_draw(View *view) {
@@ -60,7 +62,7 @@ static void update_press(Button *button, SDL_FPoint point) {
 	bool pressed = button->bezel_style == BEZEL_STYLE_GLASS && (button->pressed || button->flash_end);
 	if (pressed == button->glass_pressed) return;
 	button->glass_pressed = pressed;
-	view_press_glass(&button->base, pressed, point, button->glass.dark ? GLASS_PRESS_SHADE : -GLASS_PRESS_SHADE);
+	view_press_glass(&button->base, pressed, point, button->glass.dark || view_is_dark(&button->base) ? GLASS_PRESS_SHADE : -GLASS_PRESS_SHADE);
 }
 
 static SDL_FPoint get_center(const View *view) {
@@ -133,10 +135,10 @@ void button_set_bezel_style(Button *button, BezelStyle style) {
 	button->bezel_style = style;
 	base->corner_radius = (CornerRadii){radius, radius, radius, radius};
 	base->background_glass = glass ? &button->shown_glass : NULL;
-	base->background_color = glass ? (SDL_Color){0} : (SDL_Color){0, 0, 0, 20};
+	base->background_color = glass ? (SDL_Color){0} : COLOR_FILL;
 	base->glass_press = (GlassPress){0};
 	button->glass_pressed = false;
-	button->label.text_color = (SDL_Color){0, 0, 0, 216};
+	button->label.text_color = COLOR_LABEL;
 	update_glass(button);
 }
 
@@ -144,7 +146,7 @@ void button_init(Button *button, char *title) {
 	// 窗口没有激活时，第一次点击直接作用于按钮，而不只是激活窗口。应用自己的设置优先。
 	SDL_SetHintWithPriority(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1", SDL_HINT_DEFAULT);
 
-	*button = (Button){.enabled = true, .pressed_color = {0, 0, 0, 25}, .glass.tint_amount = GLASS_TINT_SYSTEM};
+	*button = (Button){.enabled = true, .pressed_color = COLOR_QUATERNARY_LABEL, .glass.tint_amount = GLASS_TINT_SYSTEM};
 	View *base = &button->base;
 	view_init(base);
 	base->get_opacity = get_opacity;

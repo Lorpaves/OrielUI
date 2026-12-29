@@ -36,7 +36,7 @@ typedef struct ScrollView {
 	bool horizontal, vertical; // 允许滚动的方向，默认只有纵向
 	bool bounces;              // 到头后可以继续拉动并回弹，默认开启
 	bool shows_bars;           // 默认开启
-	SDL_Color bar_color;       // 默认为系统浅色外观的颜色，深色背景上可以换成浅色
+	SDL_Color bar_color;       // 默认随外观变化。外观为浅色但背景很深时，可以换成浅色
 
 	ScrollAxis x, y;
 	bool tracking;          // 正在响应当前手势，直到下一次手势开始
