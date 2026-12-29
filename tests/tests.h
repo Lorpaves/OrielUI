@@ -10,6 +10,7 @@
 #include "test_view_incremental.h"
 #include "test_table_view.h"
 #include "test_shape.h"
+#include "test_effect.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -61,6 +62,17 @@ void test(){
 	test_shape_animation();
 	test_gradient_mesh();
 	test_shape_gradient_animation();
+	test_shadow_blur();
+	test_content_shadow();
+	test_path_contains();
+	test_clip_path_events();
+	test_conic_animation();
+	test_glass();
+	test_overlay_events();
+	test_hidden();
+	test_glass_values();
+	test_glass_tint();
+	test_glass_effect_view();
 	test_button_in_scroll();
 	test_button_draw();
 	test_focus_order();

@@ -960,9 +960,14 @@ static void test_button_click(void) {
 	button.enabled = false;
 	assert(press_and_release(&root, &clicks, inside, NULL, 0) == 0);
 	button.enabled = true;
-	button.base.opacity = 0;
+	button.base.hidden = true;
 	assert(press_and_release(&root, &clicks, inside, NULL, 0) == 0);
+	button.base.hidden = false;
+	// 与 NSView 相同，完全透明时仍然响应。
+	button.base.opacity = 0;
+	assert(press_and_release(&root, &clicks, inside, NULL, 0) == 1);
 	button.base.opacity = 1;
+	clicks = 0;
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 150, 120);
 	button.enabled = false;
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, 150, 120);
@@ -1155,8 +1160,11 @@ static void test_focus_order(void) {
 	buttons[1].enabled = true;
 	focus_set(&root, b);
 	group.opacity = 0;
-	assert(!focus_get(&root) && send_key(&root, SDLK_TAB, SDL_KMOD_LSHIFT, false) && focus_get(&root) == a);
+	assert(focus_get(&root) == b); // 完全透明时仍然接收
 	group.opacity = 1;
+	group.hidden = true;
+	assert(!focus_get(&root) && send_key(&root, SDLK_TAB, SDL_KMOD_LSHIFT, false) && focus_get(&root) == a);
+	group.hidden = false;
 
 	// 点击不改变焦点。
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, d->x + 5, d->y + 5);

@@ -22,6 +22,14 @@ typedef struct LineBlend {
 	float offsets[2], widths[2], natural_widths[2]; // 含义与 LinePlacement 相同
 } LineBlend;
 
+// 文字使用的渐变，area 为它的范围，包括 ctx 的 offset。
+typedef struct TextGradient {
+	const Gradient *gradient;
+	const Gradient *mixed; // 从一种类型变为另一种的途中，每种类型各一个，否则为 NULL
+	float weights[GRADIENT_TYPE_COUNT];
+	SDL_FRect area;
+} TextGradient;
+
 // 一行文字的绘制位置，单位均为物理像素。整数坐标让字形与像素对齐，避免笔画发虚。
 // 粗细变化的途中允许小数，否则每个字会来回跳动。
 typedef struct LinePlacement {
@@ -38,6 +46,7 @@ typedef struct LinePlacement {
 	int shift;         // SDL_ttf 为高出的笔画下移的距离
 	float scale;
 	SDL_FColor color;
+	const TextGradient *gradient; // 不为 NULL 时代替 color 的颜色
 	SDL_Rect clip;
 	Uint32 mask;
 } LinePlacement;
@@ -85,6 +94,79 @@ static float get_blended_x(const LinePlacement *line, const TTF_TextData *data, 
 		centers[i] = fit_glyph(blend->offsets[i] + end_x, end_width, blend->widths[i], blend->natural_widths[i]) + end_width / 2;
 	}
 	return centers[0] + (centers[1] - centers[0]) * blend->ratio - width / 2;
+}
+
+// 把 rect 分成小块，每个顶点为几种类型按比例混合的颜色。只在动画途中使用。
+static bool add_mixed_mesh(GradientMesh *mesh, const TextGradient *gradient, SDL_FRect rect) {
+	const float size = 6;
+	int columns = SDL_clamp((int)SDL_ceilf(rect.w / size), 1, 8), rows = SDL_clamp((int)SDL_ceilf(rect.h / size), 1, 8);
+	int count = mesh->count + columns * rows * 6;
+	if (count > mesh->capacity) {
+		GradientVertex *vertices = SDL_realloc(mesh->vertices, (size_t)count * 2 * sizeof *vertices);
+		if (!vertices) return false;
+		mesh->vertices = vertices;
+		mesh->capacity = count * 2;
+	}
+	GradientVertex grid[9][9];
+	for (int y = 0; y <= rows; y++) {
+		for (int x = 0; x <= columns; x++) {
+			GradientVertex *vertex = &grid[y][x];
+			vertex->pos = (SDL_FPoint){rect.x + rect.w * (float)x / (float)columns, rect.y + rect.h * (float)y / (float)rows};
+			SDL_FColor sum = {0};
+			for (int i = 0; i < GRADIENT_TYPE_COUNT; i++) {
+				if (gradient->weights[i] <= 0) continue;
+				SDL_FColor color = gradient_get_color(&gradient->mixed[i], gradient->area, vertex->pos);
+				float share = color.a * gradient->weights[i]; // 透明的颜色不影响混合的结果
+				sum = (SDL_FColor){sum.r + color.r * share, sum.g + color.g * share, sum.b + color.b * share, sum.a + share};
+			}
+			if (sum.a > 0) sum = (SDL_FColor){sum.r / sum.a, sum.g / sum.a, sum.b / sum.a, sum.a};
+			vertex->color = sum;
+		}
+	}
+	static const int order[6][2] = {{0, 0}, {1, 0}, {1, 1}, {1, 1}, {0, 1}, {0, 0}};
+	for (int y = 0; y < rows; y++) {
+		for (int x = 0; x < columns; x++) {
+			for (int i = 0; i < 6; i++) mesh->vertices[mesh->count++] = grid[y + order[i][1]][x + order[i][0]];
+		}
+	}
+	return true;
+}
+
+// 把从 first 开始的字形，换成按渐变着色的许多小三角形。每个字形原来为 6 个顶点。
+static bool apply_gradient(RenderList *list, Uint32 first, const TextGradient *gradient, float scale) {
+	Uint32 count = list->vertex_count - first;
+	TextVertex *glyphs = SDL_malloc(count * sizeof *glyphs);
+	if (!glyphs) return false;
+	SDL_memcpy(glyphs, list->vertices + first, count * sizeof *glyphs);
+	list->vertex_count = first;
+	GradientMesh mesh = {0};
+	bool ok = true;
+	for (Uint32 i = 0; ok && i + 6 <= count; i += 6) {
+		const TextVertex *low = &glyphs[i], *high = low; // 左上角和右下角
+		for (Uint32 k = i + 1; k < i + 6; k++) {
+			if (glyphs[k].pos.x + glyphs[k].pos.y < low->pos.x + low->pos.y) low = &glyphs[k];
+			if (glyphs[k].pos.x + glyphs[k].pos.y > high->pos.x + high->pos.y) high = &glyphs[k];
+		}
+		SDL_FRect rect = {low->pos.x, low->pos.y, high->pos.x - low->pos.x, high->pos.y - low->pos.y};
+		if (rect.w <= 0 || rect.h <= 0) continue;
+		mesh.count = 0;
+		ok = gradient->mixed ? add_mixed_mesh(&mesh, gradient, rect) : gradient_add_mesh(&mesh, gradient->gradient, rect, gradient->area, scale);
+		TextVertex *vertices = ok ? render_list_add_vertices(list, (Uint32)mesh.count) : NULL;
+		ok = ok && vertices;
+		for (int k = 0; ok && k < mesh.count; k++) {
+			const GradientVertex *vertex = &mesh.vertices[k];
+			vertices[k] = (TextVertex){
+				.pos = vertex->pos, .color = {vertex->color.r, vertex->color.g, vertex->color.b, vertex->color.a * low->color.a},
+				.uv = {
+					low->uv.x + (high->uv.x - low->uv.x) * (vertex->pos.x - rect.x) / rect.w,
+					low->uv.y + (high->uv.y - low->uv.y) * (vertex->pos.y - rect.y) / rect.h
+				}
+			};
+		}
+	}
+	SDL_free(mesh.vertices);
+	SDL_free(glyphs);
+	return ok;
 }
 
 // 将 SDL_ttf 索引展开成三角形顶点。xy 的 Y 轴向上，View 的 Y 轴向下。
@@ -138,8 +220,10 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 	}
 	SDL_FRect bounds = {(float)line->clip.x, (float)line->clip.y, (float)line->clip.w, (float)line->clip.h};
 	if (line->blend) bounds = get_vertex_bounds(vertices, count, line->scale); // 决定离屏纹理的大小，越小越好
+	// 彩色的 emoji 不使用渐变。
+	if (line->gradient && seq->image_type == TTF_IMAGE_ALPHA && !apply_gradient(list, first, line->gradient, line->scale)) return false;
 	return render_list_append(list, (DrawCommand){
-		.kind = line->blend ? DRAW_TEXT_ADD : DRAW_TEXT, .first = first, .count = count,
+		.kind = line->blend ? DRAW_TEXT_ADD : DRAW_TEXT, .first = first, .count = list->vertex_count - first,
 		.texture = seq->atlas_texture, .clip = line->clip, .mask = line->mask
 	}, bounds);
 }
@@ -269,6 +353,7 @@ typedef struct LineArea {
 	int baseline;
 	SDL_Rect clip;
 	bool fits;
+	const TextGradient *gradient;
 } LineArea;
 
 static bool is_changing_weight(const TextBlock *block, const View *view) {
@@ -456,6 +541,9 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 		} else {
 			SDL_Color c = get_text_color(block, style);
 			placement.color = (SDL_FColor){c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f * ctx->opacity};
+			// 单独指定了颜色的部分和链接不使用渐变。
+			placement.gradient = style->attributes & TEXT_COLOR || text_style_is_link(style) ? NULL : area.gradient;
+			if (placement.gradient) placement.color.a = ctx->opacity;
 			placement.baseline = baseline;
 			TTF_Text **texts = list->lines + next_text;
 			next_text += (Uint32)runs[i].text_count;
@@ -492,6 +580,10 @@ static bool draw_lines(const TextBlock *block, const View *view, const View *are
 	for (const View *moving = area == view ? view : NULL; moving; moving = moving->parent) moved += animation_get_shift(moving).x;
 	size_t bytes = SDL_strlen(block->text);
 	bool changed = !text_layout_matches(block->layout, block->attributed);
+	TextGradient gradient = {.gradient = block->gradient, .area = block->gradient_area};
+	gradient.area.x += ctx->offset_x;
+	gradient.area.y += ctx->offset_y;
+	gradient.mixed = animation_get_gradients(view, block->gradient, gradient.weights);
 	for (int i = 0; i < block->line_count; i++) {
 		const TextLine *line = &block->lines[i];
 		if (changed || line->start_index > bytes || line->length > bytes - line->start_index)
@@ -501,7 +593,7 @@ static bool draw_lines(const TextBlock *block, const View *view, const View *are
 			.left = left + line->indent, .width = width - line->indent - line->tail_indent,
 			.moved = moved, .grown = grown,
 			.baseline = (int)SDL_lroundf((start_y + line->y + line->ascent) * scale),
-			.clip = clip, .fits = block->height <= height + 0.5f
+			.clip = clip, .fits = block->height <= height + 0.5f, .gradient = block->gradient ? &gradient : NULL
 		};
 		// 动画改变大小的途中，文字已经按最终的大小换行，不裁剪。
 		if (resizing) place.clip = ctx->clip, place.fits = false;
@@ -533,6 +625,10 @@ static bool SDLCALL draw_scaled(const View *box, ViewDrawContext *ctx) {
 		block.on_run = scale_run;
 		block.context = text;
 	}
+	// 渐变相对于视图，换算到缩放之前。
+	float x = box->x + box->width / 2, y = box->y + box->height / 2;
+	SDL_FRect *shown = &block.gradient_area;
+	*shown = (SDL_FRect){x + (shown->x - x) / box->scale_x, y + (shown->y - y) / box->scale_y, shown->w / box->scale_x, shown->h / box->scale_y};
 	return draw_lines(&block, text->view, box, ctx);
 }
 
@@ -545,6 +641,9 @@ float text_block_get_scale(const TextBlock *block, const View *view) {
 bool text_block_draw(const TextBlock *block, const View *view, ViewDrawContext *ctx) {
 	if (!ctx->renderer->text_engine || !block->font) return SDL_SetError("Label needs a font and a GPU text engine");
 	if (!block->line_count) return true;
+	TextBlock own = *block;
+	own.gradient_area = (SDL_FRect){view->x, view->y, view->width, view->height};
+	block = &own;
 	float ratio = text_block_get_scale(block, view);
 	if (ratio == 1) return draw_lines(block, view, view, ctx);
 

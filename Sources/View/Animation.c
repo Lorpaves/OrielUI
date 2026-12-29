@@ -1,6 +1,7 @@
 #include "Animation.h"
 #include "Focus.h"
 #include "View.h"
+#include "ViewInternal.h"
 #include "Foundation/utils.h"
 
 // MARK: ---Curve---
@@ -89,8 +90,8 @@ float animation_get_progress(Animation animation, double seconds) {
 }
 
 // MARK: ---Field---
-// 一个渐变占用的 float：先是径向的比例、两种类型的起点和终点、每个颜色的位置，再是每个颜色。
-enum { GRADIENT_POINTS = 1, GRADIENT_GEOMETRY = GRADIENT_POINTS + 8 + GRADIENT_MAX_STOPS, GRADIENT_FLOATS = GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS * 4 };
+// 一个渐变占用的 float：先是每种类型的比例、每种类型的起点和终点、每个颜色的位置，再是每个颜色。
+enum { GRADIENT_POINTS = GRADIENT_TYPE_COUNT, GRADIENT_GEOMETRY = GRADIENT_POINTS + GRADIENT_TYPE_COUNT * 4 + GRADIENT_MAX_STOPS, GRADIENT_FLOATS = GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS * 4 };
 enum { MAX_GRADIENTS = 3 }; // 背景，以及视图自己登记的 2 个
 enum { MAX_FIELDS = 40 + MAX_GRADIENTS * (GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS), MAX_FLOATS = 96 + MAX_GRADIENTS * GRADIENT_FLOATS };
 
@@ -106,8 +107,9 @@ typedef struct GradientField {
 	const Gradient **source; // 视图中的指针
 	int start;               // 从第几个 float 开始
 	bool exists;             // 为假时是纯色
-	float radial;            // 0 为线性，1 为径向，途中两种各占一部分
-	SDL_FPoint points[2][2]; // 线性和径向各自的起点和终点，没有使用的一种沿用之前的
+	float weights[GRADIENT_TYPE_COUNT]; // 正在使用的类型为 1，其他为 0，途中各占一部分
+	// 每种类型各自的起点和终点，没有使用的沿用之前的。角向的终点只有 x，为开始的方向，以圈为单位。
+	SDL_FPoint points[GRADIENT_TYPE_COUNT][2];
 	Gradient gradient;
 } GradientField;
 
@@ -162,11 +164,15 @@ void animatable_add_gradient(AnimatableList *list, const Gradient **slot, SDL_Co
 	if (field->exists) {
 		*gradient = *source;
 		SDL_FPoint *points = field->points[source->type];
+		float last_turn = points[1].x;
 		points[0] = source->start;
 		points[1] = source->end;
 		if (source->type == GRADIENT_RADIAL) { // 半径没有正负，统一为正，变化时不会经过 0
 			points[1].x = source->start.x + SDL_fabsf(source->end.x - source->start.x);
 			points[1].y = source->start.y + SDL_fabsf(source->end.y - source->start.y);
+		} else if (source->type == GRADIENT_CONIC) { // 从较近的一边转过去
+			float turn = SDL_atan2f(source->end.y - source->start.y, source->end.x - source->start.x) / (2 * SDL_PI_F);
+			points[1] = (SDL_FPoint){.x = turn + SDL_roundf(last_turn - turn)};
 		}
 	}
 	gradient->stop_count = GRADIENT_MAX_STOPS;
@@ -176,10 +182,12 @@ void animatable_add_gradient(AnimatableList *list, const Gradient **slot, SDL_Co
 		else if (i >= count) *stop = gradient->stops[count - 1];
 		else stop->position = gradient_get_position(source, i);
 	}
-	field->radial = gradient->type == GRADIENT_RADIAL;
 	field->start = list->size;
-	animatable_add_number(list, &field->radial);
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < GRADIENT_TYPE_COUNT; i++) {
+		field->weights[i] = (int)gradient->type == i;
+		animatable_add_number(list, &field->weights[i]);
+	}
+	for (int i = 0; i < GRADIENT_TYPE_COUNT * 2; i++) {
 		animatable_add_number(list, &field->points[i / 2][i % 2].x);
 		animatable_add_number(list, &field->points[i / 2][i % 2].y);
 	}
@@ -335,10 +343,10 @@ typedef struct Layer {
 // 记录 target 时的一个渐变，已经整理过。
 typedef struct GradientState {
 	Gradient gradient;
-	SDL_FPoint points[2][2];
+	SDL_FPoint points[GRADIENT_TYPE_COUNT][2];
 	bool exists;
-	Gradient shown[2]; // 途中显示的渐变，线性和径向各一个
-	float shown_radial;
+	Gradient shown[GRADIENT_TYPE_COUNT]; // 途中显示的渐变，每种类型各一个
+	float shown_weights[GRADIENT_TYPE_COUNT];
 	const Gradient *saved; // 显示期间保存视图中的指针
 } GradientState;
 
@@ -532,10 +540,11 @@ static void adjust_gradients(const ViewAnimator *animator, const AnimatableList 
 			SDL_memset(offset, 0, (field->exists ? GRADIENT_GEOMETRY : GRADIENT_FLOATS) * sizeof *offset);
 			continue;
 		}
-		// 线性和径向的形状不同，互相变化时各自保持不变，还没有显示的一种直接到位。
-		float radial = (state->gradient.type == GRADIENT_RADIAL) + animator->residual[field->start];
-		if (radial >= 1) SDL_memset(offset + GRADIENT_POINTS, 0, 4 * sizeof *offset);
-		if (radial <= 0) SDL_memset(offset + GRADIENT_POINTS + 4, 0, 4 * sizeof *offset);
+		// 不同类型的形状不同，互相变化时各自保持不变，还没有显示的直接到位。
+		for (int j = 0; j < GRADIENT_TYPE_COUNT; j++) {
+			float weight = (float)((int)state->gradient.type == j) + animator->residual[field->start + j];
+			if (weight <= 1e-4f) SDL_memset(offset + GRADIENT_POINTS + j * 4, 0, 4 * sizeof *offset);
+		}
 	}
 }
 
@@ -805,7 +814,7 @@ static bool commit_tree(View *view, Animation inherited, bool resized, bool pare
 	ViewAnimator *animator = view->animator && view->animator->size == list.size ? view->animator : NULL;
 	if (!animator && inherited.type) animator = get_animator(view, list.size);
 	bool active = false, displayed = view->displayed;
-	view->displayed = !view->attachment.omitted;
+	view_update_displayed(view);
 	if (animator) {
 		float offset[MAX_FLOATS] = {0};
 		Animation animation = inherited.type && !resized ? inherited : ANIMATION_NONE;
@@ -917,14 +926,25 @@ static void present_view(View *view, SDL_FPoint shift) {
 					GradientStop *stop = &field->gradient.stops[j];
 					stop->position = low = SDL_clamp(stop->position, low, 1.0f);
 				}
-				state->shown_radial = SDL_clamp(field->radial, 0.0f, 1.0f);
-				for (int j = 0; j < 2; j++) {
-					field->gradient.type = j ? GRADIENT_RADIAL : GRADIENT_LINEAR;
+				// 回弹时比例会超出范围，整理后合计为 1。
+				float total = 0;
+				int largest = 0;
+				for (int j = 0; j < GRADIENT_TYPE_COUNT; j++) {
+					total += state->shown_weights[j] = SDL_clamp(field->weights[j], 0.0f, 1.0f);
+					if (state->shown_weights[j] > state->shown_weights[largest]) largest = j;
+				}
+				for (int j = 0; j < GRADIENT_TYPE_COUNT; j++) {
+					state->shown_weights[j] = total > 0 ? state->shown_weights[j] / total : j == largest;
+					field->gradient.type = (GradientType)j;
 					field->gradient.start = field->points[j][0];
 					field->gradient.end = field->points[j][1];
+					if (j == GRADIENT_CONIC) {
+						float angle = field->points[j][1].x * 2 * SDL_PI_F;
+						field->gradient.end = (SDL_FPoint){field->gradient.start.x + SDL_cosf(angle), field->gradient.start.y + SDL_sinf(angle)};
+					}
 					state->shown[j] = field->gradient;
 				}
-				*field->source = &state->shown[state->shown_radial >= 0.5f];
+				*field->source = &state->shown[largest];
 			}
 			view->x += shift.x;
 			view->y += shift.y;
@@ -970,14 +990,14 @@ SDL_FPoint animation_get_shift(const View *view) {
 	return view->animator && view->animator->presented ? view->animator->shift : (SDL_FPoint){0};
 }
 
-const Gradient *animation_get_gradients(const View *view, const Gradient *gradient, float *radial) {
+const Gradient *animation_get_gradients(const View *view, const Gradient *gradient, float weights[GRADIENT_TYPE_COUNT]) {
 	const ViewAnimator *animator = view->animator;
-	*radial = gradient && gradient->type == GRADIENT_RADIAL;
+	for (int i = 0; i < GRADIENT_TYPE_COUNT; i++) weights[i] = gradient && (int)gradient->type == i;
 	for (int i = 0; animator && gradient && i < MAX_GRADIENTS; i++) {
 		const GradientState *state = &animator->gradients[i];
-		if (gradient != &state->shown[0] && gradient != &state->shown[1]) continue;
-		*radial = state->shown_radial;
-		return state->shown;
+		if (gradient < state->shown || gradient >= state->shown + GRADIENT_TYPE_COUNT) continue;
+		SDL_memcpy(weights, state->shown_weights, sizeof state->shown_weights);
+		return weights[gradient->type] < 0.999f ? state->shown : NULL;
 	}
 	return NULL;
 }

@@ -58,10 +58,10 @@ static float view_get_min_width(View* view) {
 // MARK: ---Draw---
 static bool SDLCALL label_draw(const View *view, ViewDrawContext *ctx) {
 	const Label *label = TO_VIEW(view, Label);
-	if (!label->text || !*label->text || !label->text_color.a) return true;
+	if (!label->text || !*label->text || (!label->text_color.a && !label->text_gradient)) return true;
 	const TextBlock block = {
 		.text = label->text, .layout = label->layout, .lines = label->lines, .line_count = label->line_nums,
-		.height = label->text_height, .font = label->font, .color = label->text_color,
+		.height = label->text_height, .font = label->font, .color = label->text_color, .gradient = label->text_gradient,
 		.shown_size = label->shown_size, .shown_weight = label->shown_weight
 	};
 	return text_block_draw(&block, view, ctx);
@@ -74,6 +74,7 @@ static void SDLCALL animatable(View *view, AnimatableList *list) {
 	label->shown_weight = font_get_weight(label->font);
 	animatable_add_layout_number(list, &label->shown_weight);
 	animatable_add_color(list, &label->text_color);
+	animatable_add_gradient(list, &label->text_gradient, label->text_color);
 }
 
 // MARK: ---LifeCycle---

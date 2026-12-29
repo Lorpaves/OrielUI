@@ -13,6 +13,8 @@ typedef struct Label {
 
 	TTF_Font *font; // 一般用 label_set_font 设置。也可以借用自己打开的字体，但不会自动带上中文和 emoji
 	SDL_Color text_color;
+	// 渐变，设置后代替 text_color，彩色的 emoji 不受影响。借用，start 和 end 相对于视图的大小。
+	const Gradient *text_gradient;
 	float shown_size, shown_weight; // 动画途中显示的字号和粗细，由动画填写
 
 	int max_lines; // set zero to multiline. 超出时最后一行以省略号结尾

@@ -36,7 +36,7 @@ _Static_assert(sizeof(ClipMask) == 48 && offsetof(ClipMask, parent) == 36, "Clip
 #endif
 
 typedef enum {
-	VS_VIEW, FS_VIEW, VS_VIEW_SHADOW, FS_VIEW_SHADOW, VS_TEXT, FS_TEXT, FS_IMAGE, VS_GROUP, FS_GROUP, FS_PRESENT,
+	VS_VIEW, FS_VIEW, VS_VIEW_SHADOW, FS_VIEW_SHADOW, VS_TEXT, FS_TEXT, FS_IMAGE, VS_GROUP, FS_GROUP, FS_PRESENT, FS_GLASS, FS_LIQUID,
 	SHADER_NAME_COUNT
 } ShaderName;
 
@@ -55,7 +55,9 @@ typedef struct {
 	[FS_IMAGE] = {prefix##_fs_image, sizeof prefix##_fs_image}, \
 	[VS_GROUP] = {prefix##_vs_group, sizeof prefix##_vs_group}, \
 	[FS_GROUP] = {prefix##_fs_group, sizeof prefix##_fs_group}, \
-	[FS_PRESENT] = {prefix##_fs_present, sizeof prefix##_fs_present} \
+	[FS_PRESENT] = {prefix##_fs_present, sizeof prefix##_fs_present}, \
+	[FS_GLASS] = {prefix##_fs_glass, sizeof prefix##_fs_glass}, \
+	[FS_LIQUID] = {prefix##_fs_liquid, sizeof prefix##_fs_liquid} \
 }
 
 static const SDL_GPUShaderFormat SHADER_FORMATS = 0
@@ -79,7 +81,7 @@ static bool select_shader(SDL_GPUDevice *device, ShaderName name, SDL_GPUShaderC
 	// Metal 的全部函数在同一份源码里，用名称区分。
 	static const char *const entry_points[SHADER_NAME_COUNT] = {
 		"vs_view", "fs_view", "vs_view_shadow", "fs_view_shadow", "vs_text",
-		"fs_text", "fs_image", "vs_group", "fs_group", "fs_present"
+		"fs_text", "fs_image", "vs_group", "fs_group", "fs_present", "fs_glass", "fs_liquid"
 	};
 	if (formats & SDL_GPU_SHADERFORMAT_MSL) {
 		info->format = SDL_GPU_SHADERFORMAT_MSL;
@@ -103,6 +105,7 @@ static bool select_shader(SDL_GPUDevice *device, ShaderName name, SDL_GPUShaderC
 #endif
 	info->code = code.code;
 	info->code_size = code.size;
+	if (code.size == 1) return SDL_SetError("Shader has not been compiled for this platform"); // 见 view_shader_dxil.h
 	return code.code || SDL_SetError("GPU device does not support any embedded shader format");
 }
 
@@ -113,15 +116,21 @@ static SDL_GPUShader *create_shader(SDL_GPUDevice *device, ShaderName name, SDL_
 	info.num_samplers = samplers;
 
 	// 顶点阶段为 ScreenUniform 和实例数据，片段阶段为 FrameUniform、圆角遮罩和渐变。
-	info.num_uniform_buffers = 1;
+	info.num_uniform_buffers = name == FS_LIQUID ? 2 : 1;
 	info.num_storage_buffers = stage == SDL_GPU_SHADERSTAGE_VERTEX ? 1 : 2;
 	return SDL_CreateGPUShader(device, &info);
 }
 
+typedef enum BlendMode {
+	BLEND_OVER,
+	BLEND_ADD,
+	BLEND_MASK // 已有的内容乘以新内容的不透明度
+} BlendMode;
+
 static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
 	SDL_GPUDevice *device,
 	SDL_GPUTextureFormat format,
-	ShaderName vertex, ShaderName fragment, Uint32 samplers, bool additive
+	ShaderName vertex, ShaderName fragment, Uint32 samplers, BlendMode blend
 ) {
 	SDL_GPUShader *vs = create_shader(device, vertex, SDL_GPU_SHADERSTAGE_VERTEX, 0);
 	if (!vs) return NULL;
@@ -141,9 +150,12 @@ static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
 	target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
 	target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
 	target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-	if (additive) {
+	if (blend == BLEND_ADD) {
 		target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
 		target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+	} else if (blend == BLEND_MASK) {
+		target.blend_state.src_color_blendfactor = target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+		target.blend_state.dst_color_blendfactor = target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
 	}
 
 	SDL_GPUGraphicsPipelineCreateInfo p = {0};
@@ -159,11 +171,7 @@ static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
 	return pipline;
 }
 
-// 为指定的输出格式创建全部管线。present 不为 NULL 时同时创建输出到窗口的管线。
-static bool load_pipelines(
-	SDL_GPUDevice *device, SDL_GPUTextureFormat format,
-	SDL_GPUGraphicsPipeline *pipelines[DRAW_KIND_COUNT], SDL_GPUGraphicsPipeline **present
-) {
+static SDL_GPUGraphicsPipeline *load_pipeline(SDL_GPUDevice *device, SDL_GPUTextureFormat format, DrawKind kind) {
 	static const struct { ShaderName vertex, fragment; Uint32 samplers; } shaders[DRAW_KIND_COUNT] = {
 		[DRAW_VIEW] = {VS_VIEW, FS_VIEW, 0},
 		[DRAW_VIEW_ADD] = {VS_VIEW, FS_VIEW, 0},
@@ -172,18 +180,27 @@ static bool load_pipelines(
 		[DRAW_TEXT_ADD] = {VS_TEXT, FS_TEXT, 1},
 		[DRAW_IMAGE] = {VS_TEXT, FS_IMAGE, 1},
 		[DRAW_IMAGE_ADD] = {VS_TEXT, FS_IMAGE, 1},
+		[DRAW_IMAGE_MASK] = {VS_TEXT, FS_IMAGE, 1},
 		[DRAW_GROUP] = {VS_GROUP, FS_GROUP, 1}
 	};
+	bool adds = kind == DRAW_VIEW_ADD || kind == DRAW_TEXT_ADD || kind == DRAW_IMAGE_ADD;
+	return make_ui_pipline(device, format, shaders[kind].vertex, shaders[kind].fragment, shaders[kind].samplers,
+		kind == DRAW_IMAGE_MASK ? BLEND_MASK : adds ? BLEND_ADD : BLEND_OVER);
+}
+
+// 为指定的输出格式创建全部管线，已经有的不重复创建。present 不为 NULL 时同时创建输出到窗口的管线。
+static bool load_pipelines(
+	SDL_GPUDevice *device, SDL_GPUTextureFormat format,
+	SDL_GPUGraphicsPipeline *pipelines[DRAW_KIND_COUNT], SDL_GPUGraphicsPipeline **present
+) {
 	if (format == SDL_GPU_TEXTUREFORMAT_INVALID) return false;
 	bool ok = true;
 	for (int i = 0; ok && i < DRAW_KIND_COUNT; i++) {
-		pipelines[i] = make_ui_pipline(device, format,
-			shaders[i].vertex, shaders[i].fragment, shaders[i].samplers,
-			i == DRAW_VIEW_ADD || i == DRAW_TEXT_ADD || i == DRAW_IMAGE_ADD);
+		if (!pipelines[i]) pipelines[i] = load_pipeline(device, format, (DrawKind)i);
 		ok = pipelines[i] != NULL;
 	}
 	if (ok && present) {
-		*present = make_ui_pipline(device, format, VS_GROUP, FS_PRESENT, 1, false);
+		*present = make_ui_pipline(device, format, VS_GROUP, FS_PRESENT, 1, BLEND_OVER);
 		ok = *present != NULL;
 	}
 	for (int i = 0; !ok && i < DRAW_KIND_COUNT; i++) {
@@ -643,6 +660,13 @@ void renderer_keep_texture(Renderer *r, SDL_Surface *surface) {
 	}
 }
 
+SDL_Surface *renderer_get_white(Renderer *r) {
+	if (r->white) return r->white;
+	r->white = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
+	if (r->white) SDL_FillSurfaceRect(r->white, NULL, SDL_MapSurfaceRGBA(r->white, 255, 255, 255, 255));
+	return r->white;
+}
+
 static RenderImage *find_or_upload_image(Renderer *r, SDL_Surface *surface, bool mask) {
 	SDL_PropertiesID id = SDL_GetSurfaceProperties(surface);
 	if (!id) return NULL;
@@ -681,6 +705,7 @@ bool renderer_get_texture(Renderer *r, SDL_Surface *surface, bool mask, RenderTe
 // 离屏组使用的纹理。大小相同时跨帧复用，透明度动画不会反复分配。
 typedef struct RenderTarget {
 	SDL_GPUTexture *texture;
+	SDL_GPUTextureFormat format;
 	int width, height;
 	bool used;
 	struct RenderTarget *next;
@@ -700,9 +725,9 @@ static void release_unused_targets(Renderer *r, bool all) {
 	}
 }
 
-static SDL_GPUTexture *acquire_target(Renderer *r, int width, int height) {
+static SDL_GPUTexture *acquire_target(Renderer *r, SDL_GPUTextureFormat format, int width, int height) {
 	for (RenderTarget *entry = r->targets; entry; entry = entry->next) {
-		if (!entry->used && entry->width == width && entry->height == height) {
+		if (!entry->used && entry->format == format && entry->width == width && entry->height == height) {
 			entry->used = true;
 			return entry->texture;
 		}
@@ -711,7 +736,7 @@ static SDL_GPUTexture *acquire_target(Renderer *r, int width, int height) {
 	if (!entry) return NULL;
 	entry->texture = SDL_CreateGPUTexture(r->device, &(SDL_GPUTextureCreateInfo){
 		.type = SDL_GPU_TEXTURETYPE_2D,
-		.format = SDL_GetGPUSwapchainTextureFormat(r->device, r->window), // 与管线一致
+		.format = format,
 		.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
 		.width = (Uint32)width, .height = (Uint32)height,
 		.layer_count_or_depth = 1, .num_levels = 1
@@ -720,12 +745,151 @@ static SDL_GPUTexture *acquire_target(Renderer *r, int width, int height) {
 		SDL_free(entry);
 		return NULL;
 	}
+	entry->format = format;
 	entry->width = width;
 	entry->height = height;
 	entry->used = true;
 	entry->next = r->targets;
 	r->targets = entry;
 	return entry->texture;
+}
+
+// 模糊时使用半精度浮点，多次相加后仍然平滑。只需要几种管线，首次使用时创建。
+#define BLUR_FORMAT SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
+
+static bool prepare_blur(Renderer *r, const Blur *blur, int width, int height, SDL_GPUTexture **steps) {
+	const DrawKind kinds[] = {DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK};
+	for (int i = 0; i < 3; i++) {
+		SDL_GPUGraphicsPipeline **pipeline = &r->pipelines[1][kinds[i]];
+		if (!*pipeline) *pipeline = load_pipeline(r->device, BLUR_FORMAT, kinds[i]);
+		if (!*pipeline) return false;
+	}
+	for (int i = 0; i < SDL_max(blur->levels, 1) + 2; i++) {
+		int level = SDL_min(i + 1, blur->levels);
+		steps[i] = acquire_target(r, BLUR_FORMAT, width >> level, height >> level);
+		if (!steps[i]) return false;
+	}
+	return true;
+}
+
+static bool prepare_shadow(Renderer *r, GroupPage *page, const Blur *blur) {
+	if (!prepare_blur(r, blur, page->width, page->height, page->steps)) return false;
+	page->shadow = page->steps[SDL_max(blur->levels, 1) + 1];
+	return true;
+}
+
+bool renderer_supports_liquid(Renderer *r) {
+	if (!r->device) return true; // 没有窗口，只生成命令
+	if (r->liquid_pipelines[0] || r->liquid_missing) return !r->liquid_missing;
+	const SDL_GPUTextureFormat formats[] = {SDL_GetGPUSwapchainTextureFormat(r->device, r->window), BLUR_FORMAT};
+	for (int i = 0; i < 2 && !r->liquid_missing; i++) {
+		r->liquid_pipelines[i] = make_ui_pipline(r->device, formats[i], VS_TEXT, FS_LIQUID, 3, BLEND_OVER);
+		r->liquid_missing = !r->liquid_pipelines[i];
+	}
+	return !r->liquid_missing;
+}
+
+static bool prepare_glass(Renderer *r, GlassItem *glass) {
+	if (!r->glass_pipeline && !r->glass_missing) {
+		r->glass_pipeline = make_ui_pipline(r->device, BLUR_FORMAT, VS_GROUP, FS_GLASS, 1, BLEND_OVER);
+		r->glass_missing = !r->glass_pipeline;
+	}
+	const Blur *blur = &glass->blur;
+	int size = 1 << blur->levels, last = SDL_max(blur->levels, 1) + 2;
+	int width = (glass->region.w + blur->margin * 2 + size - 1) / size * size, height = (glass->region.h + blur->margin * 2 + size - 1) / size * size;
+	if (!prepare_blur(r, blur, width, height, glass->steps)) return false;
+
+	// 另外需要两张：调整颜色后的结果，以及模糊之前换到 P3 的画面。
+	for (int i = 0; i < 2; i++) {
+		glass->steps[last + i] = acquire_target(r, BLUR_FORMAT, width >> blur->levels, height >> blur->levels);
+		if (!glass->steps[last + i]) return false;
+	}
+	glass->texture = glass->steps[last];
+	if (glass->is_liquid) {
+		if (glass->liquid.prepared > 0) {
+			glass->sharp = glass->steps[last + 1]; // 换到 P3 的画面
+		} else {
+			int half = glass->liquid.pixels >= 2; // 高分屏上取一半的精度，与系统相同
+			glass->sharp = acquire_target(r, BLUR_FORMAT, width >> half, height >> half);
+		}
+		if (!glass->sharp) return false;
+		for (int i = 0; i < 2; i++) {
+			glass->frost_steps[i] = acquire_target(r, BLUR_FORMAT, width >> blur->levels, height >> blur->levels);
+			if (!glass->frost_steps[i]) return false;
+		}
+		glass->liquid.capture[0] = (float)(glass->region.x - blur->margin);
+		glass->liquid.capture[1] = (float)(glass->region.y - blur->margin);
+		glass->liquid.capture[2] = 1 / (float)width;
+		glass->liquid.capture[3] = 1 / (float)height;
+	}	return true;
+}
+
+// 四周留出模糊的范围，边长为缩小倍数的整数倍。
+static SDL_Rect get_shadow_region(const RenderGroup *group) {
+	int margin = group->shadow.blur.margin, size = 1 << group->shadow.blur.levels, longest = 16384 / size * size;
+	return (SDL_Rect){
+		group->bounds.x - margin, group->bounds.y - margin,
+		SDL_min((group->bounds.w + margin * 2 + size - 1) / size * size, longest),
+		SDL_min((group->bounds.h + margin * 2 + size - 1) / size * size, longest)
+	};
+}
+
+enum { PAGE_WIDTH = 2048, PAGE_HEIGHT = 4096, PAGE_STEP = 1 << BLUR_MAX_LEVELS }; // PAGE_STEP 为大小的单位，缩小后仍是整数
+
+// 在已有的一张中找到位置，放不下时返回 false。
+static bool place_in_page(GroupPage *page, RenderGroup *group) {
+	// 旁边的组取样时可能碰到边缘，空出一个像素。缩小后仍要对齐。
+	int step = 1 << group->shadow.blur.levels, width = group->region.w + step, height = group->region.h + step;
+	if (page->x + width > PAGE_WIDTH) {
+		page->y += page->row_height;
+		page->x = page->row_height = 0;
+	}
+	if (page->y + height > PAGE_HEIGHT) return false;
+	group->page_x = page->x;
+	group->page_y = page->y;
+	page->x += width;
+	page->row_height = SDL_max(page->row_height, height);
+	page->width = SDL_max(page->width, page->x);
+	page->height = SDL_max(page->height, page->y + page->row_height);
+	return true;
+}
+
+static bool add_to_page(Renderer *r, Uint32 index, Uint32 depth) {
+	RenderGroup *group = &r->list.groups[index];
+	float radius = group->shadow.enabled ? group->shadow.radius : -1;
+	// 旋转过的按整张纹理的比例取样，不能共用。很大的单独一张，不浪费空间。
+	bool exclusive = group->transformed || group->has_glass || group->region.w > PAGE_WIDTH / 2 || group->region.h > PAGE_WIDTH / 2;
+	Uint32 found = 0;
+	for (Uint32 i = r->page_count; !exclusive && !found && i > 0; i--) {
+		GroupPage *page = &r->pages[i - 1];
+		if (!page->exclusive && page->depth == depth && page->radius == radius && place_in_page(page, group)) found = i;
+	}
+	if (!found) {
+		GroupPage *pages = render_list_reserve(r->pages, r->page_count + 1, &r->page_capacity, sizeof(GroupPage));
+		if (!pages) return false;
+		r->pages = pages;
+		pages[r->page_count] = (GroupPage){.depth = depth, .radius = radius, .exclusive = exclusive};
+		found = ++r->page_count;
+		if (exclusive) {
+			pages[found - 1].width = group->region.w;
+			pages[found - 1].height = group->region.h;
+			group->page_x = group->page_y = 0;
+		} else {
+			place_in_page(&pages[found - 1], group);
+		}
+	}
+	GroupPage *page = &r->pages[found - 1];
+	group->page = found;
+	group->next_in_page = 0;
+	if (page->last) r->list.groups[page->last - 1].next_in_page = index + 1;
+	else page->first = index + 1;
+	page->last = index + 1;
+	return true;
+}
+
+static int compare_pages(const void *a, const void *b) {
+	Uint32 x = ((const GroupPage *)a)->depth, y = ((const GroupPage *)b)->depth;
+	return (x < y) - (x > y);
 }
 
 bool renderer_prepare_groups(Renderer *r, const RenderFrame *frame) {
@@ -738,15 +902,38 @@ bool renderer_prepare_groups(Renderer *r, const RenderFrame *frame) {
 	if (!r->groups_dirty) return true;
 
 	for (RenderTarget *entry = r->targets; entry; entry = entry->next) entry->used = false;
+	r->page_count = 0;
 	for (Uint32 i = 0; i < r->list.group_count; i++) {
 		RenderGroup *group = &r->list.groups[i];
-		group->texture = NULL;
+		group->page = 0;
 		// 旋转或缩放的内容已经在构建时限制在可见范围以内。
-		if (group->in_transform) group->region = group->bounds;
+		if (SDL_RectEmpty(&group->bounds)) group->region = (SDL_Rect){0};
+		else if (group->shadow.enabled) group->region = get_shadow_region(group); // 窗口以外的内容也会产生阴影
+		else if (group->in_transform) group->region = group->bounds;
 		else if (!SDL_GetRectIntersection(&group->bounds, window, &group->region)) group->region = (SDL_Rect){0};
 		if (SDL_RectEmpty(&group->region)) continue;
-		group->texture = acquire_target(r, group->region.w, group->region.h);
-		if (!group->texture) return false;
+		Uint32 depth = 1;
+		for (Uint32 parent = group->parent; parent; parent = r->list.groups[parent - 1].parent) depth++;
+		if (!add_to_page(r, i, depth)) return false;
+	}
+	// 里面的先画。
+	SDL_qsort(r->pages, r->page_count, sizeof *r->pages, compare_pages);
+	for (Uint32 i = 0; i < r->page_count; i++) {
+		GroupPage *page = &r->pages[i];
+		for (Uint32 k = page->first; k; k = r->list.groups[k - 1].next_in_page) r->list.groups[k - 1].page = i + 1;
+		if (!page->exclusive) { // 内容略有变化时大小不变，纹理可以继续使用
+			page->width = (page->width + PAGE_STEP - 1) / PAGE_STEP * PAGE_STEP;
+			page->height = (page->height + PAGE_STEP - 1) / PAGE_STEP * PAGE_STEP;
+		}
+		page->texture = acquire_target(r, SDL_GetGPUSwapchainTextureFormat(r->device, r->window), page->width, page->height); // 与管线一致
+		const Blur *blur = &r->list.groups[page->first - 1].shadow.blur;
+		if (!page->texture || (page->radius >= 0 && !prepare_shadow(r, page, blur))) {
+			r->page_count = 0;
+			return false;
+		}
+	}
+	for (Uint32 i = 0; i < r->list.glass_count; i++) {
+		if (!prepare_glass(r, &r->list.glasses[i])) return false;
 	}
 	release_unused_targets(r, false);
 	return true;
@@ -766,12 +953,15 @@ void renderer_deinit(Renderer *renderer) {
 		TTF_DestroyGPUTextEngine(renderer->text_engine);
 		TTF_Quit();
 	}
+	SDL_DestroySurface(renderer->white);
 	SDL_free(renderer->list.views);
 	SDL_free(renderer->list.shadows);
 	SDL_free(renderer->list.commands);
 	SDL_free(renderer->list.clips);
 	SDL_free(renderer->list.gradients);
 	SDL_free(renderer->list.groups);
+	SDL_free(renderer->pages);
+	SDL_free(renderer->list.glasses);
 
 	SDL_GPUDevice *device = renderer->device;
 
@@ -786,6 +976,10 @@ void renderer_deinit(Renderer *renderer) {
 		if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
 	}
 	if (renderer->present_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, renderer->present_pipeline);
+	if (renderer->glass_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, renderer->glass_pipeline);
+	for (int i = 0; i < 2; i++) {
+		if (renderer->liquid_pipelines[i]) SDL_ReleaseGPUGraphicsPipeline(device, renderer->liquid_pipelines[i]);
+	}
 	if (renderer->canvas) SDL_ReleaseGPUTexture(device, renderer->canvas);
 	if (renderer->text_buffer) SDL_ReleaseGPUBuffer(device, renderer->text_buffer);
 	if (renderer->clip_buffer) SDL_ReleaseGPUBuffer(device, renderer->clip_buffer);
@@ -902,6 +1096,113 @@ Uint32 render_list_add_gradient(RenderList *list, const GradientData *gradient, 
 	return list->gradient_count;
 }
 
+// 边长为 1 的方形，绘制时再移动和放大到需要的位置。
+static void set_unit_quad(TextVertex vertices[6], SDL_FColor color) {
+	static const SDL_FPoint corners[6] = {{0, 0}, {1, 0}, {1, 1}, {1, 1}, {0, 1}, {0, 0}};
+	for (int i = 0; i < 6; i++) vertices[i] = (TextVertex){.pos = corners[i], .uv = corners[i], .color = color};
+}
+
+// 正态分布的宽度为 variance，单位为物理像素的平方。exact 为假时在有限的范围内结束，用于阴影，为真时用于毛玻璃。
+static bool set_blur(RenderList *list, Blur *blur, float variance, int levels, bool exact) {
+	*blur = (Blur){.levels = levels};
+	float size = (float)(1 << levels);
+	// 缩小和放大本身也会模糊一点，需要减去。
+	variance = SDL_max(0, variance / (size * size) - (levels ? 0.25f : 0));
+	float reach = SDL_sqrtf(exact ? 8 * variance : 7 * variance);
+	float weights[BLUR_MAX_TAPS + 1] = {1}, total = 1;
+	int count = 0;
+	for (int i = 1; i < BLUR_MAX_TAPS && (float)i < reach; i++) {
+		float x = (float)i / reach;
+		weights[i] = exact ? SDL_expf(-(float)(i * i) / (2 * variance)) : (1 - x * x) * (1 - x * x);
+		total += weights[i] * 2;
+		count = i;
+	}
+	// 在两个像素之间取样，一次就能得到两个像素按比例相加的结果。
+	float shares[BLUR_MAX_TAPS] = {weights[0] / total};
+	blur->tap_count = 1;
+	for (int i = 1; i <= count; i += 2) {
+		float both = weights[i] + weights[i + 1], distance = (float)i + weights[i + 1] / both;
+		for (int side = -1; side <= 1; side += 2) {
+			shares[blur->tap_count] = both / total;
+			blur->taps[blur->tap_count++] = distance * (float)side;
+		}
+	}
+	blur->margin = (int)SDL_ceilf((reach + 2) * size);
+	blur->first_vertex = list->vertex_count;
+	TextVertex *vertices = render_list_add_vertices(list, (Uint32)(1 + blur->tap_count) * 6);
+	if (!vertices) return false;
+	set_unit_quad(vertices, (SDL_FColor){1, 1, 1, 1});
+	for (int i = 0; i < blur->tap_count; i++) set_unit_quad(vertices + 6 + i * 6, (SDL_FColor){1, 1, 1, shares[i]});
+	return true;
+}
+
+bool render_list_set_shadow(RenderList *list, RenderGroup *group, SDL_FColor color, float radius, SDL_FPoint offset) {
+	radius = SDL_max(radius, 0);
+	GroupShadow *shadow = &group->shadow;
+	*shadow = (GroupShadow){
+		.enabled = true, .offset_x = (int)SDL_lroundf(offset.x), .offset_y = (int)SDL_lroundf(offset.y), .radius = radius,
+		.first_vertex = list->vertex_count
+	};
+	TextVertex *vertices = render_list_add_vertices(list, 6);
+	if (!vertices) return false;
+	set_unit_quad(vertices, color);
+	int levels = 0;
+	while (radius / (float)(1 << levels) > 8 && levels < BLUR_MAX_LEVELS) levels++;
+	// 直边的过渡与圆角矩形的阴影（smoothstep）一样宽，它的方差为 radius² / 5。
+	return set_blur(list, &shadow->blur, radius * radius / 5, levels, false);
+}
+
+// 添加取景用的方形，并登记到 list 中。vertices 之后还可以有其他方形，共 count 个。
+static TextVertex *add_glass_item(RenderList *list, GlassItem *glass, const SDL_FPoint corners[4], Uint32 count) {
+	GlassItem *glasses = render_list_reserve(list->glasses, list->glass_count + 1, &list->glass_capacity, sizeof(GlassItem));
+	if (!glasses) return NULL;
+	list->glasses = glasses;
+	glass->group = list->current_group;
+	glass->first_vertex = list->vertex_count;
+	TextVertex *vertices = render_list_add_vertices(list, count * 6);
+	if (!vertices) return NULL;
+	set_unit_quad(vertices, (SDL_FColor){1, 1, 1, 1});
+	for (int i = 0; i < 6; i++) vertices[i].uv = corners[(int)vertices[i].pos.x + (int)vertices[i].pos.y * 2];
+	return vertices;
+}
+
+static void finish_glass_item(RenderList *list, const GlassItem *glass, Uint32 *index) {
+	for (Uint32 group = list->current_group; group; group = list->groups[group - 1].parent) list->groups[group - 1].has_glass = true;
+	*index = list->glass_count;
+	list->glasses[list->glass_count++] = *glass;
+}
+
+static int get_blur_levels(float sigma) {
+	int levels = 0;
+	while (sigma / (float)(1 << levels) > 4.2f && levels < BLUR_MAX_LEVELS) levels++;
+	return levels;
+}
+
+bool renderer_add_glass(Renderer *r, GlassItem glass, float sigma, const SDL_FPoint corners[4], float opacity, Uint32 *index) {
+	RenderList *list = &r->list;
+	TextVertex *vertices = add_glass_item(list, &glass, corners, 3);
+	if (!vertices) return false;
+	set_unit_quad(vertices + 6, (SDL_FColor){1, 1, 1, opacity});
+	set_unit_quad(vertices + 12, (SDL_FColor){1, 1, 1, 1 - glass.tint.a}); // 没有 fs_glass 时使用
+	int levels = get_blur_levels(sigma);
+	if (!set_blur(list, &glass.blur, sigma * sigma, levels, true)) return false;
+	glass.blur.margin = 2 << levels; // 面板以外不取样，只需要一圈空白
+	finish_glass_item(list, &glass, index);
+	return true;
+}
+
+bool renderer_add_liquid(Renderer *r, GlassItem glass, const float sigma[2], const SDL_FPoint corners[4], Uint32 *index) {
+	RenderList *list = &r->list;
+	glass.is_liquid = true;
+	if (!add_glass_item(list, &glass, corners, 1)) return false;
+	int levels = get_blur_levels(sigma[0]);
+	if (!set_blur(list, &glass.blur, sigma[0] * sigma[0], levels, true) ||
+		!set_blur(list, &glass.frost, sigma[1] * sigma[1] - sigma[0] * sigma[0], levels, true)) return false;
+	glass.blur.margin = 2 << levels;
+	finish_glass_item(list, &glass, index);
+	return true;
+}
+
 bool render_list_begin_group(RenderList *list, RenderGroup group, SDL_Rect clip, Uint32 mask) {
 	RenderGroup *groups = render_list_reserve(list->groups, list->group_count + 1,
 		&list->group_capacity, sizeof(RenderGroup));
@@ -914,7 +1215,7 @@ bool render_list_begin_group(RenderList *list, RenderGroup group, SDL_Rect clip,
 	group.begin = group.end = list->command_count;
 	group.parent = list->current_group;
 	group.bounds = (SDL_Rect){0};
-	group.texture = NULL;
+	group.page = 0;
 	groups[list->group_count++] = group;
 	list->current_group = list->group_count;
 	return true;
@@ -926,7 +1227,15 @@ void render_list_end_group(RenderList *list, const SDL_FRect *bounds) {
 	list->current_group = group->parent;
 	// 外层组也要包含它。
 	SDL_FRect own;
-	SDL_RectToFRect(&group->bounds, &own);
+	SDL_Rect drawn = group->bounds;
+	if (group->shadow.enabled && !SDL_RectEmpty(&drawn)) {
+		int margin = group->shadow.blur.margin;
+		SDL_Rect shadow = {
+			drawn.x - margin + group->shadow.offset_x, drawn.y - margin + group->shadow.offset_y, drawn.w + margin * 2, drawn.h + margin * 2
+		};
+		SDL_GetRectUnion(&group->bounds, &shadow, &drawn);
+	}
+	SDL_RectToFRect(&drawn, &own);
 	extend_group(list, list->commands[group->begin - 1].clip, bounds ? *bounds : own);
 }
 
@@ -934,6 +1243,7 @@ void renderer_reset_list(Renderer *r) {
 	RenderList *list = &r->list;
 	list->view_count = list->shadow_count = list->command_count = 0;
 	list->gradient_count = 0;
+	list->glass_count = 0;
 	list->clip_count = list->group_count = list->current_group = list->merge_start = 0;
 	list->has_deep_color = false;
 	clear_text_lines(list);
@@ -981,24 +1291,32 @@ static bool update_output(Renderer *r) {
 }
 
 SDL_GPUTexture *renderer_get_canvas(Renderer *r, const RenderFrame *frame) {
-	if (!r->deep_color) return frame->swapchain;
+	if (!r->deep_color && !r->list.glass_count) return frame->swapchain;
 	int width = frame->viewport.w, height = frame->viewport.h;
-	if (r->canvas && r->canvas_width == width && r->canvas_height == height) return r->canvas;
+	SDL_GPUTextureFormat format = r->deep_color ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : SDL_GetGPUSwapchainTextureFormat(r->device, r->window);
+	if (r->canvas && r->canvas_format == format && r->canvas_width == width && r->canvas_height == height) return r->canvas;
 	if (r->canvas) SDL_ReleaseGPUTexture(r->device, r->canvas);
 	r->canvas = SDL_CreateGPUTexture(r->device, &(SDL_GPUTextureCreateInfo){
 		.type = SDL_GPU_TEXTURETYPE_2D,
-		.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+		.format = format,
 		.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
 		.width = (Uint32)width, .height = (Uint32)height,
 		.layer_count_or_depth = 1, .num_levels = 1
 	});
+	r->canvas_format = format;
 	r->canvas_width = width;
 	r->canvas_height = height;
 	return r->canvas;
 }
 
 bool renderer_present(Renderer *r, RenderFrame *frame) {
-	if (!r->deep_color) return true;
+	if (!r->deep_color && !r->list.glass_count) return true;
+	if (!r->deep_color) {
+		SDL_GPUBlitRegion source = {.texture = r->canvas, .w = (Uint32)frame->viewport.w, .h = (Uint32)frame->viewport.h}, target = source;
+		target.texture = frame->swapchain;
+		SDL_BlitGPUTexture(frame->cmd, &(SDL_GPUBlitInfo){.source = source, .destination = target, .load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_NEAREST});
+		return true;
+	}
 	if (!renderer_begin_pass(frame, frame->swapchain, frame->viewport, 0, (SDL_FColor){0, 0, 0, 1})) return false;
 	SDL_BindGPUGraphicsPipeline(frame->pass, r->present_pipeline);
 	SDL_BindGPUVertexStorageBuffers(frame->pass, 0, &r->text_buffer, 1);
@@ -1122,11 +1440,17 @@ bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect re
 	};
 	frame->pass = SDL_BeginGPURenderPass(frame->cmd, &info, 1, NULL);
 	if (!frame->pass) return false;
-	frame->region = region;
+	frame->region = frame->limit = region;
 	frame->unit = scale > 0 ? (SDL_FPoint){1 / scale, 1 / scale} : (SDL_FPoint){
 		frame->width / (float)frame->viewport.w, frame->height / (float)frame->viewport.h
 	};
 	return true;
+}
+
+bool renderer_continue_pass(RenderFrame *frame, SDL_GPUTexture *target) {
+	SDL_GPUColorTargetInfo info = {.texture = target, .load_op = SDL_GPU_LOADOP_LOAD, .store_op = SDL_GPU_STOREOP_STORE};
+	frame->pass = SDL_BeginGPURenderPass(frame->cmd, &info, 1, NULL);
+	return frame->pass != NULL;
 }
 
 void renderer_end_pass(RenderFrame *frame) {

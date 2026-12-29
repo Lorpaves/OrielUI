@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <SDL3/SDL.h>
 #include "Animation.h"
+#include "Graphics/Glass.h"
 #include "Graphics/Gradient.h"
+#include "Graphics/Material.h"
 #include <stddef.h>
 
 // 控件和 View 之间的转换：AS_VIEW(button) 得到其中的 View，TO_VIEW(view, Button) 反过来。
@@ -23,6 +25,7 @@
 
 typedef struct View View;
 typedef struct Renderer Renderer;
+typedef struct Path Path;
 
 // 同一棵树的所有节点共用本次绘制的资源和屏幕缩放比例。
 typedef struct ViewDrawContext {
@@ -35,6 +38,8 @@ typedef struct ViewDrawContext {
 	SDL_Rect limit; // 当前画布的范围，clip 可能比它大
 	bool transformed; // 位于旋转或缩放过的视图之内
 	Uint32 mask;    // 圆角裁剪，指向 RenderList.clips，0 表示没有
+	// 现在的坐标怎样换算到窗口中的物理像素，依次为 x、y 方向的单位向量和原点。旋转和缩放过的视图中，毛玻璃按它取景。
+	SDL_FPoint to_window[3];
 } ViewDrawContext;
 
 typedef enum SizingRule {
@@ -61,6 +66,9 @@ typedef struct Shadow {
 	float radius;
 	float offset_x, offset_y;
 	float opacity;
+	// 按画出的内容的形状，包括子视图，如图标、文字和透明的图片。默认为视图的圆角矩形，
+	// 不需要先画到离屏纹理，有背景的卡片和按钮用默认的更快。
+	bool follows_content;
 } Shadow;
 
 typedef struct Border {
@@ -192,9 +200,24 @@ typedef struct View {
 
 	SDL_Color background_color;
 	const Gradient *background_gradient; // 借用，可以由多个视图共用。设置后代替 background_color
+	// 毛玻璃：模糊后面已经画好的内容，画在 background_color 和渐变的下面，它们一般留空。借用，一般用 material_get 得到。
+	// 只能模糊同一个窗口中的内容，不包括窗口后面的桌面。每一块都需要单独模糊，不要在列表的每一行中使用。
+	const Material *background_material;
+	bool merges_glass;   // 把里面的液态玻璃画成一个整体，靠近时连在一起，由 GlassEffectContainerView 设置
+	float glass_spacing; // 相距多少时开始连接
+	const GlassEffect *background_glass; // 液态玻璃，由 GlassEffectView 设置，不能与 background_material 同时使用
 	CornerRadii corner_radius; // 左上、右上、左下、右下，传给 Metal 时按顺时针排列
-	float opacity;          // 当前节点及全部子视图作为整体的透明度，view_init 默认设为 1
+	// 与 NSView 的 hidden 相同，包括全部子视图：不显示，不响应点击和键盘，排列子视图时也不占位置（与 NSStackView 相同）。
+	// 改变后需要 view_set_needs_layout。不能带动画，需要淡出时先改变 opacity，在 animation_on_complete 中隐藏。
+	bool hidden;
+	float opacity;          // 当前节点及全部子视图作为整体的透明度，view_init 默认设为 1。为 0 时仍然响应点击和键盘
 	bool clip_to_bounds;    // 将内容和子视图裁剪到边框以内（含圆角），默认 false
+	// 按任意形状裁剪整个视图，包括背景、边框和子视图，也不响应形状以外的点击。阴影按裁剪后的形状。
+	// 借用，可以由多个视图共用。clip_view_box 和 clip_even_odd 与 Shape 的 view_box 和 even_odd 相同。
+	const Path *clip_path;
+	SDL_FRect clip_view_box;
+	bool clip_even_odd;
+	struct PathCache *clip_cache; // 由 ViewDraw.c 管理
 	// 以中心为原点旋转和缩放，包括全部子视图。只影响显示，不影响布局。
 	float rotation;         // 顺时针角度
 	float scale_x, scale_y; // view_init 默认设为 1，负数为镜像
@@ -227,6 +250,13 @@ typedef struct View {
 	// 随时间变化的内容（如动图）在这里更新，now 为纳秒。画面有变化时返回 true。
 	// 之后还需要更新时，用 view_request_update 把时间记到 next，否则主循环会一直休眠到有输入为止。
 	bool SDLCALL (*update)(View *view, Uint64 now, Uint64 *next);
+	// 与 NSView 的 hitTest: 相同：返回 point 处响应点击和滚动的视图，可以是自己或子视图，返回 NULL 时由下面的视图响应。
+	// 没有设置时为 view_default_hit_test。point 与 view 的 x、y 使用同一坐标，已经换算过旋转和缩放。
+	// 占满窗口的空容器也会挡住下面的视图，用来放置弹窗时，可以让空白处不响应：
+	//
+	//	View *hit = view_default_hit_test(view, point);
+	//	return hit == view ? NULL : hit;
+	View *SDLCALL (*hit_test)(View *view, SDL_FPoint point);
 	// 每次指针事件都会调用，包括指针不在 view 上时，这样才能结束之前的按下或悬停。
 	void SDLCALL (*handle_pointer)(View *view, PointerEvent *event);
 	void SDLCALL (*handle_key)(View *view, KeyEvent *event);
@@ -240,8 +270,6 @@ typedef struct View {
 	bool draws_single_layer;        // draw_content 画出的内容互相不重叠，半透明时不必先合成
 	float SDLCALL (*get_opacity)(const View *view); // 显示时再乘上的透明度，如禁用的按钮
 	bool SDLCALL (*can_focus)(const View *view);    // 现在能否获得焦点，如禁用时不能。先满足 focus_rule 才会调用
-	// point 处的指针事件能否传给子视图，如滚动条盖住的地方不能。
-	bool SDLCALL (*passes_pointer)(const View *view, SDL_FPoint point);
 	bool SDLCALL (*draw_above)(const View *view, ViewDrawContext *ctx); // 画在子视图上面的内容，如滚动条
 	// draw_content 画出的范围，用来跳过屏幕以外的视图。bounds 已经填写为视图和它的四周，超出时再扩大。
 	// 返回 false 表示在屏幕以外也要绘制。没有设置时，只有设置了 clip_to_bounds 才会跳过。
@@ -314,7 +342,12 @@ bool view_fit_window(View *root, SDL_Window *window);
 // 不会重新布局，点击回调里改变了文字或大小时，由调用方执行 view_layout。
 bool view_handle_event(View *root, const SDL_Event *event);
 bool view_contains(const View *view, SDL_FPoint point); // point 与 view 的 x、y 使用同一坐标
-bool view_is_hidden(const View *view); // 完全透明、缩放为 0 或所在的文字没有显示，不响应任何事件
+bool view_is_hidden(const View *view); // 自己隐藏、缩放为 0 或所在的文字没有显示，不响应任何事件
+// point 处响应点击和滚动的视图，没有时返回 NULL。point 使用 view 的父视图的坐标，view 为最外层时就是窗口中的位置。
+View *view_hit_test(View *view, SDL_FPoint point);
+// 没有设置 hit_test 时的做法，相当于 [super hitTest:]：最上面的子视图优先，都没有时为自己。
+// 只响应 view 的范围以内，子视图超出的部分即使显示出来也点不到。
+View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point);
 
 // MARK: ---Draw---
 bool view_draw_shadow(const View *view, ViewDrawContext *ctx);

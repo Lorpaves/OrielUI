@@ -14,15 +14,15 @@ static bool prepare(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect *rect,
 	return true;
 }
 
-static bool append(ViewDrawContext *ctx, RenderTexture texture, SDL_FRect bounds, Uint32 first, bool adds) {
+static bool append(ViewDrawContext *ctx, RenderTexture texture, SDL_FRect bounds, Uint32 first, DrawKind kind) {
 	RenderList *list = &ctx->renderer->list;
 	return render_list_append(list, (DrawCommand){
-		.kind = adds ? DRAW_IMAGE_ADD : DRAW_IMAGE, .first = first, .count = list->vertex_count - first,
+		.kind = kind, .first = first, .count = list->vertex_count - first,
 		.texture = texture.texture, .headroom = texture.headroom, .clip = ctx->clip, .mask = ctx->mask
 	}, bounds);
 }
 
-bool image_draw_part(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source, bool adds, const SDL_Color *tint) {
+static bool draw_quad(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source, DrawKind kind, const SDL_Color *tint) {
 	RenderTexture texture;
 	SDL_FRect bounds;
 	if (!prepare(ctx, surface, &rect, tint != NULL, &texture, &bounds)) return false;
@@ -43,7 +43,16 @@ bool image_draw_part(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect,
 	};
 	const int order[6] = {0, 1, 2, 2, 3, 0};
 	for (int i = 0; i < 6; i++) vertices[i] = corners[order[i]];
-	return append(ctx, texture, bounds, first, adds);
+	return append(ctx, texture, bounds, first, kind);
+}
+
+bool image_draw_part(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source, bool adds, const SDL_Color *tint) {
+	return draw_quad(ctx, surface, rect, source, adds ? DRAW_IMAGE_ADD : DRAW_IMAGE, tint);
+}
+
+bool image_apply_mask(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect) {
+	const SDL_Color white = {255, 255, 255, 255};
+	return draw_quad(ctx, mask, rect, (SDL_FRect){0, 0, 1, 1}, DRAW_IMAGE_MASK, &white);
 }
 
 bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect, const Gradient *gradient, SDL_FRect area, bool adds) {
@@ -51,21 +60,23 @@ bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect
 	SDL_FRect bounds;
 	if (!gradient_validate(gradient) || !prepare(ctx, mask, &rect, true, &texture, &bounds)) return false;
 	if (!texture.texture) return true;
-	int count;
-	GradientVertex *mesh = gradient_create_mesh(gradient, rect, area, ctx->scale, &count);
-	if (!mesh) return false;
+	GradientMesh mesh = {0};
+	if (!gradient_add_mesh(&mesh, gradient, rect, area, ctx->scale)) {
+		SDL_free(mesh.vertices);
+		return false;
+	}
 	RenderList *list = &ctx->renderer->list;
 	Uint32 first = list->vertex_count;
-	TextVertex *vertices = render_list_add_vertices(list, (Uint32)count);
-	for (int i = 0; vertices && i < count; i++) {
+	TextVertex *vertices = render_list_add_vertices(list, (Uint32)mesh.count);
+	for (int i = 0; vertices && i < mesh.count; i++) {
 		vertices[i] = (TextVertex){
-			.pos = mesh[i].pos, .color = mesh[i].color,
-			.uv = {(mesh[i].pos.x - rect.x) / rect.w, (mesh[i].pos.y - rect.y) / rect.h}
+			.pos = mesh.vertices[i].pos, .color = mesh.vertices[i].color,
+			.uv = {(mesh.vertices[i].pos.x - rect.x) / rect.w, (mesh.vertices[i].pos.y - rect.y) / rect.h}
 		};
 		vertices[i].color.a *= ctx->opacity;
 	}
-	SDL_free(mesh);
-	return vertices && append(ctx, texture, bounds, first, adds);
+	SDL_free(mesh.vertices);
+	return vertices && append(ctx, texture, bounds, first, adds ? DRAW_IMAGE_ADD : DRAW_IMAGE);
 }
 
 bool image_draw_surface(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source) {

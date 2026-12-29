@@ -5,7 +5,11 @@
 
 typedef enum GradientType {
 	GRADIENT_LINEAR, // 从 start 到 end
-	GRADIENT_RADIAL  // 以 start 为中心，end 决定横向和纵向的半径，视图不是正方形时为椭圆
+	GRADIENT_RADIAL, // 以 start 为中心，end 决定横向和纵向的半径，视图不是正方形时为椭圆
+	// 角向：以 start 为中心，颜色沿顺时针变化一圈。从 start 指向 end 的方向开始，按两者的差计算，
+	// 不受视图宽高比例的影响，如 end 比 start 小 {0, 1} 时从正上方开始。
+	GRADIENT_CONIC,
+	GRADIENT_TYPE_COUNT
 } GradientType;
 
 enum { GRADIENT_MAX_STOPS = 8 };
@@ -33,10 +37,18 @@ static inline float gradient_get_position(const Gradient *gradient, int index) {
 bool gradient_validate(const Gradient *gradient);
 
 // 把 rect 切成许多三角形，颜色写在顶点上，三角形内线性变化，结果与视图的背景渐变相同。
-// 用来给蒙版着色，改变颜色时不需要重新生成图片。start 和 end 相对于 area 的大小，scale 为每个单位的像素数。
-// 每 3 个顶点为一个三角形，用 SDL_free 释放，失败时返回 NULL。
+// 用来给蒙版和文字着色，改变颜色时不需要重新生成图片。start 和 end 相对于 area 的大小，scale 为每个单位的像素数。
+// 每 3 个顶点为一个三角形，添加到 mesh 的末尾。mesh 全部为 0 时为空，用完后用 SDL_free 释放 vertices。
 typedef struct GradientVertex {
 	SDL_FPoint pos;
 	SDL_FColor color;
 } GradientVertex;
-GradientVertex *gradient_create_mesh(const Gradient *gradient, SDL_FRect rect, SDL_FRect area, float scale, int *count);
+
+typedef struct GradientMesh {
+	GradientVertex *vertices;
+	int count, capacity;
+} GradientMesh;
+
+bool gradient_add_mesh(GradientMesh *mesh, const Gradient *gradient, SDL_FRect rect, SDL_FRect area, float scale);
+// pos 处的颜色，坐标与 area 相同。
+SDL_FColor gradient_get_color(const Gradient *gradient, SDL_FRect area, SDL_FPoint pos);

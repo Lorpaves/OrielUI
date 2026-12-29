@@ -52,9 +52,67 @@ typedef struct {
 } ClipMask;
 
 // 名称以 ADD 结尾的与已有的内容相加，而不是盖在上面。两种画面在同一个组中按比例相加，就是准确的淡入淡出。
+// DRAW_IMAGE_MASK 不画出图片，只按它的不透明度保留已有的内容，用于在组中按任意形状裁剪。
 typedef enum {
-	DRAW_VIEW, DRAW_VIEW_ADD, DRAW_SHADOW, DRAW_TEXT, DRAW_TEXT_ADD, DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_GROUP, DRAW_KIND_COUNT
+	DRAW_VIEW, DRAW_VIEW_ADD, DRAW_SHADOW, DRAW_TEXT, DRAW_TEXT_ADD, DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK, DRAW_GROUP, DRAW_KIND_COUNT,
+	// 以下没有自己的管线。毛玻璃分为两步：先取出现在的画面并模糊，画完阴影后再显示，这样阴影不会透过来。
+	DRAW_BACKDROP, DRAW_GLASS
 } DrawKind;
+
+enum { BLUR_MAX_TAPS = 13, BLUR_MAX_LEVELS = 8, BLUR_MAX_STEPS = BLUR_MAX_LEVELS + 4 };
+
+// 模糊分为几步：每次缩小一半，再横向、纵向各模糊一次。范围大时，缩小后再模糊快得多。
+typedef struct {
+	int margin;             // 四周需要留出的像素
+	int levels;             // 缩小几次
+	int tap_count;          // 每个方向取样几次
+	float taps[BLUR_MAX_TAPS]; // 每次取样的距离，单位为缩小后的像素
+	Uint32 first_vertex;    // 几个边长为 1 的方形，先是不变的颜色，再是每次取样所占的比例
+} Blur;
+
+// 按内容形状的阴影：取出组中内容的形状，模糊后画在内容下面。用 render_list_set_shadow 填写。
+typedef struct {
+	bool enabled;
+	Blur blur;
+	int offset_x, offset_y; // 物理像素
+	Uint32 first_vertex;    // 边长为 1 的方形，颜色为阴影的颜色
+	float radius;           // 物理像素，相同的可以一起模糊
+} GroupShadow;
+
+enum { LIQUID_MAX_SHAPES = 8 };
+
+// 液态玻璃的参数，与着色器中的 LiquidUniform 一一对应。
+typedef struct {
+	float rects[LIQUID_MAX_SHAPES][4]; // 逻辑坐标
+	float radii[LIQUID_MAX_SHAPES][4]; // 左上、右上、右下、左下
+	SDL_FColor tint, tint_low;
+	float capture[4]; // 由 Renderer 填写
+	float count, smoothness, pixels, opacity;
+	float refraction, height, blur_near, blur_far;
+	float depth, lighten, darken, frost;
+	float black, white, saturation, dark;
+	float fill, fill_opacity, frosted, highlight;
+	float lift, contrast, chroma, prepared;
+} LiquidUniform;
+
+// 毛玻璃：模糊后面的画面，再提高饱和度、盖上颜色、限制亮度。
+typedef struct {
+	SDL_Rect region;       // 所在的范围，单位为当前画布的物理像素
+	Uint32 group;          // 所在的组，编号从 1 开始，0 表示直接在窗口中
+	Blur blur;
+	float saturation, darkest, brightest;
+	SDL_FColor tint;
+	// 三个边长为 1 的方形：先是从窗口取景用的，uv 为对应窗口中的位置，再是显示用的，最后是没有 fs_glass 时用的。
+	Uint32 first_vertex;
+	SDL_GPUTexture *steps[BLUR_MAX_STEPS], *texture; // 由 Renderer 持有，texture 为最后的结果
+
+	// 液态玻璃。region 比玻璃大一圈，折射和高光在显示时由着色器计算。
+	bool is_liquid;
+	SDL_Rect bounds;        // 玻璃自己的范围
+	LiquidUniform liquid;
+	Blur frost;             // 在 blur 的基础上继续模糊
+	SDL_GPUTexture *sharp, *frost_steps[2]; // Regular 的 sharp 就是缩小后的画面，与系统一样略微柔和
+} GlassItem;
 
 // 半透明、旋转或缩放的子树先画到离屏纹理，再作为一个整体叠加，内部重叠的部分不会互相透出。
 typedef struct {
@@ -62,14 +120,31 @@ typedef struct {
 	float scale;             // 组内每个逻辑单位对应的像素数
 	bool transformed;        // 用顶点指定叠加的位置，否则原位叠加
 	bool in_transform;       // 自身或外层有旋转、缩放，组内坐标与窗口不对应
+	bool has_glass;          // 其中有毛玻璃，等后面的画面画好之后才能画
 
 	Uint32 begin, end;       // 组内命令的范围，紧跟在对应的 DRAW_GROUP 之后
 	Uint32 parent;           // 外层组，编号从 1 开始，0 表示没有
 	Uint32 first_vertex;     // transformed 时共 6 个顶点
 	SDL_Rect bounds;         // 组内全部绘制的范围，单位为物理像素
-	SDL_Rect region;         // 纹理实际覆盖的范围，即 bounds 在窗口内的部分
-	SDL_GPUTexture *texture; // 由 Renderer 持有
+	SDL_Rect region;         // 纹理实际覆盖的范围，即 bounds 在窗口内的部分。有阴影时四周多出 blur.margin
+	GroupShadow shadow;
+	// 由 Renderer 填写，画在第几张 GroupPage 的什么位置。不需要绘制时 page 为 0，否则从 1 开始。
+	Uint32 page, next_in_page;
+	int page_x, page_y;
 } RenderGroup;
+
+// 一张离屏纹理，由许多小的组共用。每次切换绘制目标都有固定的开销，拼在一起后只需要切换一次。
+// 同一张中的组互不包含，阴影的模糊程度也相同，可以一起模糊。
+typedef struct {
+	Uint32 depth;           // 组的层数，先画里面的
+	Uint32 first, last;     // 其中的组，编号从 1 开始，用 next_in_page 遍历
+	bool exclusive;         // 只有一个组，大小与它相同
+	float radius;           // 阴影的模糊程度，没有阴影时为负数
+	int width, height;
+	int x, y, row_height;   // 正在排列的一行
+	SDL_GPUTexture *texture; // 由 Renderer 持有
+	SDL_GPUTexture *steps[BLUR_MAX_LEVELS + 3], *shadow; // 模糊的各个步骤，shadow 为最后的结果
+} GroupPage;
 
 typedef struct {
 	DrawKind kind;
@@ -90,12 +165,14 @@ typedef struct {
 	GradientData *gradients;
 	const void *last_gradient; // 最近加入的渐变，连续使用同一个时不重复上传
 	RenderGroup *groups;
+	GlassItem *glasses;
 	TTF_Text **lines; // 每行一段或多段文字，保持图集引用直到下一次构建
 	Uint32 vertex_count, vertex_capacity;
 	Uint32 line_count, line_capacity;
 	Uint32 clip_count, clip_capacity;
 	Uint32 gradient_count, gradient_capacity;
 	Uint32 group_count, group_capacity;
+	Uint32 glass_count, glass_capacity;
 	Uint32 current_group; // 正在构建的组，编号从 1 开始
 	Uint32 merge_start;   // 此前的命令属于已结束的组，不能再合并
 	bool has_deep_color;  // 含有 HDR 或 16 位图片
@@ -111,11 +188,16 @@ typedef struct Renderer {
 	// 渲染管线，按 DrawKind 排列。第二组输出到浮点画布，首次需要时才创建。
 	SDL_GPUGraphicsPipeline *pipelines[2][DRAW_KIND_COUNT];
 	SDL_GPUGraphicsPipeline *present_pipeline;
+	SDL_GPUGraphicsPipeline *glass_pipeline;
+	SDL_GPUGraphicsPipeline *liquid_pipelines[2]; // 普通和 HDR 的输出格式
+	bool liquid_missing; // 没有这个平台的 fs_liquid，改用毛玻璃
+	bool glass_missing; // 没有这个平台的 fs_glass，只盖上颜色，不改变饱和度
 
 	// 画面中有 HDR 或 16 位图片时，先画到浮点画布，再转换为线性亮度输出。
 	// 画布仍使用 sRGB 曲线，所以混合效果与普通模式一致，只是数值可以大于 1。
 	bool deep_color;
-	SDL_GPUTexture *canvas;
+	SDL_GPUTexture *canvas; // 有毛玻璃时也需要，窗口的纹理不能读取
+	SDL_GPUTextureFormat canvas_format;
 	int canvas_width, canvas_height;
 	float headroom; // 屏幕当前能显示的最大亮度是普通白色的多少倍，随环境和系统亮度变化
 
@@ -126,6 +208,7 @@ typedef struct Renderer {
 	bool blending;                // 这一帧用到了 blend_engine
 	struct RenderFont *fonts;
 	struct RenderImage *images;
+	SDL_Surface *white; // 只有一个白色的像素
 	struct RenderTarget *targets;
 
 	// GPU实例数据
@@ -165,6 +248,8 @@ typedef struct Renderer {
 
 	// 离屏组对应的窗口大小，变化后需要重画
 	int group_width, group_height;
+	GroupPage *pages;
+	Uint32 page_count, page_capacity;
 
 	// 脏标记
 	bool view_dirty;
@@ -192,6 +277,15 @@ bool render_list_add_mask(RenderList *list, ClipMask mask, Uint32 *index);
 // source 用来识别相同的渐变。失败时返回 0。
 Uint32 render_list_add_gradient(RenderList *list, const GradientData *gradient, const void *source);
 // 两者之间追加的命令作为一个整体叠加到外层，可以嵌套。group 只需要填写前四项。
+// 在 render_list_begin_group 之前调用，给 group 加上按内容形状的阴影。radius 为模糊的距离，与 offset 都以物理像素为单位。
+bool render_list_set_shadow(RenderList *list, RenderGroup *group, SDL_FColor color, float radius, SDL_FPoint offset);
+// 添加一块毛玻璃，返回编号。glass 中需要填写 region、饱和度、颜色和亮度，sigma 为模糊的标准差，单位为物理像素。
+// corners 为 region 的左上、右上、左下、右下角在窗口中的位置，0–1。
+bool renderer_add_glass(Renderer *renderer, GlassItem glass, float sigma, const SDL_FPoint corners[4], float opacity, Uint32 *index);
+// 能否绘制液态玻璃，不能时改用毛玻璃。
+bool renderer_supports_liquid(Renderer *renderer);
+// 与 renderer_add_glass 相同，但为液态玻璃，需要填写 region、bounds 和 liquid。sigma 为略微模糊和磨砂的画面的标准差。
+bool renderer_add_liquid(Renderer *renderer, GlassItem glass, const float sigma[2], const SDL_FPoint corners[4], Uint32 *index);
 bool render_list_begin_group(RenderList *list, RenderGroup group, SDL_Rect clip, Uint32 mask);
 // bounds 为叠加后在外层占据的范围，NULL 表示与组内范围相同。
 void render_list_end_group(RenderList *list, const SDL_FRect *bounds);
@@ -219,6 +313,8 @@ typedef struct RenderTexture {
 bool renderer_get_texture(Renderer *renderer, SDL_Surface *surface, bool mask, RenderTexture *texture);
 // 本次不绘制，但保留已经上传的纹理。没有上传过时什么也不做。
 void renderer_keep_texture(Renderer *renderer, SDL_Surface *surface);
+// 只有一个白色像素的图片，用来画没有形状的渐变。失败时返回 NULL。
+SDL_Surface *renderer_get_white(Renderer *renderer);
 
 typedef struct RenderFrame {
 	SDL_GPUCommandBuffer *cmd;
@@ -227,6 +323,7 @@ typedef struct RenderFrame {
 	float width, height; // 逻辑尺寸
 	SDL_Rect viewport; // 整个窗口，物理像素
 	SDL_Rect region;   // 当前通道覆盖的范围，物理像素
+	SDL_Rect limit;    // 其中可以绘制的部分，几个组共用一张纹理时才比 region 小
 	SDL_FPoint unit;   // 当前通道每个像素对应的逻辑尺寸
 } RenderFrame;
 
@@ -242,12 +339,14 @@ bool renderer_handle_event(Renderer *renderer, const SDL_Event *event);
 bool renderer_draw_frame(Renderer *renderer);
 // 上传数据并取得窗口纹理。成功但 cmd 为空表示本帧没有可用的窗口纹理，直接跳过。
 bool renderer_begin_frame(Renderer *renderer, RenderFrame *frame);
-// 为离屏组分配纹理。groups_dirty 为假时可以直接沿用上一帧的内容。
+// 为离屏组分配纹理，按层数从里到外排列在 pages 中。groups_dirty 为假时可以直接沿用上一帧的内容。
 bool renderer_prepare_groups(Renderer *renderer, const RenderFrame *frame);
 // target 只覆盖窗口中的 region 部分，绘制时仍使用窗口坐标。scale 为每个逻辑单位的像素数，0 表示与窗口一致。
 bool renderer_begin_pass(RenderFrame *frame, SDL_GPUTexture *target, SDL_Rect region, float scale, SDL_FColor clear);
+// 接着画 renderer_end_pass 之前的内容，region、limit 和 unit 需要自己恢复。
+bool renderer_continue_pass(RenderFrame *frame, SDL_GPUTexture *target);
 void renderer_end_pass(RenderFrame *frame);
-// 返回主画面的渲染目标。普通模式下就是窗口纹理，否则为浮点画布，画完后由 renderer_present 输出到窗口。
+// 返回主画面的渲染目标。一般就是窗口纹理，有 HDR 或毛玻璃时为单独的画布，画完后由 renderer_present 输出到窗口。
 SDL_GPUTexture *renderer_get_canvas(Renderer *renderer, const RenderFrame *frame);
 bool renderer_present(Renderer *renderer, RenderFrame *frame);
 // success 为假时仍会提交命令缓冲区，但保留脏标记，下一帧重新绘制。

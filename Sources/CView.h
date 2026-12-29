@@ -11,6 +11,7 @@
 // 控件
 #include "Controls/AttributedLabel.h"
 #include "Controls/Button.h"
+#include "Controls/GlassEffectView.h"
 #include "Controls/Image.h"
 #include "Controls/Label.h"
 #include "Controls/ScrollView.h"
@@ -23,6 +24,8 @@
 #include "Text/Font.h"
 
 // 图形和窗口的绘制
+#include "Graphics/Glass.h"
 #include "Graphics/Gradient.h"
+#include "Graphics/Material.h"
 #include "Graphics/Path.h"
 #include "Graphics/Renderer.h"

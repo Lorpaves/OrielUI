@@ -23,6 +23,30 @@ struct FrameUniform {
 	float2 _pad;
 };
 
+struct GlassUniform {
+	float4 tint;      // 盖在上面的颜色，已经换到 P3
+	float saturation; // 饱和度，1 为不变
+	float darkest;
+	float brightest;
+	float prepares;   // 大于 0 时只把颜色换到 P3，在模糊之前使用
+};
+
+// 液态玻璃的参数，与 Renderer.h 中的 LiquidUniform 一致。
+struct LiquidUniform {
+	float4 rects[8];        // 每块玻璃的 x、y、w、h，逻辑坐标
+	float4 radii[8];        // 圆角，左上、右上、右下、左下
+	float4 tint;            // 染色，玻璃最亮的地方使用，a 为 0 时不染色
+	float4 tint_low;        // 玻璃最暗的地方使用的颜色
+	float4 capture;         // 取景的画面左上角的物理像素，以及 1 / 它的大小
+	float count, smoothness, pixels, opacity; // 几块玻璃，相邻时融合的范围，每个逻辑单位的像素数，不透明度
+	float refraction, height, blur_near, blur_far; // 折射的距离和范围，边缘和深处模糊的比例
+	float depth, lighten, darken, frost;       // 多深算深处，以及三种与模糊画面混合的比例
+	float black, white, saturation, dark;      // 亮度的范围，饱和度，是否为深色
+	float fill, fill_opacity, frosted, highlight; // 盖上的灰色，色调的程度，高光的强度
+	float lift, contrast, chroma;              // 高光怎样提亮：亮度加多少、乘多少，彩色乘多少
+	float prepared;                            // 清楚的画面是否已经换到 P3
+};
+
 struct ViewIn {
 	float4 rect;           // x, y, w, h
 	float4 color;          // 背景颜色 RGBA
@@ -83,13 +107,28 @@ StructuredBuffer<ViewShadowIn> shadows : register(t0, space0);
 StructuredBuffer<TextVertex> vertices : register(t0, space0);
 #endif
 #else
+#ifdef FS_GLASS
+cbuffer Glass : register(b0, space3) { GlassUniform glass; };
+static const FrameUniform frame = (FrameUniform)0; // 共用的函数会引用它
+#else
 cbuffer Frame : register(b0, space3) { FrameUniform frame; };
+#endif
 // 编号从纹理开始，接着是缓冲区。
 #ifdef HAS_TEXTURE
 Texture2D<float4> image : register(t0, space2);
 SamplerState image_sampler : register(s0, space2);
+#ifdef FS_LIQUID
+Texture2D<float4> blurred : register(t1, space2);
+SamplerState blurred_sampler : register(s1, space2);
+Texture2D<float4> frosted : register(t2, space2);
+SamplerState frosted_sampler : register(s2, space2);
+StructuredBuffer<ClipMask> masks : register(t3, space2);
+StructuredBuffer<GradientData> gradients : register(t4, space2);
+cbuffer Liquid : register(b1, space3) { LiquidUniform liquid; };
+#else
 StructuredBuffer<ClipMask> masks : register(t1, space2);
 StructuredBuffer<GradientData> gradients : register(t2, space2);
+#endif
 #else
 StructuredBuffer<ClipMask> masks : register(t0, space2);
 StructuredBuffer<GradientData> gradients : register(t1, space2);
@@ -364,5 +403,111 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 #ifdef FS_PRESENT
 float4 main(float4 pos : SV_Position) : SV_Target0 {
 	return float4(srgb_to_linear(image.Load(int3(int2(pos.xy), 0)).rgb), 1.0);
+}
+#endif
+
+// 毛玻璃。macOS 在屏幕的 P3 色域中模糊和调整颜色，这里相同，最后再换回 sRGB。
+#ifdef FS_GLASS
+float4 main(float4 pos : SV_Position) : SV_Target0 {
+	// 面板以外没有内容，除以 Alpha 就是只用面板以内的画面模糊的结果。
+	float4 color = image.Load(int3(int2(pos.xy), 0));
+	if (color.a > 0.0) color.rgb /= color.a;
+	if (glass.prepares > 0.0) {
+		float3 light = srgb_to_linear(saturate(color.rgb));
+		float3 wide = float3(
+			dot(light, float3(0.8224621, 0.1775380, 0.0)), dot(light, float3(0.0331941, 0.9668058, 0.0)),
+			dot(light, float3(0.0170827, 0.0723974, 0.9105199)));
+		return float4(linear_to_srgb(saturate(wide)), color.a);
+	}
+	// 依次提高饱和度、盖上颜色、限制亮度。
+	float gray = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
+	color.rgb = saturate(lerp(float3(gray, gray, gray), color.rgb, glass.saturation));
+	color.rgb = clamp(lerp(color.rgb, glass.tint.rgb, glass.tint.a), glass.darkest, glass.brightest);
+	float3 wide = srgb_to_linear(color.rgb);
+	float3 light = float3(
+		dot(wide, float3(1.2249401, -0.2249404, 0.0)), dot(wide, float3(-0.0420569, 1.0420571, 0.0)),
+		dot(wide, float3(-0.0196376, -0.0786361, 1.0982735)));
+	return float4(linear_to_srgb(saturate(light)), 1.0);
+}
+#endif
+
+// 液态玻璃，参数和算法与 NSGlassEffectView 一致，数值由实测得到。三张画面依次为：清楚的、略微模糊的、磨砂的。
+// 清楚的一张可能还是 sRGB，其余已经换到 P3。
+#ifdef FS_LIQUID
+// 到圆角矩形的距离，里面为负数。几块靠近时平滑地连在一起。
+float liquid_distance(float2 p) {
+	float result = 1e6;
+	for (int i = 0; i < int(liquid.count); i++) {
+		float4 rect = liquid.rects[i];
+		float d = sd_rounded_box(p - rect.xy - rect.zw * 0.5, rect.zw * 0.5, liquid.radii[i]);
+		float h = max(liquid.smoothness - abs(result - d), 0.0) / max(liquid.smoothness, 0.0001);
+		result = min(result, d) - h * h * liquid.smoothness * 0.25;
+	}
+	return result;
+}
+
+float3 srgb_to_p3(float3 color) {
+	float3 light = srgb_to_linear(saturate(color));
+	return linear_to_srgb(saturate(float3(
+		dot(light, float3(0.8224621, 0.1775380, 0.0)), dot(light, float3(0.0331941, 0.9668058, 0.0)),
+		dot(light, float3(0.0170827, 0.0723974, 0.9105199)))));
+}
+
+float3 p3_to_srgb(float3 color) {
+	float3 wide = srgb_to_linear(saturate(color));
+	return linear_to_srgb(saturate(float3(
+		dot(wide, float3(1.2249401, -0.2249404, 0.0)), dot(wide, float3(-0.0420569, 1.0420571, 0.0)),
+		dot(wide, float3(-0.0196376, -0.0786361, 1.0982735)))));
+}
+
+float4 main(TextOut input) : SV_Target0 {
+	float2 pixel = input.pos.xy + frame.origin;
+	float2 p = pixel * frame.scale;
+	float outside = liquid_distance(p), tiny = 0.5 / liquid.pixels;
+	float coverage = saturate(0.5 - outside * liquid.pixels) * liquid.opacity * clip_coverage(input.pos.xy);
+	if (coverage <= 0.0) discard;
+	float2 slope = float2(
+		liquid_distance(p + float2(tiny, 0.0)) - liquid_distance(p - float2(tiny, 0.0)),
+		liquid_distance(p + float2(0.0, tiny)) - liquid_distance(p - float2(0.0, tiny)));
+	float2 normal = slope / max(length(slope), 0.0001); // 指向外面
+	float depth = max(-outside, 0.0);
+
+	// 边缘像一圈圆形的透镜，离边缘越近，取的画面越靠里。
+	float edge = 1.0 - saturate(depth / max(liquid.height, 0.0001));
+	float2 moved = -normal * liquid.refraction * (1.0 - sqrt(max(1.0 - edge * edge, 0.0)));
+	float2 uv = (pixel - liquid.capture.xy) * liquid.capture.zw, bent = uv + moved * liquid.pixels * liquid.capture.zw;
+	float4 clear = image.Sample(image_sampler, bent), soft = blurred.Sample(blurred_sampler, bent), frost = frosted.Sample(frosted_sampler, uv);
+	float3 color = clear.rgb / max(clear.a, 0.0001);
+	if (liquid.prepared <= 0.0) color = srgb_to_p3(color);
+	color = lerp(color, soft.rgb / max(soft.a, 0.0001), lerp(liquid.blur_near, liquid.blur_far, saturate(depth / liquid.depth)));
+	// 模糊的画面没有折射。浅色时去掉暗的细节，深色时去掉亮的细节，文字才看得清。
+	float3 plain = frost.rgb / max(frost.a, 0.0001);
+	color = lerp(color, max(color, plain), liquid.lighten);
+	color = lerp(color, min(color, plain), liquid.darken);
+	color = lerp(color, plain, liquid.frost);
+
+	// 只压缩亮度的范围，彩色的部分单独改变饱和度。
+	float light = dot(color, float3(0.2126, 0.7152, 0.0722)), curve = light;
+	if (liquid.dark > 0.0) {
+		curve = light * (0.785 + light * (0.0131 - light * 0.3506));
+	} else if (liquid.dark == 0.0) {
+		float high = max(light * 2.0 - 1.0, 0.0);
+		curve = 0.0125 + light * 1.045 - high * high * 0.11 + liquid.frosted * 0.068 * (1.0 - light);
+	}
+	float strength = liquid.saturation * pow(min(curve / max(light, 0.0001), 1.0), 0.7);
+	float level = lerp(liquid.black, liquid.white, curve);
+	color = lerp((color - light) * strength + level, (float3)(liquid.fill), liquid.fill_opacity);
+	// 染色仍然能看出后面的明暗。
+	color = saturate(color);
+	float shade = dot(color, float3(0.2126, 0.7152, 0.0722));
+	color = saturate(lerp(color, lerp(liquid.tint_low.rgb, liquid.tint.rgb, shade), liquid.tint.a));
+
+	// 光从正上方和正下方照过来：最外面一圈很亮，再往里是淡淡的光晕，左右两侧没有。
+	float angle = 1.0 - acos(saturate(abs(normal.y))) / 1.5707963;
+	float halo = 1.0 - saturate(depth / 8.0), rim = saturate(saturate(1.3 - depth * 1.15) + 0.25 * halo * halo);
+	float gray = dot(color, float3(0.2126, 0.7152, 0.0722));
+	float3 bright = gray * liquid.contrast + (color - gray) * liquid.chroma + liquid.lift;
+	color = saturate(color + (bright - color) * rim * angle * liquid.highlight);
+	return float4(p3_to_srgb(color), coverage);
 }
 #endif

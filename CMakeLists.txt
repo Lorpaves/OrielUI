@@ -26,14 +26,17 @@ add_library(
 	Sources/Text/FontFile.c
 	Sources/Text/LineBreak.c
 	Sources/Text/TextLayout.c
+	Sources/Graphics/Glass.c
 	Sources/Graphics/Gradient.c
 	Sources/Graphics/ImageLoader.c
+	Sources/Graphics/Material.c
 	Sources/Graphics/Path.c
 	Sources/Graphics/RenderFrame.c
 	Sources/Graphics/Renderer.c
 	Sources/View/Animation.c
 	Sources/View/Focus.c
 	Sources/View/ImageDraw.c
+	Sources/View/PathDraw.c
 	Sources/View/TextDraw.c
 	Sources/View/View.c
 	Sources/View/ViewDraw.c
@@ -41,6 +44,7 @@ add_library(
 	Sources/View/ViewLayout.c
 	Sources/Controls/AttributedLabel.c
 	Sources/Controls/Button.c
+	Sources/Controls/GlassEffectView.c
 	Sources/Controls/Image.c
 	Sources/Controls/Label.c
 	Sources/Controls/ScrollView.c

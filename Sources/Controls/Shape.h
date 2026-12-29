@@ -1,5 +1,6 @@
 #pragma once
 #include "Graphics/Path.h"
+#include "View/PathDraw.h"
 #include "View/View.h"
 
 // 显示一个 Path，可以填充和描边，颜色、线宽和显示的范围都能带动画。
@@ -26,10 +27,7 @@ typedef struct Shape {
 	StrokeStyle stroke;     // 默认宽 1。trim_start 和 trim_end 默认为 0 和 1
 
 	// 生成的蒙版，形状和大小没有变化时重复使用，改变颜色不需要重新生成。
-	struct ShapeMask {
-		PathMask mask;
-		struct { Uint32 version, even_odd; float scale, x, y; StrokeStyle style; SDL_Rect region; } key;
-	} fill_mask, stroke_mask;
+	PathCache fill_mask, stroke_mask;
 } Shape;
 
 Shape *shape_create(Path *path);

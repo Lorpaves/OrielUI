@@ -533,6 +533,26 @@ bool path_fill_mask(const Path *path, float scale, SDL_FPoint offset, bool even_
 	return (ok && raster_finish(&raster, even_odd, mask)) || SDL_OutOfMemory();
 }
 
+bool path_contains(const Path *path, SDL_FPoint point, bool even_odd) {
+	Flattened flat = {0};
+	int winding = 0;
+	// 放大后展开，曲线很小的时候也足够准确。
+	const float scale = 8;
+	bool ok = flatten(path, scale, (SDL_FPoint){0}, &flat);
+	point = (SDL_FPoint){point.x * scale, point.y * scale};
+	for (int i = 0; ok && i < flat.line_count; i++) {
+		const SDL_FPoint *points = flat.points + flat.lines[i].start;
+		int count = flat.lines[i].count;
+		for (int k = 0; k < count; k++) {
+			SDL_FPoint a = points[k], b = points[(k + 1) % count];
+			if ((a.y <= point.y) == (b.y <= point.y)) continue;
+			if (a.x + (b.x - a.x) * (point.y - a.y) / (b.y - a.y) > point.x) winding += a.y < b.y ? 1 : -1;
+		}
+	}
+	free_flattened(&flat);
+	return even_odd ? winding % 2 : winding != 0;
+}
+
 // MARK: ---Stroke---
 // 描边由许多小块组成：每段直线一块，拐角和端点各补一块。相邻的小块共用一条边，既没有缝隙，也不会重叠。
 #define MITER_LIMIT 4.0f

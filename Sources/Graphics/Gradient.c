@@ -6,12 +6,6 @@ typedef struct Polygon {
 	int count;
 } Polygon;
 
-typedef struct Mesh {
-	const Gradient *gradient;
-	GradientVertex *vertices;
-	int count, capacity;
-} Mesh;
-
 static void add_point(Polygon *polygon, SDL_FPoint pos, float t) {
 	if (polygon->count == (int)SDL_arraysize(polygon->points)) return;
 	polygon->points[polygon->count].pos = pos;
@@ -19,7 +13,7 @@ static void add_point(Polygon *polygon, SDL_FPoint pos, float t) {
 }
 
 // 第 band 段的颜色。第 0 段在第一个颜色之前，之后每段位于相邻的两个颜色之间，最后一段在末尾之后。
-static SDL_FColor get_color(const Gradient *gradient, int band, float t) {
+static SDL_FColor get_band_color(const Gradient *gradient, int band, float t) {
 	SDL_Color a = gradient->stops[SDL_max(band - 1, 0)].color, b = gradient->stops[SDL_min(band, gradient->stop_count - 1)].color;
 	float amount = 0;
 	if (band > 0 && band < gradient->stop_count) {
@@ -32,7 +26,7 @@ static SDL_FColor get_color(const Gradient *gradient, int band, float t) {
 	};
 }
 
-static bool add_polygon(Mesh *mesh, const Polygon *polygon, int band) {
+static bool add_polygon(GradientMesh *mesh, const Gradient *gradient, const Polygon *polygon, int band) {
 	if (polygon->count < 3) return true;
 	int added = (polygon->count - 2) * 3;
 	if (mesh->count + added > mesh->capacity) {
@@ -46,7 +40,7 @@ static bool add_polygon(Mesh *mesh, const Polygon *polygon, int band) {
 		const int corners[] = {0, i - 1, i};
 		for (int j = 0; j < 3; j++) {
 			mesh->vertices[mesh->count++] = (GradientVertex){
-				polygon->points[corners[j]].pos, get_color(mesh->gradient, band, polygon->points[corners[j]].t)
+				polygon->points[corners[j]].pos, get_band_color(gradient, band, polygon->points[corners[j]].t)
 			};
 		}
 	}
@@ -70,8 +64,7 @@ static void split(const Polygon *polygon, float position, Polygon *low, Polygon 
 	}
 }
 
-static bool add_linear(Mesh *mesh, SDL_FRect rect, SDL_FRect area) {
-	const Gradient *gradient = mesh->gradient;
+static bool add_linear(GradientMesh *mesh, const Gradient *gradient, SDL_FRect rect, SDL_FRect area) {
 	SDL_FPoint axis = {gradient->end.x - gradient->start.x, gradient->end.y - gradient->start.y};
 	float length = SDL_max(axis.x * axis.x + axis.y * axis.y, 0.0001f); // 与着色器相同
 	Polygon rest = {0}, low, high;
@@ -82,13 +75,13 @@ static bool add_linear(Mesh *mesh, SDL_FRect rect, SDL_FRect area) {
 	}
 	for (int i = 0; i < gradient->stop_count; i++) {
 		split(&rest, gradient_get_position(gradient, i), &low, &high);
-		if (!add_polygon(mesh, &low, i)) return false;
+		if (!add_polygon(mesh, gradient, &low, i)) return false;
 		rest = high;
 	}
-	return add_polygon(mesh, &rest, gradient->stop_count);
+	return add_polygon(mesh, gradient, &rest, gradient->stop_count);
 }
 
-// MARK: ---Radial---
+// MARK: ---Round---
 // 只保留一条边以内的部分。同一条线段无论从哪一端开始，得到的交点都相同，相邻的两块之间不会有缝隙。
 static void clip(Polygon *polygon, bool vertical, float limit, bool keeps_above) {
 	Polygon result = {0};
@@ -115,65 +108,145 @@ static void clip(Polygon *polygon, bool vertical, float limit, bool keeps_above)
 	*polygon = result;
 }
 
+static void clip_to_rect(Polygon *polygon, SDL_FRect rect) {
+	clip(polygon, false, rect.x, true);
+	clip(polygon, false, rect.x + rect.w, false);
+	clip(polygon, true, rect.y, true);
+	clip(polygon, true, rect.y + rect.h, false);
+}
+
+// 从 center 看 rect 所占的角度，返回中间的方向，half 为两边各多少。width 和 height 为椭圆的半径，圆形时为 1。
+// 用来跳过碰不到 rect 的部分，如一个字只需要整圈中很小的一段。
+static float get_angle_range(SDL_FRect rect, SDL_FPoint center, float width, float height, float *half) {
+	*half = SDL_PI_F;
+	if (center.x >= rect.x && center.x <= rect.x + rect.w && center.y >= rect.y && center.y <= rect.y + rect.h) return 0;
+	float middle = SDL_atan2f((rect.y + rect.h / 2 - center.y) / height, (rect.x + rect.w / 2 - center.x) / width);
+	*half = 0;
+	for (int i = 0; i < 4; i++) {
+		float x = (rect.x + (i & 1 ? rect.w : 0) - center.x) / width, y = (rect.y + (i & 2 ? rect.h : 0) - center.y) / height;
+		float angle = SDL_fabsf(SDL_atan2f(y, x) - middle);
+		*half = SDL_max(*half, SDL_min(angle, 2 * SDL_PI_F - angle));
+	}
+	return middle;
+}
+
+// rect 中离 center 最近和最远的距离。
+static void get_distances(SDL_FRect rect, SDL_FPoint center, float width, float height, float *nearest, float *farthest) {
+	float x0 = (rect.x - center.x) / width, x1 = x0 + rect.w / width, y0 = (rect.y - center.y) / height, y1 = y0 + rect.h / height;
+	float x = SDL_max(SDL_fabsf(x0), SDL_fabsf(x1)), y = SDL_max(SDL_fabsf(y0), SDL_fabsf(y1));
+	*farthest = SDL_sqrtf(x * x + y * y);
+	x = SDL_max(0, SDL_max(x0, -x1));
+	y = SDL_max(0, SDL_max(y0, -y1));
+	*nearest = SDL_sqrtf(x * x + y * y);
+}
+
 // 画成一圈圈的多边形，每一圈的边数足够多，看不出与圆的差别。
-static bool add_radial(Mesh *mesh, SDL_FRect rect, SDL_FRect area, float scale) {
-	const Gradient *gradient = mesh->gradient;
+static bool add_radial(GradientMesh *mesh, const Gradient *gradient, SDL_FRect rect, SDL_FRect area, float scale) {
 	SDL_FPoint center = {area.x + gradient->start.x * area.w, area.y + gradient->start.y * area.h};
 	float width = SDL_max(SDL_fabsf(gradient->end.x - gradient->start.x), 0.0001f) * area.w; // 与着色器相同
 	float height = SDL_max(SDL_fabsf(gradient->end.y - gradient->start.y), 0.0001f) * area.h;
-	float farthest = 0;
-	for (int i = 0; i < 4; i++) {
-		float x = (rect.x + (i & 1 ? rect.w : 0) - center.x) / width, y = (rect.y + (i & 2 ? rect.h : 0) - center.y) / height;
-		farthest = SDL_max(farthest, SDL_sqrtf(x * x + y * y));
-	}
+	float nearest, farthest, half;
+	get_distances(rect, center, width, height, &nearest, &farthest);
 	// 每条边的中间与圆的距离不超过 0.1 个像素。
 	int last = gradient->stop_count - 1;
 	float radius = SDL_max(width, height) * scale * SDL_min(farthest, gradient_get_position(gradient, last));
 	enum { MIN_SIDES = 48, MAX_SIDES = 256 };
 	int sides = SDL_clamp((int)(SDL_PI_F / SDL_sqrtf(0.2f / SDL_max(radius, 1.0f))), MIN_SIDES, MAX_SIDES);
+	float step = 2 * SDL_PI_F / (float)sides, middle = get_angle_range(rect, center, width, height, &half);
+	int first = 0, count = sides;
+	if (half < SDL_PI_F - step) {
+		first = (int)SDL_floorf((middle - half) / step);
+		count = SDL_min(sides, (int)SDL_ceilf((middle + half) / step) - first);
+	}
 	SDL_FPoint directions[MAX_SIDES + 1];
-	for (int i = 0; i < sides; i++) {
-		float angle = 2 * SDL_PI_F * (float)i / (float)sides;
+	for (int i = 0; i <= count; i++) {
+		float angle = step * (float)((first + i + sides) % sides); // 同一个方向总是得到相同的数值
 		directions[i] = (SDL_FPoint){SDL_cosf(angle) * width, SDL_sinf(angle) * height};
 	}
-	directions[sides] = directions[0];
 	farthest *= 1.01f; // 边的中间比顶点离中心近
 
 	float inner = 0;
 	for (int band = 0; band <= gradient->stop_count && inner < farthest; band++) {
 		float outer = band <= last ? SDL_max(gradient_get_position(gradient, band), inner) : farthest;
-		for (int i = 0; i < sides && outer > inner; i++) {
+		for (int i = 0; i < count && outer > inner && outer >= nearest; i++) {
 			SDL_FPoint a = directions[i], b = directions[i + 1];
 			Polygon ring = {0};
 			add_point(&ring, (SDL_FPoint){center.x + a.x * inner, center.y + a.y * inner}, inner);
 			add_point(&ring, (SDL_FPoint){center.x + a.x * outer, center.y + a.y * outer}, outer);
 			add_point(&ring, (SDL_FPoint){center.x + b.x * outer, center.y + b.y * outer}, outer);
 			if (inner > 0) add_point(&ring, (SDL_FPoint){center.x + b.x * inner, center.y + b.y * inner}, inner);
-			clip(&ring, false, rect.x, true);
-			clip(&ring, false, rect.x + rect.w, false);
-			clip(&ring, true, rect.y, true);
-			clip(&ring, true, rect.y + rect.h, false);
-			if (!add_polygon(mesh, &ring, band)) return false;
+			clip_to_rect(&ring, rect);
+			if (!add_polygon(mesh, gradient, &ring, band)) return false;
 		}
 		inner = outer;
 	}
 	return true;
 }
 
-GradientVertex *gradient_create_mesh(const Gradient *gradient, SDL_FRect rect, SDL_FRect area, float scale, int *count) {
-	*count = 0;
-	if (!gradient_validate(gradient)) return NULL;
-	Mesh mesh = {.gradient = gradient, .capacity = 60};
-	mesh.vertices = SDL_malloc((size_t)mesh.capacity * sizeof *mesh.vertices);
-	if (!mesh.vertices) return NULL;
-	bool ok = rect.w <= 0 || rect.h <= 0 || area.w <= 0 || area.h <= 0 ||
-		(gradient->type == GRADIENT_RADIAL ? add_radial(&mesh, rect, area, scale) : add_linear(&mesh, rect, area));
-	if (!ok) {
-		SDL_free(mesh.vertices);
-		return NULL;
+// 两个颜色最多相差多少，决定需要分成几份才看不出边界。
+static int get_color_steps(const Gradient *gradient, int band) {
+	if (band == 0 || band == gradient->stop_count) return 1;
+	SDL_Color a = gradient->stops[band - 1].color, b = gradient->stops[band].color;
+	return SDL_max(SDL_max(SDL_abs(a.r - b.r), SDL_abs(a.g - b.g)), SDL_max(SDL_abs(a.b - b.b), SDL_abs(a.a - b.a)));
+}
+
+static float get_conic_start(const Gradient *gradient) {
+	return SDL_atan2f(gradient->end.y - gradient->start.y, gradient->end.x - gradient->start.x);
+}
+
+// 画成许多从中心出发的三角形。靠近中心时一个像素就跨过许多颜色，取中间的颜色。
+static bool add_conic(GradientMesh *mesh, const Gradient *gradient, SDL_FRect rect, SDL_FRect area) {
+	SDL_FPoint center = {area.x + gradient->start.x * area.w, area.y + gradient->start.y * area.h};
+	float start = get_conic_start(gradient), nearest, farthest, half, middle = get_angle_range(rect, center, 1, 1, &half);
+	get_distances(rect, center, 1, 1, &nearest, &farthest);
+	farthest *= 1.01f; // 三角形的边比顶点离中心近
+	float from = 0;
+	for (int band = 0; band <= gradient->stop_count; band++) {
+		float to = band < gradient->stop_count ? SDL_clamp(gradient_get_position(gradient, band), from, 1.0f) : 1;
+		int count = SDL_max(get_color_steps(gradient, band), (int)SDL_ceilf((to - from) * 64));
+		for (int i = 0; i < count && to > from; i++) {
+			// 相邻的两个使用同一个数值，中间不会有缝隙。
+			float ends[2] = {from + (to - from) * (float)i / (float)count, i + 1 == count ? to : from + (to - from) * (float)(i + 1) / (float)count};
+			float t = (ends[0] + ends[1]) / 2, distance = SDL_fabsf(SDL_fmodf(start + 2 * SDL_PI_F * t - middle, 2 * SDL_PI_F));
+			if (SDL_min(distance, 2 * SDL_PI_F - distance) > half + SDL_PI_F * (ends[1] - ends[0]) + 0.001f) continue;
+			Polygon wedge = {0};
+			add_point(&wedge, center, t);
+			for (int k = 0; k < 2; k++) {
+				float angle = start + (ends[k] < 1 ? 2 * SDL_PI_F * ends[k] : 0);
+				add_point(&wedge, (SDL_FPoint){center.x + SDL_cosf(angle) * farthest, center.y + SDL_sinf(angle) * farthest}, ends[k]);
+			}
+			clip_to_rect(&wedge, rect);
+			if (!add_polygon(mesh, gradient, &wedge, band)) return false;
+		}
+		from = to;
 	}
-	*count = mesh.count;
-	return mesh.vertices;
+	return true;
+}
+
+bool gradient_add_mesh(GradientMesh *mesh, const Gradient *gradient, SDL_FRect rect, SDL_FRect area, float scale) {
+	if (!gradient_validate(gradient)) return false;
+	if (rect.w <= 0 || rect.h <= 0 || area.w <= 0 || area.h <= 0) return true;
+	if (gradient->type == GRADIENT_RADIAL) return add_radial(mesh, gradient, rect, area, scale);
+	if (gradient->type == GRADIENT_CONIC) return add_conic(mesh, gradient, rect, area);
+	return add_linear(mesh, gradient, rect, area);
+}
+
+SDL_FColor gradient_get_color(const Gradient *gradient, SDL_FRect area, SDL_FPoint pos) {
+	float x = (pos.x - area.x) / area.w - gradient->start.x, y = (pos.y - area.y) / area.h - gradient->start.y;
+	float dx = gradient->end.x - gradient->start.x, dy = gradient->end.y - gradient->start.y, t;
+	if (gradient->type == GRADIENT_CONIC) {
+		t = (SDL_atan2f(y * area.h, x * area.w) - get_conic_start(gradient)) / (2 * SDL_PI_F);
+		t -= SDL_floorf(t);
+	} else if (gradient->type == GRADIENT_RADIAL) {
+		x /= SDL_max(SDL_fabsf(dx), 0.0001f);
+		y /= SDL_max(SDL_fabsf(dy), 0.0001f);
+		t = SDL_sqrtf(x * x + y * y);
+	} else {
+		t = (x * dx + y * dy) / SDL_max(dx * dx + dy * dy, 0.0001f);
+	}
+	int band = 0;
+	while (band < gradient->stop_count && t >= gradient_get_position(gradient, band)) band++;
+	return get_band_color(gradient, band, t);
 }
 
 bool gradient_validate(const Gradient *gradient) {

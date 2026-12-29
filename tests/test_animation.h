@@ -54,7 +54,7 @@ typedef struct AnimationStage {
 	Uint64 start, next;
 	View shown_box, shown_inner; // 绘制时看到的值
 	Gradient shown_gradient;     // box 的背景渐变，没有时 stop_count 为 0
-	float shown_radial;
+	float shown_weights[GRADIENT_TYPE_COUNT];
 	float inner_x;               // 加上跟随父视图移动的距离
 } AnimationStage;
 
@@ -63,7 +63,7 @@ static AnimationStage *drawing_stage;
 static bool SDLCALL record_shown(const View *view, ViewDrawContext *ctx) {
 	if (view == &drawing_stage->box) {
 		drawing_stage->shown_box = *view;
-		animation_get_gradients(view, view->background_gradient, &drawing_stage->shown_radial);
+		animation_get_gradients(view, view->background_gradient, drawing_stage->shown_weights);
 		drawing_stage->shown_gradient = view->background_gradient ? *view->background_gradient : (Gradient){0};
 	}
 	if (view == &drawing_stage->inner) {
@@ -468,10 +468,10 @@ static void test_animation_gradient(void) {
 	two.end = (SDL_FPoint){0, 1};
 	animation_end();
 	stage_draw(&stage, 10.5);
-	assert(stage.shown_radial == 0 && is_color(shown->stops[0].color, 140, 83, 162, 255));
+	assert(stage.shown_weights[GRADIENT_RADIAL] == 0 && is_color(shown->stops[0].color, 140, 83, 162, 255));
 	// 线性变为径向的途中，两种按比例相加，合成一个组。
 	stage_draw(&stage, 10.75);
-	assert(is_close(stage.shown_radial, 0.25f, 1e-3f));
+	assert(is_close(stage.shown_weights[GRADIENT_RADIAL], 0.25f, 1e-3f));
 	const RenderList *list = &stage.renderer->list;
 	int mixed = 0;
 	for (Uint32 i = 0; i < list->command_count; i++) {
@@ -484,7 +484,7 @@ static void test_animation_gradient(void) {
 	assert(linear->start[0] == 0 && linear->end[0] == 1 && linear->end[1] == 0);
 	assert(radial->start[0] == 0.5f && radial->end[0] == 1 && radial->end[1] == 1);
 	stage_draw(&stage, 13);
-	assert(stage.shown_radial == 1 && box->background_gradient == &two && !stage.renderer->list.group_count);
+	assert(stage.shown_weights[GRADIENT_RADIAL] == 1 && box->background_gradient == &two && !stage.renderer->list.group_count);
 	stage_destroy(&stage);
 	printf("PASS: %s\n", __func__);
 }

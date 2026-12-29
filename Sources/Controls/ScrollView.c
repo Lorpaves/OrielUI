@@ -224,7 +224,7 @@ static bool SDLCALL scroll_view_update(View *view, Uint64 now, Uint64 *next) {
 }
 
 static const ViewScrolling scrolling;
-static bool SDLCALL passes_pointer(const View *view, SDL_FPoint point);
+static View *SDLCALL hit_test(View *view, SDL_FPoint point);
 static bool SDLCALL draw_bars(const View *view, ViewDrawContext *ctx);
 
 void scroll_view_init(ScrollView *scroll) {
@@ -235,7 +235,7 @@ void scroll_view_init(ScrollView *scroll) {
 	};
 	view_init(&scroll->base);
 	scroll->base.scrolling = &scrolling;
-	scroll->base.passes_pointer = passes_pointer;
+	scroll->base.hit_test = hit_test;
 	scroll->base.draw_above = draw_bars;
 	scroll->base.get_drawn_bounds = view_draws_nearby;
 	scroll->base.clip_to_bounds = true;
@@ -338,31 +338,30 @@ typedef struct Targets {
 	Target innermost; // 最内层内容超出的，都到头时由它回弹
 } Targets;
 
-// point 和 delta 使用父视图的坐标。返回该位置是否落在 view 或它的子视图上。
-static bool find_target(View *view, SDL_FPoint point, SDL_FPoint delta, Targets *targets) {
-	if (view_is_hidden(view)) return false;
-	point = view_to_local(view, point);
-	delta = view_to_local_delta(view, delta);
-	bool inside = view_contains(view, point);
-	if (!inside && view->clip_to_bounds) return false;
+// 从最外层到 view，依次换算 point 和 delta，并记录经过的 ScrollView，里面的优先。结果使用 view 的子视图的坐标。
+static void visit(View *view, const View *root, SDL_FPoint *point, SDL_FPoint *delta, Targets *targets) {
+	if (view != root && view->parent) visit(view->parent, root, point, delta, targets);
+	SDL_FPoint shift = view->attachment.shift;
+	*point = view_to_local(view, (SDL_FPoint){point->x - shift.x, point->y - shift.y});
+	*delta = view_to_local_delta(view, *delta);
 	ScrollView *scroll = as_scroll_view(view);
-	SDL_FPoint offset = scroll ? scroll_view_get_offset(scroll) : (SDL_FPoint){0};
-	SDL_FPoint inner = {point.x + offset.x, point.y + offset.y};
-	// 后添加的子视图显示在上面，优先处理。
-	bool hit = false;
-	for (View *child = view->last_child; child && !hit; child = child->prev_sibling)
-		hit = find_target(child, inner, delta, targets);
-	if (inside && scroll) {
-		Target target = {.scroll = scroll, .vertical = SDL_fabsf(delta.y) >= SDL_fabsf(delta.x)};
-		target.delta = target.vertical ? delta.y : delta.x;
-		const ScrollAxis *axis = target.vertical ? &scroll->y : &scroll->x;
-		bool enabled = target.vertical ? scroll->vertical : scroll->horizontal;
-		if (enabled && get_max(axis) > 0) {
-			if (!targets->innermost.scroll) targets->innermost = target;
-			if (!targets->movable.scroll && can_scroll(axis, enabled, target.delta)) targets->movable = target;
-		}
+	if (!scroll) return;
+	Target target = {.scroll = scroll, .vertical = SDL_fabsf(delta->y) >= SDL_fabsf(delta->x)};
+	target.delta = target.vertical ? delta->y : delta->x;
+	const ScrollAxis *axis = target.vertical ? &scroll->y : &scroll->x;
+	bool enabled = target.vertical ? scroll->vertical : scroll->horizontal;
+	if (enabled && get_max(axis) > 0) {
+		targets->innermost = target;
+		if (can_scroll(axis, enabled, target.delta)) targets->movable = target;
 	}
-	return hit || inside;
+	SDL_FPoint offset = scroll_view_get_offset(scroll);
+	*point = (SDL_FPoint){point->x + offset.x, point->y + offset.y};
+}
+
+// 与 NSView 相同，由指针所在的视图和它的外层视图响应滚动。
+static void find_target(View *root, SDL_FPoint point, SDL_FPoint delta, Targets *targets) {
+	View *hit = view_hit_test(root, point);
+	if (hit) visit(hit, root, &point, &delta, targets);
 }
 
 // 把窗口中的位移换算到 view 内部，依次经过每一层祖先的旋转和缩放。
@@ -548,10 +547,10 @@ static bool has_bar_at(const ScrollView *scroll, bool vertical, SDL_FPoint point
 	return length > 0 && distance <= BAR_LANE;
 }
 
-// 滚动条显示在子视图上面。
-static bool SDLCALL passes_pointer(const View *view, SDL_FPoint point) {
+// 滚动条显示在子视图上面，由自己响应。
+static View *SDLCALL hit_test(View *view, SDL_FPoint point) {
 	const ScrollView *scroll = TO_VIEW(view, ScrollView);
-	return !has_bar_at(scroll, false, point) && !has_bar_at(scroll, true, point);
+	return has_bar_at(scroll, false, point) || has_bar_at(scroll, true, point) ? view : view_default_hit_test(view, point);
 }
 
 // 在滚动条上按下：滑块跟随拖动，空白处翻一页或跳到该位置。

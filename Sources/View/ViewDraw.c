@@ -1,6 +1,8 @@
 #include "Focus.h"
 #include "Foundation/math.h"
 #include "Graphics/Renderer.h"
+#include "ImageDraw.h"
+#include "PathDraw.h"
 #include "ViewInternal.h"
 
 // MARK: ---Draw---
@@ -144,21 +146,53 @@ static bool append_view(const View *v, const ViewDrawContext *ctx, float opacity
 	}, bounds);
 }
 
-static bool append_background(const View *v, const ViewDrawContext *ctx, float opacity) {
-	float radial;
-	const Gradient *gradients = animation_get_gradients(v, v->background_gradient, &radial);
-	if (!gradients || radial <= 0 || radial >= 1) return append_view(v, ctx, opacity, DRAW_VIEW);
+// 限制在圆角矩形以内。不透明的边框会盖住下面的内容，到边框的中间为止，边缘才不会露出颜色。
+// adds 为真时与边框相加，所以到边框的内侧为止。
+static bool clip_to_outline(const View *v, ViewDrawContext *ctx, bool adds) {
+	View part = *v;
+	bool bordered = v->border.width > 0 && v->border.color.a;
+	part.border.width = !bordered || (v->border.color.a < 255 && !adds) ? 0 : adds ? v->border.width : v->border.width / 2;
+	return view_clip_to_bounds(&part, ctx);
+}
 
-	// 线性和径向互相变化的途中，两种都画出来，乘以各自的比例后相加。
+// 着色器只有线性和径向，角向的渐变由许多三角形组成，再按圆角裁剪，边框画在上面。
+static bool append_conic(const View *v, const ViewDrawContext *ctx, float opacity, DrawKind kind) {
+	SDL_Surface *white = renderer_get_white(ctx->renderer);
+	if (!white) return false;
+	bool bordered = v->border.width > 0 && v->border.color.a, adds = kind == DRAW_VIEW_ADD;
+	View part = *v;
+	ViewDrawContext inner = *ctx;
+	inner.opacity = opacity;
+	SDL_FRect rect = {v->x + ctx->offset_x, v->y + ctx->offset_y, v->width, v->height};
+	if (!clip_to_outline(v, &inner, adds)) return false;
+	if (!SDL_RectEmpty(&inner.clip) && !image_draw_mask_gradient(&inner, white, rect, v->background_gradient, rect, adds)) return false;
+	if (!bordered) return true;
+	part.border = v->border;
+	part.background_gradient = NULL;
+	part.background_color = (SDL_Color){0};
+	return append_view(&part, ctx, opacity, kind);
+}
+
+static bool append_fill(const View *v, const ViewDrawContext *ctx, float opacity, DrawKind kind) {
+	const Gradient *gradient = v->background_gradient;
+	return gradient && gradient->type == GRADIENT_CONIC ? append_conic(v, ctx, opacity, kind) : append_view(v, ctx, opacity, kind);
+}
+
+static bool append_background(const View *v, const ViewDrawContext *ctx, float opacity) {
+	float weights[GRADIENT_TYPE_COUNT];
+	const Gradient *gradients = animation_get_gradients(v, v->background_gradient, weights);
+	if (!gradients) return append_fill(v, ctx, opacity, DRAW_VIEW);
+
+	// 从一种类型变为另一种的途中，都画出来，乘以各自的比例后相加。
 	RenderList *list = &ctx->renderer->list;
 	RenderGroup group = {.opacity = opacity, .scale = ctx->scale, .in_transform = ctx->transformed};
 	if (!render_list_begin_group(list, group, ctx->clip, ctx->mask)) return false;
 	ViewDrawContext inner = *ctx;
 	inner.mask = 0;
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < GRADIENT_TYPE_COUNT; i++) {
 		View part = *v;
 		part.background_gradient = &gradients[i];
-		if (!append_view(&part, &inner, i ? radial : 1 - radial, DRAW_VIEW_ADD)) return false;
+		if (weights[i] > 0 && !append_fill(&part, &inner, weights[i], DRAW_VIEW_ADD)) return false;
 	}
 	render_list_end_group(list, NULL);
 	return true;
@@ -181,10 +215,24 @@ static bool has_background(const View *v) {
 		(v->background_color.a || v->background_gradient || (v->border.width > 0 && v->border.color.a));
 }
 
+// 完全透明的视图仍然响应点击，但不需要绘制。
+static bool is_invisible(const View *v) {
+	return v->opacity <= 0 || view_is_hidden(v);
+}
+
+// 阴影需要按画出的内容计算。
+static bool casts_content_shadow(const View *v) {
+	return (v->shadow.follows_content || v->clip_path) && v->shadow.opacity > 0 && v->shadow.color.a;
+}
+
+static bool has_glass(const View *view) {
+	return view->background_material || view->background_glass || view->merges_glass;
+}
+
 // 子树会画出几层内容。达到 2 层就可能互相重叠，不必继续数。
 static int count_layers(const View *v) {
-	if (view_is_hidden(v)) return 0;
-	int layers = has_shadow(v) + has_background(v) + (v->focused && v->shows_focus_ring) + (v->draw_above != NULL); // 滚动条会盖住内容
+	if (is_invisible(v)) return 0;
+	int layers = has_shadow(v) + has_background(v) + has_glass(v) + (v->focused && v->shows_focus_ring) + (v->draw_above != NULL); // 滚动条会盖住内容
 	if (v->width > 0 && v->height > 0 && v->draw_content && v->draw_content != view_draw_default_content) {
 		// 普通文字和图片只有一层，富文本有背景和下划线，自定义内容可能自行叠加多层。
 		layers += v->draws_single_layer ? 1 : 2;
@@ -225,7 +273,7 @@ bool SDLCALL view_draws_nearby(const View *view, SDL_FRect *bounds) {
 
 // 计算自己连同子视图画出的范围，坐标与 view 的 x、y 相同，宽度小于 0 表示什么也没有。
 static SDL_FRect measure_bounds(View *view) {
-	view->displayed = !view->attachment.omitted;
+	view_update_displayed(view);
 	SDL_FRect bounds = {view->x, view->y, view->width, view->height};
 	if (view->draw_content != view_draw_default_content) {
 		// 笔画、输入框的边框等可能略微超出视图。
@@ -233,7 +281,7 @@ static SDL_FRect measure_bounds(View *view) {
 		bounds = (SDL_FRect){bounds.x - outset, bounds.y - outset, bounds.w + outset * 2, bounds.h + outset * 2};
 	}
 	bool known = !view->get_drawn_bounds || view->get_drawn_bounds(view, &bounds);
-	if (has_shadow(view)) {
+	if (has_shadow(view) && !casts_content_shadow(view)) {
 		float blur = maxf(0, view->shadow.radius);
 		bounds = unite_bounds(bounds, (SDL_FRect){
 			view->x + view->shadow.offset_x - blur, view->y + view->shadow.offset_y - blur, view->width + blur * 2, view->height + blur * 2
@@ -252,7 +300,13 @@ static SDL_FRect measure_bounds(View *view) {
 		inner.y += shift.y + child->attachment.shift.y;
 		bounds = unite_bounds(bounds, inner);
 	}
-	if (view_is_hidden(view)) {
+	if (casts_content_shadow(view)) {
+		float blur = maxf(0, view->shadow.radius) * 1.2f + 2; // 略大于圆角矩形的阴影
+		bounds = unite_bounds(bounds, (SDL_FRect){
+			bounds.x + view->shadow.offset_x - blur, bounds.y + view->shadow.offset_y - blur, bounds.w + blur * 2, bounds.h + blur * 2
+		});
+	}
+	if (is_invisible(view)) {
 		bounds = (SDL_FRect){.w = -1};
 	} else if (!known || has_unknown_bounds(view)) {
 		bounds = unlimited_bounds;
@@ -289,12 +343,169 @@ static bool draw_leaving(const View *view, ViewDrawContext *ctx) {
 	return true;
 }
 
-// 依次绘制阴影、背景、自己的内容和子视图。ctx->opacity 已包含当前节点。
-static bool draw_below_ring(const View *view, ViewDrawContext ctx) {
-	if (has_shadow(view) && !append_shadow(view, &ctx, ctx.opacity)) return false;
+// 依次绘制背景、自己的内容和子视图。ctx->opacity 已包含当前节点。
+static SDL_FPoint to_window(const ViewDrawContext *ctx, SDL_FPoint point) {
+	const SDL_FPoint *m = ctx->to_window;
+	return (SDL_FPoint){point.x * m[0].x + point.y * m[1].x + m[2].x, point.x * m[0].y + point.y * m[1].y + m[2].y};
+}
+
+// 视图在当前画布中的像素，向外取整。
+static SDL_Rect get_pixel_rect(const View *view, const ViewDrawContext *ctx, float outset) {
+	float left = (view->x + ctx->offset_x - outset) * ctx->scale, top = (view->y + ctx->offset_y - outset) * ctx->scale;
+	SDL_Rect rect = {.x = (int)SDL_floorf(left), .y = (int)SDL_floorf(top)};
+	rect.w = (int)SDL_ceilf(left + (view->width + outset * 2) * ctx->scale) - rect.x;
+	rect.h = (int)SDL_ceilf(top + (view->height + outset * 2) * ctx->scale) - rect.y;
+	return rect;
+}
+
+// region 的四个角在窗口中的位置，0–1。
+static void get_window_corners(const ViewDrawContext *ctx, SDL_Rect region, SDL_FPoint corners[4]) {
+	int width = 1, height = 1;
+	if (ctx->renderer->window) SDL_GetWindowSizeInPixels(ctx->renderer->window, &width, &height);
+	for (int i = 0; i < 4; i++) {
+		SDL_FPoint pixel = to_window(ctx, (SDL_FPoint){
+			(float)(region.x + (i & 1 ? region.w : 0)) / ctx->scale, (float)(region.y + (i & 2 ? region.h : 0)) / ctx->scale
+		});
+		corners[i] = (SDL_FPoint){pixel.x / (float)SDL_max(width, 1), pixel.y / (float)SDL_max(height, 1)};
+	}
+}
+
+static bool is_window_active(const ViewDrawContext *ctx) {
+	SDL_Window *window = ctx->renderer->window;
+	return !window || SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS;
+}
+
+// 一起画的几块液态玻璃，位置包括 ctx 的 offset。
+typedef struct GlassGroup {
+	const View *views[LIQUID_MAX_SHAPES];
+	SDL_FPoint offsets[LIQUID_MAX_SHAPES];
+	int count;
+} GlassGroup;
+
+// 找到里面的液态玻璃，超过 LIQUID_MAX_SHAPES 的单独绘制。旋转或缩放过的不能合并。
+static void collect_glass(const View *view, SDL_FPoint offset, GlassGroup *group) {
+	SDL_FPoint shift = animation_get_shift(view), scrolled = view->scrolling ? view->scrolling->get_offset(view) : (SDL_FPoint){0};
+	offset = (SDL_FPoint){offset.x + shift.x - scrolled.x, offset.y + shift.y - scrolled.y};
+	for (const View *child = view->first_child; child; child = child->next_sibling) {
+		if (is_invisible(child) || view_has_transform(child)) continue;
+		if (child->background_glass && group->count < LIQUID_MAX_SHAPES) {
+			group->views[group->count] = child;
+			group->offsets[group->count++] = offset;
+		} else {
+			collect_glass(child, offset, group);
+		}
+	}
+}
+
+// 已经由外层的 merges_glass 画好。
+static bool is_merged_glass(const View *view) {
+	const View *group = view->parent;
+	for (; group && !group->merges_glass; group = group->parent) {
+		if (view_has_transform(group)) return false;
+	}
+	if (!group || !view->background_glass || view_has_transform(view)) return false;
+	GlassGroup merged = {0};
+	collect_glass(group, (SDL_FPoint){0}, &merged);
+	for (int i = 0; i < merged.count; i++) {
+		if (merged.views[i] == view) return true;
+	}
+	return false;
+}
+
+static bool add_liquid(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
+	GlassGroup group = {.views = {view}, .offsets = {{ctx->offset_x, ctx->offset_y}}, .count = 1};
+	if (view->merges_glass) {
+		group.count = 0;
+		collect_glass(view, (SDL_FPoint){ctx->offset_x, ctx->offset_y}, &group);
+		if (!group.count) return true;
+	}
+	// 样式以第一块为准，厚度以最大的一块为准。
+	const GlassEffect *effect = group.views[0]->background_glass;
+	float size = 0;
+	GlassItem item = {0};
+	LiquidUniform *liquid = &item.liquid;
+	for (int i = 0; i < group.count; i++) {
+		const View *part = group.views[i];
+		const CornerRadii *radii = &part->corner_radius;
+		SDL_FRect rect = {part->x + group.offsets[i].x, part->y + group.offsets[i].y, part->width, part->height};
+		SDL_memcpy(liquid->rects[i], &rect, sizeof rect);
+		SDL_memcpy(liquid->radii[i], (float[4]){radii->top_left, radii->top_right, radii->bottom_right, radii->bottom_left}, 4 * sizeof(float));
+		size = SDL_max(size, SDL_min(part->width, part->height));
+		SDL_Rect pixels = get_pixel_rect(&(View){.x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h}, &(ViewDrawContext){.scale = ctx->scale}, view->glass_spacing);
+		if (i) SDL_GetRectUnion(&item.bounds, &pixels, &item.bounds);
+		else item.bounds = pixels;
+	}
+	SDL_Rect visible;
+	if (!SDL_GetRectIntersection(&item.bounds, &ctx->limit, &item.bounds) || !SDL_GetRectIntersection(&item.bounds, &ctx->clip, &visible)) return true;
+	GlassValues values = glass_get_values(effect, size, size, is_window_active(ctx));
+	glass_get_tint(effect->tint_color, effect->dark, &liquid->tint_low, &liquid->tint);
+	liquid->count = (float)group.count;
+	liquid->smoothness = group.count > 1 ? SDL_max(view->glass_spacing * 2, GLASS_SMOOTHNESS) : 0; // 两边各伸出一半
+	liquid->pixels = ctx->scale;
+	liquid->opacity = ctx->opacity;
+	SDL_memcpy(&liquid->refraction, &values.refraction, offsetof(GlassValues, shadow_opacity) - offsetof(GlassValues, refraction));
+	liquid->prepared = effect->style == GLASS_STYLE_REGULAR;
+	// 模糊会用到周围的画面，所以多取一圈。
+	int margin = (int)SDL_ceilf(GLASS_FROST_BLUR * 2 * ctx->scale);
+	item.region = (SDL_Rect){item.bounds.x - margin, item.bounds.y - margin, item.bounds.w + margin * 2, item.bounds.h + margin * 2};
+	SDL_GetRectIntersection(&item.region, &ctx->limit, &item.region);
+	SDL_FPoint corners[4];
+	get_window_corners(ctx, item.region, corners);
+	const float sigma[2] = {GLASS_BLUR * ctx->scale, GLASS_FROST_BLUR * ctx->scale};
+	return renderer_add_liquid(ctx->renderer, item, sigma, corners, glass);
+}
+
+// 取出现在的画面并模糊，在画阴影之前调用。glass 返回编号，从 1 开始，看不见时为 0。
+static bool capture_backdrop(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
+	*glass = 0;
+	const Material *material = view->background_material;
+	bool supported = renderer_supports_liquid(ctx->renderer), liquid = supported && (view->background_glass || view->merges_glass);
+	if (supported && view->background_glass && is_merged_glass(view)) return true;
+	if (view->background_glass && !liquid) material = material_get(MATERIAL_HUD, view->background_glass->dark);
+	if (!liquid && !material) return true;
+	SDL_Rect region = get_pixel_rect(view, ctx, 0), visible;
+	if (!liquid && (!SDL_GetRectIntersection(&region, &ctx->limit, &region) || !SDL_GetRectIntersection(&region, &ctx->clip, &visible))) return true;
+	Uint32 index = SDL_MAX_UINT32;
+	if (liquid) {
+		if (!add_liquid(view, ctx, &index)) return false;
+	} else {
+		SDL_FPoint corners[4];
+		get_window_corners(ctx, region, corners);
+		GlassItem item = {
+			.region = region, .bounds = region, .saturation = material->saturation, .tint = material->tint,
+			.darkest = material->darkest, .brightest = material->brightest
+		};
+		if (!renderer_add_glass(ctx->renderer, item, material->blur * ctx->scale, corners, ctx->opacity, &index)) return false;
+	}
+	if (index == SDL_MAX_UINT32) return true;
+	*glass = index + 1;
+	return render_list_append(&ctx->renderer->list, (DrawCommand){.kind = DRAW_BACKDROP, .first = index, .count = 1}, (SDL_FRect){0});
+}
+
+// 液态玻璃自带的阴影，没有设置 shadow 时使用。
+static bool append_glass_shadow(const View *view, const ViewDrawContext *ctx) {
+	GlassValues values = glass_get_values(view->background_glass, view->width, view->height, is_window_active(ctx));
+	View part = *view;
+	// 系统使用正态分布的模糊，换算为相同宽度的 smoothstep。
+	part.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = values.shadow_radius * 1.12f, .offset_y = GLASS_SHADOW_OFFSET, .opacity = values.shadow_opacity};
+	return values.shadow_opacity <= 0 || append_shadow(&part, ctx, ctx->opacity);
+}
+
+static bool draw_glass(const View *view, ViewDrawContext ctx, Uint32 glass) {
+	const GlassItem *item = &ctx.renderer->list.glasses[glass - 1];
+	if (!item->is_liquid && !clip_to_outline(view, &ctx, false)) return false; // 液态玻璃的形状由着色器计算
+	SDL_FRect bounds;
+	SDL_RectToFRect(&item->bounds, &bounds);
+	return SDL_RectEmpty(&ctx.clip) || render_list_append(&ctx.renderer->list, (DrawCommand){
+		.kind = DRAW_GLASS, .first = glass - 1, .count = 1, .clip = ctx.clip, .mask = ctx.mask
+	}, bounds);
+}
+
+static bool draw_contents(const View *view, ViewDrawContext ctx, Uint32 glass) {
+	if (glass && !draw_glass(view, ctx, glass)) return false;
 	if (has_background(view) && !append_background(view, &ctx, ctx.opacity)) return false;
 
-	// 阴影和背景不受自身裁剪影响，只裁剪内容和子视图。
+	// 阴影和背景不受 clip_to_bounds 影响，只裁剪内容和子视图。
 	if (view->clip_to_bounds) {
 		if (!view_clip_to_bounds(view, &ctx)) return false;
 		if (SDL_RectEmpty(&ctx.clip)) return true;
@@ -323,6 +534,59 @@ static bool draw_below_ring(const View *view, ViewDrawContext ctx) {
 	}
 	if (!view->leaves_below && !draw_leaving(view, &ctx)) return false;
 	return !view->draw_above || view->draw_above(view, &own); // 固定不动，不随子视图滚动
+}
+
+// 先画到离屏纹理，再按形状裁剪，并用画出的内容产生阴影。
+static bool draw_in_group(const View *view, const ViewDrawContext *ctx, bool shadow) {
+	RenderList *list = &ctx->renderer->list;
+	ViewDrawContext inner = *ctx;
+	inner.opacity = 1;
+	inner.mask = 0;
+	RenderGroup group = {.opacity = ctx->opacity, .scale = ctx->scale, .in_transform = ctx->transformed};
+	if (shadow) {
+		const Shadow *style = &view->shadow;
+		SDL_FColor color = {
+			style->color.r / 255.0f, style->color.g / 255.0f, style->color.b / 255.0f,
+			style->color.a / 255.0f * SDL_clamp(style->opacity, 0.0f, 1.0f) * ctx->opacity
+		};
+		if (!render_list_set_shadow(list, &group, color, style->radius * ctx->scale,
+				(SDL_FPoint){style->offset_x * ctx->scale, style->offset_y * ctx->scale})) return false;
+		// 看不见的部分也可能产生看得见的阴影，所以多画一圈。
+		SDL_Rect visible;
+		if (!SDL_GetRectIntersection(&ctx->clip, &ctx->limit, &visible)) return true;
+		int x = group.shadow.blur.margin + SDL_abs(group.shadow.offset_x), y = group.shadow.blur.margin + SDL_abs(group.shadow.offset_y);
+		inner.clip = inner.limit = (SDL_Rect){visible.x - x, visible.y - y, visible.w + x * 2, visible.h + y * 2};
+	}
+	SDL_FRect rect = {0};
+	SDL_Surface *mask = NULL;
+	if (view->clip_path) {
+		View *owner = (View *)view;
+		if (!owner->clip_cache) owner->clip_cache = SDL_calloc(1, sizeof *owner->clip_cache);
+		if (!owner->clip_cache) return false;
+		if (!path_cache_update(owner->clip_cache, view->clip_path, view, view->clip_view_box, NULL, view->clip_even_odd, &inner, &rect)) return false;
+		mask = owner->clip_cache->mask.surface;
+		SDL_Rect pixels = {
+			(int)SDL_lroundf(rect.x * ctx->scale), (int)SDL_lroundf(rect.y * ctx->scale),
+			(int)SDL_lroundf(rect.w * ctx->scale), (int)SDL_lroundf(rect.h * ctx->scale)
+		};
+		if (!mask || !SDL_GetRectIntersection(&inner.clip, &pixels, &inner.clip)) return true;
+	}
+	Uint32 glass = 0;
+	if (!render_list_begin_group(list, group, ctx->clip, ctx->mask)) return false;
+	if (has_glass(view) && !capture_backdrop(view, &inner, &glass)) return false;
+	if (!draw_contents(view, inner, glass)) return false;
+	if (mask && !image_apply_mask(&inner, mask, rect)) return false;
+	render_list_end_group(list, NULL);
+	return true;
+}
+
+static bool draw_below_ring(const View *view, ViewDrawContext ctx) {
+	bool shadow = casts_content_shadow(view);
+	if (shadow || view->clip_path) return draw_in_group(view, &ctx, shadow);
+	Uint32 glass = 0;
+	if (has_glass(view) && !capture_backdrop(view, &ctx, &glass)) return false;
+	if (view->background_glass && !has_shadow(view) && !append_glass_shadow(view, &ctx)) return false;
+	return (!has_shadow(view) || append_shadow(view, &ctx, ctx.opacity)) && draw_contents(view, ctx, glass);
 }
 
 // 焦点框在最上面，不受自身裁剪影响。
@@ -359,6 +623,16 @@ static bool draw_transformed(const View *view, const ViewDrawContext *ctx, float
 	// 可见区域反向换算到变换之前，只绘制这个范围。
 	SDL_FPoint center = {
 		view->x + ctx->offset_x + view->width / 2, view->y + ctx->offset_y + view->height / 2
+	};
+	// 先旋转和缩放，再按外层的方式换算到窗口。
+	const SDL_FPoint *outer = ctx->to_window, units[2] = {view_to_parent_delta(view, (SDL_FPoint){1, 0}), view_to_parent_delta(view, (SDL_FPoint){0, 1})};
+	for (int i = 0; i < 2; i++) {
+		inner.to_window[i] = (SDL_FPoint){units[i].x * outer[0].x + units[i].y * outer[1].x, units[i].x * outer[0].y + units[i].y * outer[1].y};
+	}
+	SDL_FPoint fixed = to_window(ctx, center); // 中心不动
+	inner.to_window[2] = (SDL_FPoint){
+		fixed.x - center.x * inner.to_window[0].x - center.y * inner.to_window[1].x,
+		fixed.y - center.x * inner.to_window[0].y - center.y * inner.to_window[1].y
 	};
 	SDL_FPoint corners[4];
 	for (int i = 0; i < 4; i++) {
@@ -429,7 +703,7 @@ bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
 	float own = SDL_clamp(view->opacity, 0.0f, 1.0f);
 	if (view->get_opacity) own *= view->get_opacity(view);
 	float opacity = ctx->opacity * own;
-	if (opacity <= 0 || view->attachment.omitted) return true;
+	if (opacity <= 0 || view->hidden || view->attachment.omitted) return true;
 	if (view_has_transform(view)) return draw_transformed(view, ctx, opacity);
 
 	ViewDrawContext inner = *ctx;
@@ -447,20 +721,21 @@ bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
 	return true;
 }
 
-static bool update_tree(View *view, Uint64 now, Uint64 *next) {
-	bool changed = view->update && view->update(view, now, next);
+static bool update_tree(View *view, bool hidden, Uint64 now, Uint64 *next) {
+	hidden |= view->hidden; // 动图等看不见时不需要更新，动画仍要走完
+	bool changed = !hidden && view->update && view->update(view, now, next);
 	changed |= animation_update(view, now, next);
 	for (View *child = view->first_child; child; child = child->next_sibling)
-		changed |= update_tree(child, now, next);
+		changed |= update_tree(child, hidden, now, next);
 	for (View *child = animation_first_leaving(view); child; child = child->next_sibling)
-		changed |= update_tree(child, now, next);
+		changed |= update_tree(child, hidden, now, next);
 	return changed;
 }
 
 bool view_update(View *root, Uint64 now, Uint64 *next) {
 	*next = VIEW_UPDATE_NEVER;
 	if (!root) return false;
-	bool changed = update_tree(root, now, next);
+	bool changed = update_tree(root, false, now, next);
 	return animation_run_completions() || changed;
 }
 
@@ -499,6 +774,7 @@ bool view_prepare_draw(View *root, Renderer *renderer) {
 		.clip = {0, 0, 1 << 24, 1 << 24} // 提交时再与实际窗口求交
 	};
 	ctx.limit = ctx.clip;
+	ctx.to_window[0].x = ctx.to_window[1].y = ctx.scale;
 	if (renderer->window) SDL_GetWindowSizeInPixels(renderer->window, &ctx.limit.w, &ctx.limit.h);
 	renderer_reset_list(renderer);
 	renderer->text_input.wanted = false;

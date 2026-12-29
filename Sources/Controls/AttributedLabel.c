@@ -157,10 +157,6 @@ bool attributed_label_clips_attachments(const AttributedLabel *label) {
 		label->text_height > get_content_size(view).height + 0.5f;
 }
 
-static bool SDLCALL passes_pointer(const View *view, SDL_FPoint point) {
-	return !attributed_label_clips_attachments(TO_VIEW(view, AttributedLabel)) || view_contains(view, point);
-}
-
 // 动画途中，附件跟随文字移动。ratio 为文字缩放的比例。
 static void shift_attachments(const View *view, float ratio) {
 	const AttributedLabel *label = TO_VIEW(view, AttributedLabel);
@@ -296,7 +292,6 @@ void attributed_label_init(AttributedLabel *label, AttributedText *text) {
 	attributed_label_set_font(label, 16, FONT_WEIGHT_REGULAR);
 	base->wraps_content = true;
 	base->get_drawn_bounds = view_draws_nearby;
-	base->passes_pointer = passes_pointer;
 	base->sizing_rule_horizontal = SIZING_RULE_FIT;
 	base->sizing_rule_vertical = SIZING_RULE_FIT;
 	base->fitting_size = fitting_size;

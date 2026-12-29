@@ -504,6 +504,564 @@ static ShapeDemo *create_shapes(View *root, bool *layout_dirty) {
 	return demo;
 }
 
+// 按内容形状的阴影、按任意形状裁剪的图片、角向渐变和渐变文字。“切换”让它们一起变化。
+enum { EFFECT_ICONS = 3, EFFECT_PHOTOS = 4 };
+
+typedef struct EffectDemo {
+	View column, icons, photos, footer, wheel;
+	Label title, percent;
+	Shape icon_shapes[EFFECT_ICONS], ring;
+	Image photo_images[EFFECT_PHOTOS];
+	Path *paths[EFFECT_ICONS], *hexagon, *donut, *circle;
+	Button toggle;
+	bool changed;
+} EffectDemo;
+
+static const Gradient title_gradients[] = {
+	{.end = {1, 0}, .stop_count = 3, .stops = {{.color = {0, 122, 255, 255}}, {.color = {175, 82, 222, 255}}, {.color = {255, 45, 85, 255}}}},
+	{.type = GRADIENT_CONIC, .start = {0.5f, 0.5f}, .end = {0.5f, 1.5f}, .stop_count = 4, .stops = {
+		{.color = {255, 149, 0, 255}}, {.color = {255, 45, 85, 255}}, {.color = {88, 86, 214, 255}}, {.color = {255, 149, 0, 255}}}}
+};
+
+// 颜色从最上面开始。端点是圆头，会略微超出起点，所以接缝放在没有画到的地方。
+static const Gradient ring_gradients[] = {
+	{.type = GRADIENT_CONIC, .start = {0.5f, 0.5f}, .end = {0.2f, 0}, .stop_count = 2, .stops = {{{90, 200, 250, 255}, 0.09f}, {{0, 80, 255, 255}, 0.8f}}},
+	{.type = GRADIENT_CONIC, .start = {0.5f, 0.5f}, .end = {0.2f, 0}, .stop_count = 3, .stops = {
+		{{255, 204, 0, 255}, 0.09f}, {{255, 45, 85, 255}, 0.5f}, {{175, 82, 222, 255}, 0.95f}}}
+};
+
+static const Gradient color_wheel = {.type = GRADIENT_CONIC, .start = {0.5f, 0.5f}, .end = {0.5f, 0}, .stop_count = 7, .stops = {
+	{.color = {255, 59, 48, 255}}, {.color = {255, 204, 0, 255}}, {.color = {52, 199, 89, 255}}, {.color = {50, 200, 230, 255}},
+	{.color = {0, 90, 255, 255}}, {.color = {200, 60, 230, 255}}, {.color = {255, 59, 48, 255}}}};
+
+static void set_effects(EffectDemo *demo) {
+	bool changed = demo->changed;
+	Shadow shadow = {
+		.color = {0, 0, 0, 255}, .radius = changed ? 14 : 5, .offset_y = changed ? 10 : 3, .opacity = changed ? 0.45f : 0.35f, .follows_content = true
+	};
+	for (int i = 0; i < EFFECT_ICONS; i++) demo->icon_shapes[i].base.shadow = shadow;
+	for (int i = 0; i < EFFECT_PHOTOS; i++) demo->photo_images[i].base.shadow = shadow;
+	demo->photo_images[2].base.rotation = changed ? 60 : 0;
+	demo->wheel.rotation = changed ? 180 : 0;
+	demo->title.text_gradient = &title_gradients[changed];
+	demo->ring.stroke_gradient = &ring_gradients[changed];
+	demo->ring.stroke.trim_end = changed ? 0.88f : 0.6f;
+	demo->percent.text = changed ? "88%" : "60%";
+}
+
+static void SDLCALL toggle_effects(Button *button) {
+	EffectDemo *demo = button->userdata;
+	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.8f));
+	demo->changed = !demo->changed;
+	set_effects(demo);
+	view_set_needs_layout(&demo->percent.base);
+	animation_end();
+}
+
+static void destroy_effects(EffectDemo *demo) {
+	if (!demo) return;
+	for (int i = 0; i < EFFECT_ICONS; i++) path_destroy(demo->paths[i]);
+	path_destroy(demo->hexagon);
+	path_destroy(demo->donut);
+	path_destroy(demo->circle);
+	SDL_free(demo);
+}
+
+static EffectDemo *create_effects(View *root) {
+	EffectDemo *demo = SDL_calloc(1, sizeof *demo);
+	if (!demo) return NULL;
+	root->padding = (EdgeInset){22, 20, 26, 26};
+	root->alignment_x = root->alignment_y = 0;
+	view_init(&demo->column);
+	demo->column.spacing = 18;
+	view_add_subview(root, &demo->column);
+	label_init(&demo->title, "渐变文字 Gradient ✨");
+	label_set_font(&demo->title, 36, FONT_WEIGHT_BOLD);
+	view_add_subview(&demo->column, &demo->title.base);
+
+	// 图标的阴影跟随图标的形状。
+	static const char *const icons[EFFECT_ICONS] = {
+		"M12 21C5 15 2 12 2 8a5 5 0 0 1 10-2 5 5 0 0 1 10 2c0 4-3 7-10 13z",
+		"M12 2l3 6.500 7 .800-5.200 4.800 1.400 7L12 17.600 5.800 21.100l1.400-7L2 9.300l7-.800z",
+		"M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.700 21a2 2 0 0 1-3.400 0"
+	};
+	static const SDL_Color colors[EFFECT_ICONS] = {{255, 45, 85, 255}, {255, 204, 0, 255}, {0, 122, 255, 255}};
+	view_init(&demo->icons);
+	demo->icons.axis = AXIS_HORIZONTAL;
+	demo->icons.spacing = 24;
+	demo->icons.alignment_y = 0.5f;
+	view_add_subview(&demo->column, &demo->icons);
+	for (int i = 0; i < EFFECT_ICONS; i++) {
+		demo->paths[i] = path_create_svg(icons[i]);
+		Shape *icon = &demo->icon_shapes[i];
+		init_fixed_shape(icon, demo->paths[i], 52, 52);
+		icon->view_box = (SDL_FRect){0, 0, 24, 24};
+		if (i < 2) {
+			icon->fill_color = colors[i];
+		} else {
+			icon->stroke_color = colors[i];
+			icon->stroke = (StrokeStyle){.width = 2, .cap = LINE_CAP_ROUND, .join = LINE_JOIN_ROUND, .trim_end = 1};
+		}
+		view_add_subview(&demo->icons, &icon->base);
+	}
+
+	// 同一张图片裁剪成不同的形状，最后一个为圆环。
+	demo->hexagon = path_create_svg("M12 1L22 6.500V17.500L12 23 2 17.500V6.500z");
+	demo->donut = path_create_svg("M12 1a11 11 0 1 0 0 22 11 11 0 0 0 0-22zM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z");
+	const Path *shapes[EFFECT_PHOTOS] = {demo->paths[0], demo->paths[1], demo->hexagon, demo->donut};
+	view_init(&demo->photos);
+	demo->photos.axis = AXIS_HORIZONTAL;
+	demo->photos.spacing = 24;
+	view_add_subview(&demo->column, &demo->photos);
+	for (int i = 0; i < EFFECT_PHOTOS; i++) {
+		Image *photo = &demo->photo_images[i];
+		image_init(photo, NULL);
+		photo->surface = create_gradient(192);
+		photo->base.sizing_rule_horizontal = photo->base.sizing_rule_vertical = SIZING_RULE_FIXED;
+		photo->base.width = photo->base.height = 84;
+		photo->base.clip_path = shapes[i];
+		photo->base.clip_view_box = (SDL_FRect){0, 0, 24, 24};
+		photo->base.clip_even_odd = true;
+		view_add_subview(&demo->photos, &photo->base);
+	}
+
+	view_init(&demo->footer);
+	demo->footer.axis = AXIS_HORIZONTAL;
+	demo->footer.spacing = 28;
+	demo->footer.alignment_y = 0.5f;
+	view_add_subview(&demo->column, &demo->footer);
+	demo->circle = path_create();
+	path_add_arc(demo->circle, 45, 45, 38, -90, 360);
+	init_fixed_shape(&demo->ring, demo->circle, 90, 90);
+	demo->ring.stroke = (StrokeStyle){.width = 12, .cap = LINE_CAP_ROUND, .trim_end = 0.6f};
+	demo->ring.base.alignment_x = demo->ring.base.alignment_y = 0.5f;
+	view_add_subview(&demo->footer, &demo->ring.base);
+	label_init(&demo->percent, "60%");
+	label_set_font(&demo->percent, 18, FONT_WEIGHT_BOLD);
+	view_add_subview(&demo->ring.base, &demo->percent.base);
+	view_init(&demo->wheel);
+	demo->wheel.sizing_rule_horizontal = demo->wheel.sizing_rule_vertical = SIZING_RULE_FIXED;
+	demo->wheel.width = demo->wheel.height = 84;
+	demo->wheel.corner_radius = (CornerRadii){42, 42, 42, 42};
+	demo->wheel.background_gradient = &color_wheel;
+	demo->wheel.border = (Border){.width = 4, .color = {255, 255, 255, 255}};
+	view_add_subview(&demo->footer, &demo->wheel);
+	button_init(&demo->toggle, "切换");
+	demo->toggle.on_click = toggle_effects;
+	demo->toggle.userdata = demo;
+	view_add_subview(&demo->footer, &demo->toggle.base);
+	set_effects(demo);
+	return demo;
+}
+
+// 内容在毛玻璃下面滚动。“材质”显示全部样式，左边为浅色，右边为深色。
+// “深色”切换标题栏、控制面板和菜单的材质，“菜单”弹出或收起。
+// “液态”显示可以拖动的液态玻璃，点击下面的圆形按钮会分开或连在一起。“色调”依次为 0、0.5、1，“染色”依次为蓝、红、黄、没有。
+enum { GLASS_CARDS = 24, GLASS_ITEMS = 4 };
+
+typedef struct GlassDemo {
+	View stage, gallery, columns[2], samples[MATERIAL_KIND_COUNT][2], header_box, header, line, panel, panel_box, menu, menu_box;
+	ScrollView scroll;
+	View cards[GLASS_CARDS];
+	Label emojis[GLASS_CARDS], title, items[GLASS_ITEMS], names[MATERIAL_KIND_COUNT][2];
+	Gradient gradients[GLASS_CARDS];
+	Button all, liquid, tint, dye, dark, popup;
+	int dye_index; // 0 为没有染色
+	View liquid_page;
+	GlassEffectView lenses[2], drops[3];
+	Label lens_names[2], drop_names[3];
+	GlassEffectContainerView drop_group;
+	SDL_FPoint lens_positions[2], grabbed;
+	float drop_gap;
+	int dragging; // 正在拖动哪一块，从 1 开始
+	bool is_dark, shows_menu, shows_gallery, shows_liquid;
+	bool *layout_dirty;
+} GlassDemo;
+
+static GlassDemo *demo_glass; // 拖动时使用
+
+// 子视图互相重叠，都占满整个视图。
+static bool SDLCALL layout_overlapped(View *view, LayoutStep step) {
+	for (View *child = view->first_child; child; child = child->next_sibling) {
+		if (step == LAYOUT_WIDTH) child->width = view->width;
+		if (step == LAYOUT_HEIGHT) child->height = view->height;
+		if (step == LAYOUT_POSITION) child->x = view->x, child->y = view->y;
+	}
+	return true;
+}
+
+// 只用来放置里面的视图，空白处由下面的视图响应。
+static View *SDLCALL hit_subviews(View *view, SDL_FPoint point) {
+	View *hit = view_default_hit_test(view, point);
+	return hit == view ? NULL : hit;
+}
+
+// 只用来看，在上面也能滚动内容。
+static View *SDLCALL hit_nothing(View *view, SDL_FPoint point) {
+	(void)view;
+	(void)point;
+	return NULL;
+}
+
+static void set_glass_colors(GlassDemo *demo) {
+	bool dark = demo->is_dark;
+	demo->header.background_material = material_get(MATERIAL_TITLEBAR, dark);
+	demo->panel.background_material = material_get(MATERIAL_HUD, dark);
+	demo->menu.background_material = material_get(MATERIAL_MENU, dark);
+	SDL_Color text = dark ? (SDL_Color){255, 255, 255, 230} : (SDL_Color){0, 0, 0, 216}, line = dark ? (SDL_Color){255, 255, 255, 40} : (SDL_Color){0, 0, 0, 30};
+	demo->title.text_color = demo->all.label.text_color = demo->liquid.label.text_color = demo->tint.label.text_color = demo->dye.label.text_color = demo->dark.label.text_color = demo->popup.label.text_color = text;
+	for (int i = 0; i < GLASS_ITEMS; i++) demo->items[i].text_color = text;
+	static const SDL_Color dyes[] = {{0}, {0, 122, 255, 255}, {255, 59, 48, 255}, {255, 204, 0, 255}};
+	SDL_Color dye = dyes[demo->dye_index], white = {255, 255, 255, 255}, on_dye = demo->dye_index == 3 ? (SDL_Color){0, 0, 0, 216} : white;
+	for (int i = 0; i < 2; i++) {
+		demo->lenses[i].effect.dark = dark;
+		demo->lenses[i].effect.tint_color = dye;
+	}
+	for (int i = 0; i < 3; i++) {
+		demo->drops[i].effect.dark = dark;
+		demo->drops[i].effect.tint_color = dye;
+		demo->drop_names[i].text_color = demo->dye_index ? on_dye : text;
+	}
+	demo->lens_names[0].text_color = demo->dye_index ? on_dye : text;
+	demo->lens_names[1].text_color = demo->dye_index ? on_dye : white;
+	demo->line.background_color = demo->panel.border.color = demo->menu.border.color = line;
+	demo->all.base.background_color = demo->liquid.base.background_color = demo->tint.base.background_color = demo->dye.base.background_color = demo->dark.base.background_color = demo->popup.base.background_color = dark ? (SDL_Color){255, 255, 255, 40} : (SDL_Color){0, 0, 0, 20};
+}
+
+static void SDLCALL toggle_glass_dark(Button *button) {
+	GlassDemo *demo = button->userdata;
+	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.3f));
+	demo->is_dark = !demo->is_dark;
+	set_glass_colors(demo);
+	animation_end();
+}
+
+// 淡出之后才隐藏，隐藏的视图不会挡住下面的内容。
+static void SDLCALL hide_glass(void *userdata) {
+	GlassDemo *demo = userdata;
+	demo->menu.hidden = !demo->shows_menu;
+	demo->gallery.hidden = !demo->shows_gallery;
+	demo->liquid_page.hidden = !demo->shows_liquid;
+	view_set_needs_layout(&demo->stage);
+	*demo->layout_dirty = true;
+}
+
+static void show_glass(GlassDemo *demo, bool menu, bool gallery, bool liquid) {
+	demo->shows_menu = menu;
+	demo->shows_gallery = gallery;
+	demo->shows_liquid = liquid;
+	if (liquid) demo->liquid_page.hidden = false;
+	demo->liquid_page.opacity = liquid;
+	if (menu) demo->menu.hidden = false;
+	if (gallery) demo->gallery.hidden = false;
+	view_set_needs_layout(&demo->stage);
+	*demo->layout_dirty = true;
+	demo->menu.opacity = menu;
+	demo->menu.scale_x = demo->menu.scale_y = menu ? 1 : 0.85f;
+	demo->gallery.opacity = gallery;
+}
+
+static void SDLCALL toggle_glass_gallery(Button *button) {
+	GlassDemo *demo = button->userdata;
+	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
+	show_glass(demo, demo->shows_menu, !demo->shows_gallery, false);
+	animation_on_complete(hide_glass, demo);
+	animation_end();
+}
+
+static void SDLCALL toggle_glass_menu(Button *button) {
+	GlassDemo *demo = button->userdata;
+	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
+	show_glass(demo, !demo->shows_menu, demo->shows_gallery, demo->shows_liquid);
+	animation_on_complete(hide_glass, demo);
+	animation_end();
+}
+
+static void SDLCALL toggle_glass_liquid(Button *button) {
+	GlassDemo *demo = button->userdata;
+	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
+	show_glass(demo, demo->shows_menu, false, !demo->shows_liquid);
+	animation_on_complete(hide_glass, demo);
+	animation_end();
+}
+
+static void SDLCALL cycle_glass_tint(Button *button) {
+	GlassDemo *demo = button->userdata;
+	float amount = demo->lenses[0].effect.tint_amount;
+	amount = amount >= 1 ? 0 : amount + 0.5f;
+	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.3f));
+	for (int i = 0; i < 2; i++) demo->lenses[i].effect.tint_amount = amount;
+	for (int i = 0; i < 3; i++) demo->drops[i].effect.tint_amount = amount;
+	animation_end();
+}
+
+static void SDLCALL cycle_glass_dye(Button *button) {
+	GlassDemo *demo = button->userdata;
+	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.3f));
+	demo->dye_index = (demo->dye_index + 1) % 4;
+	set_glass_colors(demo);
+	animation_end();
+}
+
+// 按 lens_positions 放置两块玻璃，圆形按钮在下面居中。
+static bool SDLCALL layout_liquid(View *view, LayoutStep step) {
+	GlassDemo *demo = (GlassDemo *)((char *)view - offsetof(GlassDemo, liquid_page));
+	if (step == LAYOUT_POSITION) {
+		for (int i = 0; i < 2; i++) {
+			View *lens = &demo->lenses[i].base;
+			SDL_FPoint *position = &demo->lens_positions[i];
+			position->x = SDL_clamp(position->x, 0, SDL_max(0, view->width - lens->width));
+			position->y = SDL_clamp(position->y, 0, SDL_max(0, view->height - lens->height));
+			lens->x = view->x + position->x;
+			lens->y = view->y + position->y;
+		}
+		View *group = &demo->drop_group.base;
+		group->x = view->x + (view->width - group->width) / 2;
+		group->y = view->y + view->height - 210;
+	}
+	return true;
+}
+
+static void SDLCALL drag_lens(View *view, PointerEvent *event) {
+	GlassDemo *demo = view == &demo_glass->lenses[0].base || view == &demo_glass->lenses[1].base ? demo_glass : NULL;
+	if (!demo) return;
+	int index = view == &demo->lenses[1].base;
+	if (event->over && event->phase == POINTER_DOWN && !event->handled) {
+		demo->dragging = index + 1;
+		demo->grabbed = (SDL_FPoint){event->x - view->x, event->y - view->y};
+		event->handled = true;
+	}
+	if (demo->dragging != index + 1) return;
+	if (!event->held) demo->dragging = 0;
+	if (event->phase != POINTER_MOVED || !event->held) return;
+	demo->lens_positions[index] = (SDL_FPoint){event->x - demo->grabbed.x - demo->liquid_page.x, event->y - demo->grabbed.y - demo->liquid_page.y};
+	view_set_needs_layout(&demo->liquid_page);
+	*demo->layout_dirty = event->changed = event->handled = true;
+}
+
+static void toggle_drops(View *view) {
+	(void)view;
+	GlassDemo *demo = demo_glass;
+	animation_begin(&demo->drop_group.base, ANIMATION_BOUNCY);
+	demo->drop_gap = demo->drop_gap > 20 ? 4 : 44;
+	demo->drop_group.base.spacing = demo->drop_gap;
+	view_set_needs_layout(&demo->drop_group.base);
+	*demo->layout_dirty = true;
+	animation_end();
+}
+
+static void SDLCALL click_drop(View *view, PointerEvent *event) {
+	if (!event->over || event->phase != POINTER_DOWN || event->handled) return;
+	event->handled = event->changed = true;
+	event->action = toggle_drops;
+	event->target = view;
+}
+
+static void create_liquid(GlassDemo *demo) {
+	demo_glass = demo;
+	View *page = &demo->liquid_page;
+	view_init(page);
+	page->layout_subviews = layout_liquid;
+	page->hit_test = hit_subviews;
+	page->transition = 0;
+	view_add_subview(&demo->stage, page);
+	static char *const names[] = {"Regular 拖动我", "Clear 拖动我"};
+	const SDL_FPoint positions[] = {{36, 96}, {196, 250}};
+	for (int i = 0; i < 2; i++) {
+		GlassEffectView *lens = &demo->lenses[i];
+		glass_effect_view_init(lens);
+		lens->effect.style = i ? GLASS_STYLE_CLEAR : GLASS_STYLE_REGULAR;
+		View *view = &lens->base;
+		view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
+		view->width = 240;
+		view->height = 130;
+		view->corner_radius = (CornerRadii){48, 48, 48, 48};
+		view->alignment_x = view->alignment_y = 0.5f;
+		view->handle_pointer = drag_lens;
+		demo->lens_positions[i] = positions[i];
+		label_init(&demo->lens_names[i], names[i]);
+		label_set_font(&demo->lens_names[i], 18, FONT_WEIGHT_BOLD);
+		demo->lens_names[i].text_color = (SDL_Color){255, 255, 255, 255};
+		view_add_subview(view, &demo->lens_names[i].base);
+		view_add_subview(page, view);
+	}
+	GlassEffectContainerView *group = &demo->drop_group;
+	glass_effect_container_view_init(group);
+	glass_effect_container_view_set_spacing(group, 24);
+	group->base.axis = AXIS_HORIZONTAL;
+	group->base.spacing = demo->drop_gap = 44;
+	group->base.hit_test = hit_subviews;
+	static char *const symbols[] = {"♥", "★", "♪"};
+	for (int i = 0; i < 3; i++) {
+		glass_effect_view_init(&demo->drops[i]);
+		View *view = &demo->drops[i].base;
+		view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
+		view->width = view->height = 60;
+		view->corner_radius = (CornerRadii){30, 30, 30, 30};
+		view->alignment_x = view->alignment_y = 0.5f;
+		view->handle_pointer = click_drop;
+		label_init(&demo->drop_names[i], symbols[i]);
+		label_set_font(&demo->drop_names[i], 24, FONT_WEIGHT_BOLD);
+		view_add_subview(view, &demo->drop_names[i].base);
+		view_add_subview(&group->base, view);
+	}
+	view_add_subview(page, &group->base);
+}
+
+static GlassDemo *create_glass(View *root, bool *layout_dirty) {
+	GlassDemo *demo = SDL_calloc(1, sizeof *demo);
+	if (!demo) return NULL;
+	demo->layout_dirty = layout_dirty;
+	root->alignment_x = root->alignment_y = 0;
+	root->layout_subviews = layout_overlapped;
+	view_init(&demo->stage);
+	demo->stage.layout_subviews = layout_overlapped;
+	view_add_subview(root, &demo->stage);
+
+	scroll_view_init(&demo->scroll);
+	demo->scroll.base.padding = (EdgeInset){.top = 58, .bottom = 100, .left = 16, .right = 16};
+	demo->scroll.base.spacing = 12;
+	view_add_subview(&demo->stage, &demo->scroll.base);
+	static const SDL_Color colors[] = {
+		{255, 59, 48, 255}, {255, 149, 0, 255}, {255, 204, 0, 255}, {52, 199, 89, 255}, {0, 199, 190, 255}, {0, 122, 255, 255}, {88, 86, 214, 255}, {255, 45, 85, 255}
+	};
+	static char *const emojis[] = {"🌋 火山", "🍊 橙子", "🌻 向日葵", "🌿 森林", "🐬 海豚", "🌊 大海", "🔮 水晶球", "🌸 樱花"};
+	const int kinds = SDL_arraysize(colors);
+	for (int i = 0; i < GLASS_CARDS; i++) {
+		View *card = &demo->cards[i];
+		view_init(card);
+		card->sizing_rule_horizontal = SIZING_RULE_GROW;
+		card->sizing_rule_vertical = SIZING_RULE_FIXED;
+		card->height = 76;
+		card->padding.left = 20;
+		card->alignment_y = 0.5f;
+		card->corner_radius = (CornerRadii){18, 18, 18, 18};
+		demo->gradients[i] = (Gradient){.end = {1, 1}, .stop_count = 2, .stops = {{.color = colors[i % kinds]}, {.color = colors[(i + 2) % kinds]}}};
+		card->background_gradient = &demo->gradients[i];
+		label_init(&demo->emojis[i], emojis[i % kinds]);
+		label_set_font(&demo->emojis[i], 26, FONT_WEIGHT_BOLD);
+		demo->emojis[i].text_color = (SDL_Color){255, 255, 255, 255};
+		view_add_subview(card, &demo->emojis[i].base);
+		view_add_subview(&demo->scroll.base, card);
+	}
+
+	// 全部样式，每种材质一行。
+	static char *const names[MATERIAL_KIND_COUNT] = {
+		[MATERIAL_MENU] = "菜单 Menu", [MATERIAL_POPOVER] = "弹出面板 Popover", [MATERIAL_SIDEBAR] = "侧边栏 Sidebar", [MATERIAL_HEADER] = "标题行 Header",
+		[MATERIAL_TITLEBAR] = "标题栏 Titlebar", [MATERIAL_HUD] = "悬浮面板 HUD", [MATERIAL_FULLSCREEN] = "全屏 Fullscreen"
+	};
+	view_init(&demo->gallery);
+	demo->gallery.axis = AXIS_HORIZONTAL;
+	demo->gallery.spacing = 12;
+	demo->gallery.hit_test = hit_nothing;
+	demo->gallery.padding = (EdgeInset){.top = 62, .left = 28, .right = 28};
+	view_add_subview(&demo->stage, &demo->gallery);
+	for (int dark = 0; dark < 2; dark++) {
+		View *column = &demo->columns[dark];
+		view_init(column);
+		column->sizing_rule_horizontal = SIZING_RULE_GROW;
+		column->spacing = 10;
+		view_add_subview(&demo->gallery, column);
+		for (int kind = 0; kind < MATERIAL_KIND_COUNT; kind++) {
+			View *sample = &demo->samples[kind][dark];
+			view_init(sample);
+			sample->sizing_rule_horizontal = SIZING_RULE_GROW;
+			sample->sizing_rule_vertical = SIZING_RULE_FIXED;
+			sample->height = 54;
+			sample->alignment_x = sample->alignment_y = 0.5f;
+			sample->corner_radius = (CornerRadii){14, 14, 14, 14};
+			sample->border = (Border){.width = 0.5f, .color = dark ? (SDL_Color){255, 255, 255, 40} : (SDL_Color){0, 0, 0, 30}};
+			sample->background_material = material_get((MaterialKind)kind, dark);
+			Label *name = &demo->names[kind][dark];
+			label_init(name, names[kind]);
+			label_set_font(name, 15, FONT_WEIGHT_BOLD);
+			name->text_color = dark ? (SDL_Color){255, 255, 255, 230} : (SDL_Color){0, 0, 0, 216};
+			view_add_subview(sample, &name->base);
+			view_add_subview(column, sample);
+		}
+	}
+
+	create_liquid(demo);
+
+	// 标题栏，下边缘有一条细线。外面的一层只用来确定位置。
+	view_init(&demo->header_box);
+	view_init(&demo->header);
+	demo->header.sizing_rule_horizontal = SIZING_RULE_GROW;
+	demo->header.sizing_rule_vertical = SIZING_RULE_FIXED;
+	demo->header.height = 46;
+	view_init(&demo->line);
+	demo->line.sizing_rule_horizontal = SIZING_RULE_GROW;
+	demo->line.sizing_rule_vertical = SIZING_RULE_FIXED;
+	demo->line.height = 0.5f;
+	label_init(&demo->title, "毛玻璃 Glass");
+	label_set_font(&demo->title, 17, FONT_WEIGHT_BOLD);
+	demo->title.base.padding = (EdgeInset){.top = 12, .bottom = 13, .left = 18};
+	view_add_subview(&demo->header, &demo->title.base);
+	view_add_subview(&demo->header_box, &demo->header);
+	view_add_subview(&demo->header_box, &demo->line);
+	view_add_subview(&demo->stage, &demo->header_box);
+
+	// 下方的控制面板。
+	view_init(&demo->panel_box);
+	demo->panel_box.alignment_x = 0.5f;
+	demo->panel_box.alignment_y = 1;
+	demo->panel_box.padding.bottom = 24;
+	view_init(&demo->panel);
+	demo->panel.axis = AXIS_HORIZONTAL;
+	demo->panel.spacing = 12;
+	demo->panel.padding = (EdgeInset){14, 14, 18, 18};
+	demo->panel.corner_radius = (CornerRadii){20, 20, 20, 20};
+	demo->panel.border.width = 0.5f;
+	demo->panel.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 24, .offset_y = 8, .opacity = 0.3f};
+	button_init(&demo->all, "材质");
+	button_init(&demo->liquid, "液态");
+	button_init(&demo->tint, "色调");
+	button_init(&demo->dye, "染色");
+	demo->dye.on_click = cycle_glass_dye;
+	demo->dye.userdata = demo;
+	demo->liquid.on_click = toggle_glass_liquid;
+	demo->tint.on_click = cycle_glass_tint;
+	button_init(&demo->dark, "深色");
+	button_init(&demo->popup, "菜单");
+	demo->all.on_click = toggle_glass_gallery;
+	demo->dark.on_click = toggle_glass_dark;
+	demo->popup.on_click = toggle_glass_menu;
+	demo->liquid.userdata = demo->tint.userdata = demo->all.userdata = demo->dark.userdata = demo->popup.userdata = demo;
+	view_add_subview(&demo->panel, &demo->all.base);
+	view_add_subview(&demo->panel, &demo->liquid.base);
+	view_add_subview(&demo->panel, &demo->tint.base);
+	view_add_subview(&demo->panel, &demo->dye.base);
+	view_add_subview(&demo->panel, &demo->dark.base);
+	view_add_subview(&demo->panel, &demo->popup.base);
+	view_add_subview(&demo->panel_box, &demo->panel);
+	view_add_subview(&demo->stage, &demo->panel_box);
+
+	// 弹出的菜单，淡入并放大。
+	view_init(&demo->menu_box);
+	demo->menu_box.alignment_x = 1;
+	demo->menu_box.padding = (EdgeInset){.top = 60, .right = 22};
+	view_init(&demo->menu);
+	demo->menu.padding = (EdgeInset){12, 12, 18, 40};
+	demo->menu.spacing = 12;
+	demo->menu.corner_radius = (CornerRadii){14, 14, 14, 14};
+	demo->menu.border.width = 0.5f;
+	demo->menu.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 20, .offset_y = 8, .opacity = 0.35f};
+	static char *const items[GLASS_ITEMS] = {"新建窗口", "复制", "共享…", "移到废纸篓"};
+	for (int i = 0; i < GLASS_ITEMS; i++) {
+		label_init(&demo->items[i], items[i]);
+		label_set_font(&demo->items[i], 15, FONT_WEIGHT_REGULAR);
+		view_add_subview(&demo->menu, &demo->items[i].base);
+	}
+	view_add_subview(&demo->menu_box, &demo->menu);
+	view_add_subview(&demo->stage, &demo->menu_box);
+	demo->header_box.hit_test = demo->panel_box.hit_test = demo->menu_box.hit_test = hit_subviews;
+	demo->menu.transition = demo->gallery.transition = 0; // 自己改变 opacity，不需要默认的淡入
+	show_glass(demo, false, false, true);
+	hide_glass(demo);
+	set_glass_colors(demo);
+	return demo;
+}
+
 // 两个输入框和一个默认按钮，按回车或点击按钮后显示问候。
 typedef struct FormDemo {
 	View fields;
@@ -943,6 +1501,8 @@ int render_demo(DemoMode mode, const char *image_path) {
 	ListDemo *list = NULL;
 	TableDemo *table = NULL;
 	ShapeDemo *shapes = NULL;
+	EffectDemo *effects = NULL;
+	GlassDemo *glass = NULL;
 	FormDemo *form = NULL;
 	TextDemo *text = NULL;
 	AnimationDemo *animation = NULL;
@@ -952,7 +1512,7 @@ int render_demo(DemoMode mode, const char *image_path) {
 	// Root → Card → Button。两个不透明的父节点都应能看到子节点的阴影。
 	// Windows 和 X11 的窗口大小以物理像素为单位，按系统的缩放比例放大。
 	float unit = view_get_window_unit(window);
-	int height = mode == DEMO_ANIMATION || mode == DEMO_TEXT || mode == DEMO_TABLE || mode == DEMO_SHAPE ? 400 : 300;
+	int height = mode == DEMO_GLASS ? 620 : mode == DEMO_ANIMATION || mode == DEMO_TEXT || mode == DEMO_TABLE || mode == DEMO_SHAPE || mode == DEMO_EFFECT ? 400 : 300;
 	if (unit != 1 || height != 300) SDL_SetWindowSize(window, (int)(480 * unit), (int)((float)height * unit));
 	view_init(&root);
 	view_init(&header);
@@ -1028,6 +1588,12 @@ int render_demo(DemoMode mode, const char *image_path) {
 	} else if (mode == DEMO_SHAPE) {
 		shapes = create_shapes(&root, &layout_dirty);
 		if (!shapes) goto done;
+	} else if (mode == DEMO_EFFECT) {
+		effects = create_effects(&root);
+		if (!effects) goto done;
+	} else if (mode == DEMO_GLASS) {
+		glass = create_glass(&root, &layout_dirty);
+		if (!glass) goto done;
 	} else if (mode == DEMO_FORM) {
 		form = create_form(&root, &layout_dirty);
 		if (!form) goto done;
@@ -1086,6 +1652,8 @@ done:
 	SDL_free(list);
 	destroy_table(table);
 	destroy_shapes(shapes);
+	destroy_effects(effects);
+	SDL_free(glass);
 	SDL_free(form);
 	destroy_text(text);
 	SDL_free(animation);

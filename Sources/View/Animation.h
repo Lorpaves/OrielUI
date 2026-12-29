@@ -80,15 +80,15 @@ float animation_get_progress(Animation animation, double seconds);
 typedef struct AnimatableList AnimatableList;
 void animatable_add_number(AnimatableList *list, float *value);
 void animatable_add_color(AnimatableList *list, SDL_Color *color);
-// 渐变，*gradient 为 NULL 时显示 color。纯色和渐变、线性和径向、颜色个数不同的渐变都能互相变化。
+// 渐变，*gradient 为 NULL 时显示 color。纯色和渐变、不同类型、颜色个数不同的渐变都能互相变化。
 // 最多 2 个，途中用 animation_get_gradients 得到应该显示的渐变。color 自己的变化需要另外登记。
 void animatable_add_gradient(AnimatableList *list, const Gradient **gradient, SDL_Color color);
 // 改变后会影响自己大小的数值，如字号。始终与位置和大小同步变化，不能小于 0。
 void animatable_add_layout_number(AnimatableList *list, float *value);
 
-// 绘制时使用，gradient 为 view 中登记过的渐变现在的指针。变化途中返回线性和径向各一个，radial 为径向占的比例，
-// 在 0 和 1 之间时两种都要画，按比例相加。没有变化时返回 NULL，直接画 gradient。
-const Gradient *animation_get_gradients(const View *view, const Gradient *gradient, float *radial);
+// 绘制时使用，gradient 为 view 中登记过的渐变现在的指针。一般返回 NULL，直接画 gradient。
+// 从一种类型变为另一种的途中，返回每种类型各一个，按 GradientType 排列，weights 为各自占的比例，需要都画出来再相加。
+const Gradient *animation_get_gradients(const View *view, const Gradient *gradient, float weights[GRADIENT_TYPE_COUNT]);
 
 // MARK: ---Internal---
 // 以下由 View 调用。

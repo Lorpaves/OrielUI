@@ -17,8 +17,43 @@ env:
   SDL_VERSION: 3.4.20
   SDL_TTF_VERSION: 3.2.2
   SDL_IMAGE_VERSION: 3.4.10
+  # 官方的 DirectX 着色器编译器，更换版本时三项要一起修改。校验值不同时会停止。
+  DXC_URL: https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/linux_dxc_2026_11_25.x86_x64.tar.gz
+  DXC_SHA256: 71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005
 
 jobs:
+  # Windows 的着色器只能用 dxc 编译，macOS 上没有。这里每次重新编译全部着色器，供下面的 Windows 使用。
+  # 修改着色器之后，在运行结果页面的底部下载 shaders，把里面的两个文件放到 Sources/Graphics/Shaders 后提交。
+  shaders:
+    name: 着色器 (Vulkan、D3D12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 安装编译器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends glslc
+          curl -fsSL -o dxc.tar.gz "$DXC_URL"
+          echo "$DXC_SHA256  dxc.tar.gz" | sha256sum --check
+          mkdir dxc && tar xzf dxc.tar.gz -C dxc
+
+      - name: 编译着色器
+        run: |
+          LD_LIBRARY_PATH="$PWD/dxc/lib" DXC="$PWD/dxc/bin/dxc" sh Sources/Graphics/Shaders/compile.sh
+          grep -c '^_Alignas' Sources/Graphics/Shaders/view_shader_*.h
+
+      - name: 检查是否需要更新
+        run: git diff --quiet -- Sources/Graphics/Shaders || echo "::notice::着色器已经改变，可以下载 shaders 后提交"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shaders
+          path: |
+            Sources/Graphics/Shaders/view_shader_spirv.h
+            Sources/Graphics/Shaders/view_shader_dxil.h
+
   linux:
     name: Linux (GCC)
     runs-on: ubuntu-24.04
@@ -118,12 +153,19 @@ jobs:
   windows:
     name: Windows (Visual Studio)
     runs-on: windows-2025
+    needs: shaders
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+
+      - name: 使用刚编译的着色器
+        uses: actions/download-artifact@v8
+        with:
+          name: shaders
+          path: Sources/Graphics/Shaders
 
       - name: 下载 SDL
         run: |

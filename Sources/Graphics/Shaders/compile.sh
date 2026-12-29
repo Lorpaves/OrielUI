@@ -8,14 +8,14 @@
 # DXC="docker run --rm -v $PWD/Sources/Graphics/Shaders:/work -w /work 镜像 dxc" Sources/Graphics/Shaders/compile.sh
 set -e
 cd "$(dirname "$0")"
-shaders="vs_view fs_view vs_view_shadow fs_view_shadow vs_text fs_text fs_image vs_group fs_group fs_present"
+shaders="vs_view fs_view vs_view_shadow fs_view_shadow vs_text fs_text fs_image vs_group fs_group fs_present fs_glass fs_liquid"
 output=$(mktemp -d .compile.XXXXXX) # 放在当前目录并使用相对路径，容器里的 dxc 才能访问
 trap 'rm -rf "$output"' EXIT
 
 defines() {
 	printf -- '-D%s' "$(echo "$1" | tr '[:lower:]' '[:upper:]')"
 	case $1 in vs_*) printf ' -DVERTEX' ;; esac
-	case $1 in fs_text | fs_image | fs_group | fs_present) printf ' -DHAS_TEXTURE' ;; esac
+	case $1 in fs_text | fs_image | fs_group | fs_present | fs_glass | fs_liquid) printf ' -DHAS_TEXTURE' ;; esac
 }
 
 # 参数：输出的头文件、数组名称的前缀、二进制文件的扩展名

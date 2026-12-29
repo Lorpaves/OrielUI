@@ -5,7 +5,7 @@
 ```bash
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
-./build/app --shape  # 运行演示，另有 render scroll table input text animate
+./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
 ```
 
 ## 目录
@@ -45,6 +45,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Label` | 一种样式的文字 |
 | `AttributedLabel` | 富文本，可以有链接、图片和视图 |
 | `Button` | 按钮，其中有一个 `Label` |
+| `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器 |
 | `TextField` | 单行输入框，其中有一个 `Label` |
 | `Image` | 图片、动图、图片着色 |
 | `Shape` | 显示 `Graphics/Path` 的矢量图形 |
@@ -58,11 +59,12 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `View` | 视图的属性、父子关系、旋转和缩放 |
 | `ViewLayout` | 计算大小和位置 |
 | `ViewEvent` | 把鼠标、键盘和手势交给对应的视图 |
-| `ViewDraw` | 背景、边框、阴影、裁剪，以及跳过屏幕以外的视图 |
-| `ViewInternal.h` | 只供以上四个文件使用 |
+| `ViewDraw` | 背景、毛玻璃、边框、阴影、按圆角或任意形状裁剪，以及跳过屏幕以外的视图 |
+| `ViewInternal.h` | 只供以上四个文件和 `Animation` 使用 |
 | `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同 |
 | `Focus` | 键盘焦点和 Tab 切换 |
 | `ImageDraw` | 在视图中画一张图片，由 `Image`、`Shape` 和富文本共用 |
+| `PathDraw` | 在视图中使用 `Path`，由 `Shape` 和 `clip_path` 共用 |
 | `TextDraw` | 在视图中画文字，由 `Label` 和 `AttributedLabel` 共用 |
 
 ### Graphics
@@ -70,8 +72,9 @@ Controls → View → Graphics → Text → Platform → Foundation
 | 文件 | 用途 |
 | --- | --- |
 | `Renderer` | 窗口、GPU 资源和绘制命令 |
-| `RenderFrame` | 把一帧的绘制命令提交给 GPU |
-| `Gradient` | 渐变，用于视图的背景和 `Shape` |
+| `RenderFrame` | 把一帧的绘制命令提交给 GPU，包括阴影、毛玻璃和液态玻璃 |
+| `Gradient` | 线性、径向和角向渐变，用于视图的背景、`Shape` 和文字 |
+| `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |
 | `Path` | 直线和曲线组成的图形，可以读取 SVG 的路径 |
 | `ImageLoader` | 读取图片文件 |
 | `Shaders/` | 着色器。修改 `view_shader.hlsl` 后运行 `compile.sh`，macOS 使用的 `.metal` 需要一起修改 |

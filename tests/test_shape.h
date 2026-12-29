@@ -212,7 +212,9 @@ static void test_shape(void) {
 // 与着色器相同的公式，返回 0–255。
 static void get_gradient_color(const Gradient *g, float u, float v, float out[4]) {
 	float dx = g->end.x - g->start.x, dy = g->end.y - g->start.y, x = u - g->start.x, y = v - g->start.y;
-	float t = g->type == GRADIENT_RADIAL ? SDL_sqrtf(x * x / (dx * dx) + y * y / (dy * dy)) : (x * dx + y * dy) / (dx * dx + dy * dy);
+	float t = g->type == GRADIENT_CONIC ? (SDL_atan2f(y * 60, x * 120) - SDL_atan2f(dy, dx)) / (2 * SDL_PI_F) // area 为 120 × 60
+		: g->type == GRADIENT_RADIAL ? SDL_sqrtf(x * x / (dx * dx) + y * y / (dy * dy)) : (x * dx + y * dy) / (dx * dx + dy * dy);
+	if (g->type == GRADIENT_CONIC) t -= SDL_floorf(t);
 	for (int i = 0; i < g->stop_count; i++) {
 		float from = i ? gradient_get_position(g, i - 1) : 0, to = gradient_get_position(g, i);
 		float amount = !i ? 1 : to > from ? SDL_clamp((t - from) / (to - from), 0.0f, 1.0f) : (float)(t >= to);
@@ -231,12 +233,17 @@ static void test_gradient_mesh(void) {
 		{.type = GRADIENT_RADIAL, .start = {0.4f, 0.5f}, .end = {0.9f, 1}, .stop_count = 3, .stops = {
 			{.color = {255, 255, 0, 255}}, {.color = {255, 0, 80, 200}}, {.color = {0, 0, 0, 0}}}},
 		{.type = GRADIENT_RADIAL, .start = {1.4f, -0.5f}, .end = {0.4f, 0.8f}, .stop_count = 2, .stops = {
-			{.color = {0, 40, 255, 255}}, {.color = {255, 200, 0, 255}}}} // 中心在外面
+			{.color = {0, 40, 255, 255}}, {.color = {255, 200, 0, 255}}}}, // 中心在外面
+		{.type = GRADIENT_CONIC, .start = {0.5f, 0.5f}, .end = {0.5f, 0}, .stop_count = 3, .stops = {
+			{{255, 0, 0, 255}, 0.2f}, {{0, 255, 0, 255}, 0.5f}, {{0, 0, 255, 0}, 0.9f}}},
+		{.type = GRADIENT_CONIC, .start = {1.3f, 0.4f}, .end = {2, 0.9f}, .stop_count = 2, .stops = {{.color = {255, 0, 0, 255}}, {.color = {0, 0, 255, 255}}}}
 	};
 	for (size_t n = 0; n < SDL_arraysize(gradients); n++) {
-		int count;
-		GradientVertex *mesh = gradient_create_mesh(&gradients[n], rect, area, 2, &count);
-		assert(mesh && count && count % 3 == 0);
+		GradientMesh result = {0};
+		bool ok = gradient_add_mesh(&result, &gradients[n], rect, area, 2);
+		const GradientVertex *mesh = result.vertices;
+		int count = result.count;
+		assert(ok && count && count % 3 == 0);
 		float covered = 0;
 		for (int i = 0; i < count; i += 3) {
 			SDL_FPoint a = mesh[i].pos, b = mesh[i + 1].pos, c = mesh[i + 2].pos;
@@ -244,25 +251,34 @@ static void test_gradient_mesh(void) {
 			covered += size;
 			if (size < 0.5f) continue;
 			// 三角形的中心，颜色为三个顶点的平均。
+			SDL_FPoint middle = {(a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3};
+			SDL_FColor single = gradient_get_color(&gradients[n], area, middle);
 			float expected[4];
 			get_gradient_color(&gradients[n], ((a.x + b.x + c.x) / 3 - area.x) / area.w, ((a.y + b.y + c.y) / 3 - area.y) / area.h, expected);
+			assert(is_close(single.r * 255, expected[0], 0.1f) && is_close(single.b * 255, expected[2], 0.1f) && is_close(single.a * 255, expected[3], 0.1f));
 			const SDL_FColor *x = &mesh[i].color, *y = &mesh[i + 1].color, *z = &mesh[i + 2].color;
 			assert(is_close((x->r + y->r + z->r) * 85, expected[0], 0.6f) && is_close((x->g + y->g + z->g) * 85, expected[1], 0.6f));
 			assert(is_close((x->b + y->b + z->b) * 85, expected[2], 0.6f) && is_close((x->a + y->a + z->a) * 85, expected[3], 0.6f));
 		}
 		assert(is_close(covered, rect.w * rect.h, 0.5f));
-		SDL_free(mesh);
+		SDL_free(result.vertices);
 	}
-	int count;
+	// 很小的矩形只需要整圈中的一小段，如一个字。
+	for (size_t n = 2; n < SDL_arraysize(gradients); n++) {
+		GradientMesh result = {0};
+		bool ok = gradient_add_mesh(&result, &gradients[n], (SDL_FRect){12, 70, 6, 6}, area, 2);
+		assert(ok && result.count && result.count < 300);
+		SDL_free(result.vertices);
+	}
 	const Gradient invalid = {.stop_count = 1};
-	assert(!gradient_create_mesh(&invalid, rect, area, 1, &count) && !count);
+	assert(!gradient_add_mesh(&(GradientMesh){0}, &invalid, rect, area, 1));
 	printf("PASS: %s\n", __func__);
 }
 
 static float shown_trim, shown_width;
 static SDL_Color shown_color, shown_tint;
 static Gradient shown_fill, shown_stroke; // 没有渐变时 stop_count 为 0
-static float shown_fill_radial;
+static float shown_fill_weights[GRADIENT_TYPE_COUNT];
 
 static bool SDLCALL record_shape(const View *view, ViewDrawContext *ctx) {
 	(void)ctx;
@@ -272,7 +288,7 @@ static bool SDLCALL record_shape(const View *view, ViewDrawContext *ctx) {
 	shown_color = shape->stroke_color;
 	shown_fill = shape->fill_gradient ? *shape->fill_gradient : (Gradient){0};
 	shown_stroke = shape->stroke_gradient ? *shape->stroke_gradient : (Gradient){0};
-	animation_get_gradients(view, shape->fill_gradient, &shown_fill_radial);
+	animation_get_gradients(view, shape->fill_gradient, shown_fill_weights);
 	return true;
 }
 
@@ -341,7 +357,7 @@ static void test_shape_gradient_animation(void) {
 	animation_end();
 	stage_draw(&stage, 1);
 	stage_draw(&stage, 1.5);
-	assert(shown_fill.stop_count == GRADIENT_MAX_STOPS && shown_fill.end.x == 1 && shown_fill_radial == 0);
+	assert(shown_fill.stop_count == GRADIENT_MAX_STOPS && shown_fill.end.x == 1 && shown_fill_weights[GRADIENT_RADIAL] == 0);
 	assert(is_color(shown_fill.stops[0].color, 255, 0, 0, 255) && is_color(shown_fill.stops[1].color, 140, 83, 162, 255));
 	assert(shown_stroke.stop_count == 2 && shape.fill_gradient == &linear && shape.stroke_gradient == &linear);
 	stage_draw(&stage, 2.1);
@@ -355,11 +371,11 @@ static void test_shape_gradient_animation(void) {
 	animation_end();
 	stage_draw(&stage, 3);
 	stage_draw(&stage, 3.25);
-	assert(is_close(shown_fill_radial, 0.25f, 1e-3f) && shown_fill.type == GRADIENT_LINEAR && shown_stroke.stop_count == GRADIENT_MAX_STOPS);
+	assert(is_close(shown_fill_weights[GRADIENT_RADIAL], 0.25f, 1e-3f) && shown_fill.type == GRADIENT_LINEAR && shown_stroke.stop_count == GRADIENT_MAX_STOPS);
 	stage_draw(&stage, 3.75);
-	assert(is_close(shown_fill_radial, 0.75f, 1e-3f) && shown_fill.type == GRADIENT_RADIAL && shown_fill.start.x == 0.5f);
+	assert(is_close(shown_fill_weights[GRADIENT_RADIAL], 0.75f, 1e-3f) && shown_fill.type == GRADIENT_RADIAL && shown_fill.start.x == 0.5f);
 	stage_draw(&stage, 4.1);
-	assert(shown_fill.stop_count == 2 && shown_fill_radial == 1 && !shown_stroke.stop_count && shape.fill_gradient == &radial);
+	assert(shown_fill.stop_count == 2 && shown_fill_weights[GRADIENT_RADIAL] == 1 && !shown_stroke.stop_count && shape.fill_gradient == &radial);
 	stage_destroy(&stage);
 	printf("PASS: %s\n", __func__);
 }

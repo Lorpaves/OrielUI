@@ -1,5 +1,6 @@
 #include "View.h"
 #include "Focus.h"
+#include "PathDraw.h"
 #include "ViewInternal.h"
 #include <stdlib.h>
 
@@ -125,6 +126,11 @@ void view_destroy(View *view) {
 	unlink_view(view);
 	while (view->first_child) { view_destroy(view->first_child); }
 	animation_deinit(view);
+	if (view->clip_cache) {
+		path_cache_clear(view->clip_cache);
+		SDL_free(view->clip_cache);
+		view->clip_cache = NULL;
+	}
 	if (view->deinit) { view->deinit(view); }
 	if (view->allocated) { free(view); }
 }
@@ -257,10 +263,38 @@ bool view_fit_window(View *root, SDL_Window *window) {
 bool view_contains(const View *view, SDL_FPoint point) {
 	View shown;
 	const View *v = animation_get_shown(view, &shown);
-	return point.x >= view->x && point.x < view->x + v->width &&
-		point.y >= view->y && point.y < view->y + v->height;
+	if (point.x < view->x || point.x >= view->x + v->width || point.y < view->y || point.y >= view->y + v->height) return false;
+	if (!view->clip_path) return true;
+	PathPlacement place = path_get_placement(v, view->clip_view_box);
+	return place.scale > 0 && path_contains(view->clip_path, (SDL_FPoint){
+		(point.x - view->x - place.x) / place.scale, (point.y - view->y - place.y) / place.scale
+	}, view->clip_even_odd);
 }
 
 bool view_is_hidden(const View *view) {
-	return view->opacity <= 0 || view->scale_x == 0 || view->scale_y == 0 || view->attachment.omitted;
+	return view->hidden || view->scale_x == 0 || view->scale_y == 0 || view->attachment.omitted;
+}
+
+View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point) {
+	if (!view_contains(view, point)) return NULL;
+	SDL_FPoint offset = view->scrolling ? view->scrolling->get_offset(view) : (SDL_FPoint){0};
+	// 后添加的子视图显示在上面，优先响应。
+	for (View *child = view->last_child; child; child = child->prev_sibling) {
+		View *hit = view_hit_test(child, (SDL_FPoint){point.x + offset.x, point.y + offset.y});
+		if (hit) return hit;
+	}
+	return view;
+}
+
+View *view_hit_test(View *view, SDL_FPoint point) {
+	if (view_is_hidden(view)) return NULL;
+	SDL_FPoint shift = view->attachment.shift;
+	point = view_to_local(view, (SDL_FPoint){point.x - shift.x, point.y - shift.y});
+	return view->hit_test ? view->hit_test(view, point) : view_default_hit_test(view, point);
+}
+
+void view_update_displayed(View *view) {
+	const View *parent = view->parent;
+	bool covered = parent && !parent->displayed && !parent->attachment.omitted; // 外层是隐藏的
+	view->displayed = !view->attachment.omitted && !view->hidden && !covered;
 }

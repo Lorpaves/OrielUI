@@ -94,6 +94,7 @@ static void randomize_layout(RandomTree *tree, View *view) {
 	view->min_height = pick(tree, 4) ? 0 : (float)pick(tree, 40);
 	view->max_width = pick(tree, 5) ? 0 : 60 + (float)pick(tree, 100);
 	view->max_height = pick(tree, 5) ? 0 : 40 + (float)pick(tree, 100);
+	view->hidden = !pick(tree, 8);
 }
 
 static char *const random_texts[] = {"短", "Hello world", "中文和 English 混排，需要换行的一段文字", "A longer line of text that wraps", ""};

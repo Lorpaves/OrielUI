@@ -2,26 +2,15 @@
 #include "Platform/ScrollGesture.h"
 #include "View.h"
 
-// point 使用父视图的坐标，reachable 表示这个位置没有被裁剪，也没有被前面的视图挡住。
-// 返回是否落在 view 或它的子视图上。
-static bool send_pointer(View *view, SDL_FPoint point, bool reachable, PointerEvent *event) {
+// 每个视图都会收到事件，target 和它的外层视图的 over 为真。point 使用父视图的坐标，返回 target 是否在 view 中。
+static bool send_pointer(View *view, SDL_FPoint point, const View *target, PointerEvent *event) {
 	point = view_to_local(view, point);
-	reachable = reachable && !view_is_hidden(view);
-	bool over = reachable && view_contains(view, point);
-	if (view->clip_to_bounds) reachable = over;
-	if (reachable && view->passes_pointer) reachable = view->passes_pointer(view, point);
-
-	SDL_FPoint inner = point;
-	if (view->scrolling) {
-		SDL_FPoint offset = view->scrolling->get_offset(view);
-		inner = (SDL_FPoint){point.x + offset.x, point.y + offset.y};
-	}
+	SDL_FPoint offset = view->scrolling ? view->scrolling->get_offset(view) : (SDL_FPoint){0};
+	bool over = view == target;
 	// 后添加的子视图显示在上面，优先处理。
 	for (View *child = view->last_child; child; child = child->prev_sibling) {
 		SDL_FPoint shift = child->attachment.shift;
-		if (!send_pointer(child, (SDL_FPoint){inner.x - shift.x, inner.y - shift.y}, reachable, event)) continue;
-		reachable = false;
-		over = true;
+		over |= send_pointer(child, (SDL_FPoint){point.x + offset.x - shift.x, point.y + offset.y - shift.y}, target, event);
 	}
 	if (view->handle_pointer) {
 		event->x = point.x;
@@ -43,6 +32,12 @@ static void set_cursor(SDL_SystemCursor shape) {
 	SDL_DestroyCursor(cursor);
 	cursor = created;
 	current = shape;
+}
+
+static bool has_glass(const View *view) {
+	bool found = view->background_glass != NULL;
+	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = has_glass(child);
+	return found;
 }
 
 // 手势由第一个能滚动的视图处理，它会在整棵树中找到应该滚动的那一个。
@@ -71,7 +66,7 @@ bool view_handle_event(View *root, const SDL_Event *event) {
 	}
 	// 焦点框随窗口激活显示，失去激活后隐藏。
 	if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED || event->type == SDL_EVENT_WINDOW_FOCUS_LOST)
-		return focus_get(root) != NULL;
+		return focus_get(root) != NULL || has_glass(root); // 液态玻璃的高光也随窗口激活显示
 
 	PointerEvent pointer = {.time = SDL_GetTicksNS(), .mod = SDL_GetModState()};
 	SDL_FPoint point;
@@ -89,7 +84,7 @@ bool view_handle_event(View *root, const SDL_Event *event) {
 	} else {
 		return false;
 	}
-	send_pointer(root, point, true, &pointer);
+	send_pointer(root, point, view_hit_test(root, point), &pointer);
 	set_cursor(pointer.cursor);
 	if (pointer.focus) pointer.changed |= focus_set_clicked(root, pointer.target);
 	if (pointer.action) pointer.action(pointer.target);

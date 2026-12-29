@@ -30,6 +30,8 @@ void path_add_ellipse(Path *path, SDL_FRect rect);
 bool path_add_svg(Path *path, const char *data); // 格式错误时返回 false，之前的部分仍然添加
 
 SDL_FRect path_get_bounds(const Path *path); // 包括曲线的控制点，可能略大
+// point 是否在填充的范围以内。
+bool path_contains(const Path *path, SDL_FPoint point, bool even_odd);
 Uint32 path_get_version(const Path *path);   // 每次修改后都不同，不同的对象也不会相同
 
 typedef enum LineCap {

@@ -12,6 +12,8 @@ typedef struct TextBlock {
 	float height;          // 全部行的高度
 	TTF_Font *font;        // 没有指定字体的部分使用
 	SDL_Color color, link_color;
+	const Gradient *gradient;  // 代替 color，相对于 view 的大小。没有时为 NULL
+	SDL_FRect gradient_area;   // 由 TextDraw.c 填写
 	float shown_size, shown_weight; // 动画途中显示的字号和粗细，由动画填写
 	// 每画完一段调用一次，rect 相对于视图的左上角。可以为 NULL。
 	void (*on_run)(void *context, const TextRun *run, SDL_FRect rect);

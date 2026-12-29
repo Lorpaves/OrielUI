@@ -9,5 +9,7 @@ bool image_draw_surface(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect re
 bool image_draw_mask(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect, SDL_Color color);
 // tint 不为 NULL 时与 image_draw_mask 相同。adds 为真时与已有的内容相加，用于淡入淡出。
 bool image_draw_part(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source, bool adds, const SDL_Color *tint);
+// 只保留已经画好的内容中位于 mask 以内的部分，在组中最后调用。之前的内容需要已经用 ctx->clip 限制在 rect 以内。
+bool image_apply_mask(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect);
 // 与 image_draw_mask 相同，但颜色为渐变。gradient 的 start 和 end 相对于 area，坐标与 rect 相同。
 bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect, const Gradient *gradient, SDL_FRect area, bool adds);
