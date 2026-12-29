@@ -1,7 +1,7 @@
 #pragma once
-#include "../utils.h"
+#include "Foundation/utils.h"
 #include "test_font.h"
-#include "../Label.h"
+#include "Controls/Label.h"
 #include <assert.h>
 
 

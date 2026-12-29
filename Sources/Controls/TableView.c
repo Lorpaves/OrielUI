@@ -1,0 +1,880 @@
+#include "TableView.h"
+#include "View/Focus.h"
+#include "Foundation/utils.h"
+
+#ifdef SDL_PLATFORM_APPLE
+#define COMMAND_MOD SDL_KMOD_GUI
+#else
+#define COMMAND_MOD SDL_KMOD_CTRL
+#endif
+
+typedef struct TableCell {
+	View *view;
+	const char *identifier; // 为 NULL 时不能重复使用
+	int row;      // -1 表示等待重复使用
+	int last_row; // 上次显示的是哪一行
+	bool moving;  // 刚刚增删过行，移动的动画还没有开始
+} TableCell;
+
+// MARK: ---Row---
+static float get_row_height(const TableView *table, int row) {
+	return table->heights ? table->heights[row] : SDL_max(1, table->row_height);
+}
+
+// 第 row 行的起点，相对于第一行。
+static double get_row_offset(const TableView *table, int row) {
+	double spacing = (double)table->base.spacing;
+	if (!table->heights) return (double)row * ((double)SDL_max(1, table->row_height) + spacing);
+	double sum = (double)row * spacing;
+	for (int i = row; i > 0; i -= i & -i) sum += table->sums[i];
+	return sum;
+}
+
+static double get_total_height(const TableView *table) {
+	return table->count ? get_row_offset(table, table->count) - (double)table->base.spacing : 0;
+}
+
+// 起点不超过 offset 的最后一行，超出范围时返回第一行或最后一行。
+static int find_row(const TableView *table, double offset) {
+	int row = 0, step = 1;
+	double start = 0, spacing = (double)table->base.spacing;
+	while (step * 2 < table->count) step *= 2;
+	for (; step; step /= 2) {
+		int next = row + step;
+		if (next >= table->count) continue;
+		double end = table->heights ? start + table->sums[next] + (double)step * spacing : get_row_offset(table, next);
+		if (end > offset) continue;
+		row = next;
+		start = end;
+	}
+	return row;
+}
+
+static void set_row_height(TableView *table, int row, float height) {
+	double change = (double)height - (double)table->heights[row];
+	table->heights[row] = height;
+	for (int i = row + 1; change != 0 && i <= table->count; i += i & -i) table->sums[i] += change;
+}
+
+static void build_sums(TableView *table) {
+	for (int i = 1; i <= table->count; i++) table->sums[i] = (double)table->heights[i - 1];
+	for (int i = 1; i <= table->count; i++) {
+		int parent = i + (i & -i);
+		if (parent <= table->count) table->sums[parent] += table->sums[i];
+	}
+}
+
+static void read_row_height(TableView *table, int row) {
+	float height = table->height_for_row ? table->height_for_row(table, row) : table->row_height;
+	table->automatic[row] = height < 0;
+	table->heights[row] = height < 0 ? SDL_max(1, table->estimated_row_height) : height;
+}
+
+static void free_heights(TableView *table) {
+	SDL_free(table->heights);
+	SDL_free(table->automatic);
+	SDL_free(table->sums);
+	table->heights = NULL;
+	table->automatic = NULL;
+	table->sums = NULL;
+}
+
+// 把三个数组改为 count 行的大小，保留原有内容。
+static bool resize_heights(TableView *table, int count) {
+	size_t size = (size_t)count + 1;
+	float *heights = SDL_realloc(table->heights, size * sizeof *heights);
+	if (heights) table->heights = heights;
+	Uint8 *automatic = SDL_realloc(table->automatic, size * sizeof *automatic);
+	if (automatic) table->automatic = automatic;
+	double *sums = SDL_realloc(table->sums, size * sizeof *sums);
+	if (sums) table->sums = sums;
+	return heights && automatic && sums;
+}
+
+// MARK: ---Header---
+// row 或它之前的最后一个标题在 headers 中的位置，没有时为 -1。
+static int find_header_index(const TableView *table, int row) {
+	int low = -1, high = table->header_count - 1;
+	while (low < high) {
+		int middle = low + (high - low + 1) / 2;
+		if (table->headers[middle] <= row) low = middle;
+		else high = middle - 1;
+	}
+	return low;
+}
+
+static bool is_header(const TableView *table, int row) {
+	int index = find_header_index(table, row);
+	return index >= 0 && table->headers[index] == row;
+}
+
+// row 滚动到顶部时，停在上面的标题的高度。
+static float get_covered_height(const TableView *table, int row) {
+	int index = find_header_index(table, row);
+	return index >= 0 && table->headers[index] != row ? get_row_height(table, table->headers[index]) : 0;
+}
+
+// 把 row 开始的 removed 行换成 inserted 行，更新全部标题。
+static void change_headers(TableView *table, int row, int removed, int inserted) {
+	int count = 0;
+	int *headers = table->is_header ? SDL_malloc(((size_t)(table->header_count + inserted) + 1) * sizeof *headers) : NULL;
+	int next = 0;
+	for (; headers && next < table->header_count && table->headers[next] < row; next++) headers[count++] = table->headers[next];
+	for (int i = row; headers && i < row + inserted; i++) {
+		if (table->is_header(table, i)) headers[count++] = i;
+	}
+	for (; headers && next < table->header_count; next++) {
+		if (table->headers[next] >= row + removed) headers[count++] = table->headers[next] + inserted - removed;
+	}
+	SDL_free(table->headers);
+	table->headers = headers;
+	table->header_count = count;
+}
+
+// MARK: ---Selection---
+static void clear_selection(TableView *table) {
+	if (table->selected) SDL_memset(table->selected, 0, (size_t)table->count);
+	table->selected_count = 0;
+}
+
+// 选择多行时才需要记录每一行。
+static bool prepare_flags(TableView *table) {
+	if (table->selected || !table->allows_multiple_selection) return table->selected != NULL;
+	table->selected = SDL_calloc((size_t)table->count + 1, 1);
+	if (!table->selected) return false;
+	table->selected_count = table->selected_row >= 0;
+	if (table->selected_row >= 0) table->selected[table->selected_row] = 1;
+	return true;
+}
+
+static void set_flag(TableView *table, int row, bool selected) {
+	table->selected_count += selected - table->selected[row];
+	table->selected[row] = selected;
+}
+
+// selected_row 取消选择后，换成其他选中的行。
+static void update_selected_row(TableView *table) {
+	if (table->selected && !table_view_is_selected(table, table->selected_row)) table->selected_row = table_view_next_selected(table, -1);
+}
+
+// 把 row 开始的 removed 行换成 inserted 行，更新选中的行。next 为新的行数。
+static void change_selection(TableView *table, int row, int removed, int inserted, int next) {
+	int *rows[] = {&table->selected_row, &table->anchor_row, &table->lead_row, &table->floating};
+	for (size_t i = 0; i < SDL_arraysize(rows); i++) {
+		if (*rows[i] >= row + removed) *rows[i] += inserted - removed;
+		else if (*rows[i] >= row) *rows[i] = -1;
+	}
+	if (!table->selected) return;
+	for (int i = row; i < row + removed; i++) set_flag(table, i, false);
+	Uint8 *grown = next > table->count ? SDL_realloc(table->selected, (size_t)next + 1) : table->selected;
+	if (!grown) { // 内存不足时只保留一行
+		SDL_free(table->selected);
+		table->selected = NULL;
+		return;
+	}
+	table->selected = grown;
+	SDL_memmove(grown + row + inserted, grown + row + removed, (size_t)(table->count - row - removed));
+	SDL_memset(grown + row, 0, (size_t)inserted);
+}
+
+static void load(TableView *table) {
+	if (table->loaded) return;
+	table->loaded = true;
+	int count = table->row_count ? SDL_max(0, table->row_count(table)) : 0;
+	// 超出的行不再选中。
+	if (count < table->count) change_selection(table, count, table->count - count, 0, count);
+	else change_selection(table, table->count, 0, count - table->count, count);
+	table->count = count;
+	table->header_count = 0;
+	change_headers(table, 0, 0, count);
+	free_heights(table);
+	if (table->count && (table->height_for_row || table->row_height < 0)) {
+		if (!resize_heights(table, table->count)) {
+			free_heights(table);
+			table->count = 0; // 内存不足
+			return;
+		}
+		for (int row = 0; row < table->count; row++) read_row_height(table, row);
+		build_sums(table);
+	}
+	if (table->selected_row >= table->count) table->selected_row = -1;
+	update_selected_row(table);
+}
+
+// MARK: ---Position---
+// 看得见的部分的起点，相对于第一行。
+static double get_top(const TableView *table) {
+	return (double)(scroll_view_get_offset(&table->scroll).y - table->base.padding.top);
+}
+
+static SDL_FRect get_row_rect(const TableView *table, int row) {
+	const View *view = &table->base;
+	return (SDL_FRect){
+		view->x + view->padding.left, (float)((double)(view->y + view->padding.top) + get_row_offset(table, row)),
+		SDL_max(0, view->width - view->padding.left - view->padding.right), get_row_height(table, row)
+	};
+}
+
+// 滚动的位置改变了 dy，动画的起点一起移动，这样只有行在屏幕上的位置改变时才会动。
+static void shift_starts(TableView *table, double dy) {
+	if (dy == 0) return;
+	table->change.moved += dy;
+	for (int i = 0; i < table->cell_count; i++) animation_shift_start(table->cells[i].view, (float)dy);
+}
+
+static void shift_scroll(TableView *table, double dy) {
+	scroll_view_shift(&table->scroll, dy);
+	shift_starts(table, dy);
+}
+
+static void update_content(TableView *table) {
+	const EdgeInset *padding = &table->base.padding;
+	double before = get_top(table);
+	scroll_view_set_content(&table->scroll, table->base.width, (float)(get_total_height(table) + (double)(padding->top + padding->bottom)));
+	shift_starts(table, get_top(table) - before); // 内容变短后停在了新的末尾
+}
+
+// 让 row 显示在最上面时滚动的位置。
+static float get_scroll_position(const TableView *table, int row) {
+	return (float)(get_row_offset(table, row) - (double)get_covered_height(table, row));
+}
+
+static void reveal_row(TableView *table, int row) {
+	SDL_FRect rect = get_row_rect(table, row);
+	float covered = get_covered_height(table, row);
+	scroll_view_reveal(&table->scroll, (SDL_FRect){rect.x, rect.y - covered, rect.w, rect.h + covered});
+}
+
+static void resize_content(TableView *table) {
+	update_content(table);
+	if (table->base.sizing_rule_vertical == SIZING_RULE_FIT) view_set_needs_layout(&table->base);
+}
+
+// MARK: ---Cell---
+static bool has_focus(const View *view) {
+	if (view->focused) return true;
+	for (const View *child = view->first_child; child; child = child->next_sibling) {
+		if (has_focus(child)) return true;
+	}
+	return false;
+}
+
+static void remove_cell(TableView *table, int index) {
+	table->cells[index] = table->cells[--table->cell_count];
+}
+
+// 滚出去之后隐藏，等待重复使用。
+static void recycle(TableView *table, int index) {
+	TableCell *cell = &table->cells[index];
+	View *view = cell->view;
+	focus_set(view, NULL);
+	if (cell->identifier) {
+		cell->row = -1;
+		view->attachment.omitted = true;
+		return;
+	}
+	remove_cell(table, index);
+	view_detach_subview(view);
+	view_destroy(view);
+}
+
+View *table_view_dequeue(TableView *table, const char *identifier) {
+	table->requested = identifier;
+	View *found = NULL;
+	for (int i = 0; identifier && i < table->cell_count; i++) {
+		const TableCell *cell = &table->cells[i];
+		if (cell->row >= 0 || !cell->identifier || SDL_strcmp(cell->identifier, identifier) != 0) continue;
+		if (cell->last_row == table->showing_row) return cell->view; // 重新读取同一行时，仍然使用原来的视图
+		if (!found) found = cell->view;
+	}
+	return found;
+}
+
+static TableCell *find_cell(const TableView *table, int row) {
+	for (int i = 0; i < table->cell_count; i++) {
+		if (table->cells[i].row == row) return &table->cells[i];
+	}
+	return NULL;
+}
+
+static TableCell *add_cell(TableView *table, View *view) {
+	if (table->cell_count == table->cell_capacity) {
+		int capacity = SDL_max(16, table->cell_capacity * 2);
+		TableCell *cells = SDL_realloc(table->cells, (size_t)capacity * sizeof *cells);
+		if (!cells) return NULL;
+		table->cells = cells;
+		table->cell_capacity = capacity;
+	}
+	view_attach_subview(&table->base, view);
+	TableCell *cell = &table->cells[table->cell_count++];
+	*cell = (TableCell){.view = view, .identifier = table->requested, .last_row = -1};
+	return cell;
+}
+
+// 增删之前这一行所在的位置。
+static float get_old_y(const TableView *table, int row, float y) {
+	int first = table->change.row, end = first + table->change.inserted;
+	double inserted = get_row_offset(table, end) - get_row_offset(table, first);
+	if (row >= end) y += (float)(table->change.removed_height - inserted);
+	return y + (float)table->change.moved;
+}
+
+// 显示 row，返回自动行高是否与之前不同。keeps 表示仍然是原来的一行，内容的变化可以带动画。
+static bool show_row(TableView *table, int row, bool keeps) {
+	table->requested = NULL;
+	table->showing_row = row;
+	View *view = table->cell_for_row ? table->cell_for_row(table, row) : NULL;
+	table->showing_row = -1;
+	if (!view) return false;
+	TableCell *cell = NULL;
+	for (int i = 0; i < table->cell_count && !cell; i++) {
+		if (table->cells[i].view == view) cell = &table->cells[i];
+	}
+	if (!cell) cell = add_cell(table, view);
+	if (!cell) {
+		view_destroy(view);
+		return false;
+	}
+	bool inserted = table->change.active && row >= table->change.row && row < table->change.row + table->change.inserted;
+	if (!keeps || cell->last_row != row) animation_reset(view); // 换成了另一行，不从原来的位置移动过来
+	view->transition = inserted ? table->row_transition : TRANSITION_NONE; // 滚动时直接出现
+	view->attachment.omitted = false;
+	view->attachment.shift = (SDL_FPoint){0};
+	cell->row = cell->last_row = row;
+	cell->moving = table->change.active;
+
+	SDL_FRect rect = get_row_rect(table, row);
+	bool resized = false;
+	if (table->automatic && table->automatic[row]) {
+		view_layout_in(view, (SDL_FRect){rect.x, rect.y, rect.w, -1});
+		float change = view->height - rect.h;
+		resized = change != 0;
+		if (resized) {
+			bool above = get_row_offset(table, row) < get_top(table) - 0.01;
+			set_row_height(table, row, view->height);
+			if (above) shift_scroll(table, (double)change); // 看到的内容不动
+		}
+		rect.h = view->height;
+	}
+	if (table->change.active && !inserted && !keeps) {
+		// 增删之前在屏幕以外的行，从原来的位置移动进来。
+		SDL_FRect start = rect;
+		start.y = get_old_y(table, row, rect.y);
+		view_layout_in(view, start);
+		animation_start_from(view);
+	}
+	view_layout_in(view, rect);
+	return resized;
+}
+
+static int SDLCALL compare_cells(const void *a, const void *b) {
+	const TableCell *left = a, *right = b;
+	// 等待重复使用的放在最后。
+	if ((left->row < 0) != (right->row < 0)) return left->row < 0 ? 1 : -1;
+	return (left->row > right->row) - (left->row < right->row);
+}
+
+// 子视图的顺序与行相同，Tab 键才会按顺序切换。停在顶部的标题放在最后，盖住其他行。
+static void sort_cells(TableView *table) {
+	SDL_qsort(table->cells, (size_t)table->cell_count, sizeof *table->cells, compare_cells);
+	View *view = &table->base, *previous = NULL;
+	const TableCell *floating = table->floating >= 0 ? find_cell(table, table->floating) : NULL;
+	int skipped = floating ? (int)(floating - table->cells) : table->cell_count;
+	view->first_child = NULL;
+	for (int i = 0; i <= table->cell_count; i++) {
+		if (i == skipped || (i == table->cell_count && !floating)) continue;
+		View *child = i == table->cell_count ? floating->view : table->cells[i].view;
+		child->prev_sibling = previous;
+		child->next_sibling = NULL;
+		if (previous) previous->next_sibling = child;
+		else view->first_child = child;
+		previous = child;
+	}
+	view->last_child = previous;
+}
+
+// 收回看不见的行。
+static bool recycle_hidden(TableView *table, int first, int last, bool drawing) {
+	bool changed = false;
+	for (int i = table->cell_count - 1; i >= 0; i--) {
+		TableCell *cell = &table->cells[i];
+		if (cell->row < 0) continue;
+		bool moving = cell->moving;
+		if (drawing) cell->moving = false;
+		if ((cell->row >= first && cell->row <= last) || cell->row == table->floating) continue;
+		if (cell->row < table->count && has_focus(cell->view)) continue; // 正在输入的行滚出去后也要保留
+		if (moving || animation_is_active(cell->view)) continue; // 正在移出屏幕
+		recycle(table, i);
+		changed = true;
+	}
+	return changed;
+}
+
+// 高度改变后，其他行的位置也要改变。
+static void place_cells(TableView *table) {
+	for (int i = 0; i < table->cell_count; i++) {
+		const TableCell *cell = &table->cells[i];
+		if (cell->row < 0 || cell->row >= table->count) continue;
+		SDL_FRect rect = get_row_rect(table, cell->row);
+		const View *view = cell->view;
+		if (view->x != rect.x || view->y != rect.y || view->width != rect.w || view->height != rect.h) view_layout_in(cell->view, rect);
+	}
+}
+
+// 补齐看得见的行，前后各多准备一行，方便用 Tab 键切换到下一行。
+static void fill(TableView *table, bool drawing) {
+	const View *view = &table->base;
+	bool changed = false;
+	// 自动行高与估计的不同时，看得见的范围也会改变，一般两次就能确定。
+	for (int pass = 0; pass < 10; pass++) {
+		if (table->pending.row >= 0 && table->pending.top)
+			scroll_view_scroll_to(&table->scroll, 0, get_scroll_position(table, table->pending.row));
+		int first = 0, last = -1;
+		if (table->count && view->width > 0 && view->height > 0) {
+			first = SDL_max(0, find_row(table, get_top(table)) - 1);
+			last = SDL_min(table->count - 1, find_row(table, get_top(table) + (double)view->height) + 1);
+		}
+		int header = last >= first ? find_header_index(table, find_row(table, get_top(table))) : -1;
+		int floating = header >= 0 && get_row_offset(table, table->headers[header]) <= get_top(table) ? table->headers[header] : -1;
+		changed |= floating != table->floating;
+		table->floating = floating;
+		changed |= recycle_hidden(table, first, last, drawing && !pass);
+		bool resized = false;
+		if (floating >= 0 && !find_cell(table, floating)) resized = changed = true, show_row(table, floating, false);
+		for (int row = first; row <= last; row++) {
+			if (find_cell(table, row) || (get_row_height(table, row) <= 0 && !(table->automatic && table->automatic[row]))) continue;
+			changed = true;
+			if (!show_row(table, row, false)) continue;
+			resized = true;
+			last = SDL_min(table->count - 1, find_row(table, get_top(table) + (double)view->height) + 1);
+		}
+		if (!resized) break;
+		resize_content(table);
+	}
+	if (table->pending.top) table->pending.row = -1;
+	if (table->pending.row >= 0) {
+		if (table->scroll.y.animating) reveal_row(table, table->pending.row);
+		else table->pending.row = -1;
+	}
+	place_cells(table);
+	if (changed) sort_cells(table);
+}
+
+static void SDLCALL prepare_draw(View *view) {
+	TableView *table = TO_VIEW(view, TableView);
+	if (!table->loaded) {
+		load(table);
+		update_content(table);
+	}
+	fill(table, true);
+}
+
+// MARK: ---Layout---
+// 自动行高跟随内容，内容或宽度改变后重新读取。看得见的第一行保持不动。
+static void update_heights(TableView *table) {
+	if (!table->automatic || !table->count) return;
+	int anchor = find_row(table, get_top(table));
+	double before = get_row_offset(table, anchor);
+	for (int i = 0; i < table->cell_count; i++) {
+		const TableCell *cell = &table->cells[i];
+		if (cell->row >= 0 && cell->row < table->count && table->automatic[cell->row]) set_row_height(table, cell->row, cell->view->height);
+	}
+	double change = get_row_offset(table, anchor) - before;
+	if (change != 0) shift_scroll(table, change);
+}
+
+static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
+	TableView *table = TO_VIEW(view, TableView);
+	load(table);
+	if (step == LAYOUT_HEIGHT) update_heights(table);
+	if (step == LAYOUT_POSITION) update_content(table);
+	for (int i = 0; i < table->cell_count; i++) {
+		const TableCell *cell = &table->cells[i];
+		if (cell->row < 0 || cell->row >= table->count) continue;
+		SDL_FRect rect = get_row_rect(table, cell->row);
+		if (step == LAYOUT_WIDTH) cell->view->width = rect.w;
+		if (step == LAYOUT_HEIGHT) cell->view->height = rect.h;
+		if (step == LAYOUT_POSITION) {
+			cell->view->x = rect.x;
+			cell->view->y = rect.y;
+		}
+	}
+	return true;
+}
+
+// 大小不受正在显示的行影响。
+static Size SDLCALL fitting_size(View *view, float width, float height) {
+	(void)width, (void)height;
+	return (Size){.height = (float)get_total_height(TO_VIEW(view, TableView))};
+}
+
+// MARK: ---Change---
+// 在高度数组中，把 row 开始的 removed 行换成 inserted 行。
+static bool change_heights(TableView *table, int row, int removed, int inserted) {
+	int count = table->count, next = count - removed + inserted;
+	if (table->heights) {
+		if (next > count && !resize_heights(table, next)) return false;
+		size_t rest = (size_t)(count - row - removed);
+		SDL_memmove(table->heights + row + inserted, table->heights + row + removed, rest * sizeof *table->heights);
+		SDL_memmove(table->automatic + row + inserted, table->automatic + row + removed, rest * sizeof *table->automatic);
+		for (int i = row; i < row + inserted; i++) read_row_height(table, i);
+	}
+	change_selection(table, row, removed, inserted, next);
+	table->count = next;
+	change_headers(table, row, removed, inserted);
+	if (table->heights) build_sums(table);
+	return true;
+}
+
+static void change_rows(TableView *table, int row, int removed, int inserted) {
+	if (!table->loaded) return; // 显示时会读取新的内容
+	bool valid = row >= 0 && removed >= 0 && inserted >= 0 && row + removed <= table->count;
+	if (!valid || !table->row_count || table->row_count(table) != table->count - removed + inserted || (!table->heights && table->count == 0)) {
+		table_view_reload(table);
+		return;
+	}
+	if (!removed && !inserted) return;
+	double top = get_top(table), start = get_row_offset(table, row);
+	double removed_height = get_row_offset(table, row + removed) - start;
+	if (!change_heights(table, row, removed, inserted)) {
+		table_view_reload(table);
+		return;
+	}
+	table->change.active = true;
+	table->change.row = row;
+	table->change.inserted = inserted;
+	table->change.removed_height = removed_height;
+	table->change.moved = 0;
+	for (int i = 0; i < table->cell_count; i++) {
+		TableCell *cell = &table->cells[i];
+		if (cell->row < row) {
+			if (cell->row < 0) cell->last_row = -1;
+		} else if (cell->row >= row + removed) {
+			cell->row = cell->last_row = cell->row + inserted - removed;
+		} else {
+			cell->row = -2; // 等待移除
+		}
+		cell->moving = cell->row >= 0;
+	}
+	update_selected_row(table);
+	if (table->pending.row >= row) table->pending.row = -1;
+
+	// 看得见的部分以上改变时，看到的内容不动。
+	double above = -SDL_clamp(top - start, 0.0, removed_height);
+	if (start < top - 0.01) above += get_row_offset(table, row + inserted) - start;
+	if (above != 0) shift_scroll(table, above);
+	resize_content(table);
+
+	for (int i = table->cell_count - 1; i >= 0; i--) {
+		TableCell *cell = &table->cells[i];
+		if (cell->row != -2) continue;
+		View *view = cell->view;
+		view_layout_in(view, (SDL_FRect){view->x, view->y + (float)table->change.moved, view->width, view->height});
+		view->transition = table->row_transition;
+		if (view_dismiss_subview(view)) remove_cell(table, i);
+		else recycle(table, i);
+	}
+	fill(table, false);
+	sort_cells(table);
+	table->change.active = false;
+}
+
+void table_view_insert_rows(TableView *table, int row, int count) {
+	change_rows(table, row, 0, count);
+}
+
+void table_view_remove_rows(TableView *table, int row, int count) {
+	change_rows(table, row, count, 0);
+}
+
+// MARK: ---Select---
+static void SDLCALL send_selection(View *view) {
+	TableView *table = TO_VIEW(view, TableView);
+	if (table->on_select && table->acted_row >= 0 && table->acted_row < table->count) table->on_select(table, table->acted_row);
+}
+
+// 从 anchor 选择到 lead，不包括标题。
+static bool select_range(TableView *table, int anchor, int lead) {
+	if (!prepare_flags(table)) return table_view_select(table, lead);
+	clear_selection(table);
+	for (int row = SDL_min(anchor, lead); row <= SDL_max(anchor, lead); row++) {
+		if (!is_header(table, row)) set_flag(table, row, true);
+	}
+	table->anchor_row = anchor;
+	table->lead_row = table->selected_row = lead;
+	update_selected_row(table);
+	return true;
+}
+
+// row 或 direction 方向上最近的能够选择的行。这个方向没有时反过来找，都没有时返回 -1。
+static int find_selectable(const TableView *table, int row, int direction) {
+	for (int k = 0; k < 2; k++, direction = -direction) {
+		for (int i = row; i >= 0 && i < table->count; i += direction) {
+			if (!is_header(table, i)) return i;
+		}
+	}
+	return -1;
+}
+
+// 停在顶部的标题挡住了 y 时返回 true，y 使用列表的坐标。
+static bool is_under_header(const TableView *table, float y) {
+	const TableCell *cell = table->floating >= 0 ? find_cell(table, table->floating) : NULL;
+	if (!cell) return false;
+	const View *header = cell->view;
+	float top = header->y + header->attachment.shift.y - scroll_view_get_offset(&table->scroll).y;
+	return y >= top && y < top + header->height;
+}
+
+static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
+	TableView *table = TO_VIEW(view, TableView);
+	table->handle_scroll(view, event);
+	if (event->phase != POINTER_DOWN || !event->over || event->handled || !table->allows_selection || !table->loaded || !table->count) return;
+	double offset = (double)(event->y - view->y - view->padding.top) + (double)scroll_view_get_offset(&table->scroll).y;
+	int row = find_row(table, offset);
+	double distance = offset - get_row_offset(table, row);
+	event->handled = event->focus = true;
+	event->target = view;
+	if (distance < 0 || distance >= (double)get_row_height(table, row)) return; // 行之间或末尾的空白
+	if (is_header(table, row) || is_under_header(table, event->y)) return;
+	bool multiple = table->allows_multiple_selection;
+	if (multiple && event->mod & SDL_KMOD_SHIFT) {
+		event->changed |= select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row);
+	} else if (multiple && event->mod & COMMAND_MOD) {
+		event->changed |= table_view_set_selected(table, row, !table_view_is_selected(table, row));
+	} else {
+		event->changed |= table_view_select(table, row);
+	}
+	table->acted_row = row;
+	event->action = send_selection;
+}
+
+static void SDLCALL handle_key(View *view, KeyEvent *event) {
+	TableView *table = TO_VIEW(view, TableView);
+	if (!event->focused || !table->allows_selection || !table->loaded || !table->count) return;
+	SDL_Keymod mod = event->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
+	if (event->key == SDLK_A && mod & COMMAND_MOD && !(mod & ~COMMAND_MOD) && table->allows_multiple_selection) {
+		event->handled = true;
+		event->changed = table_view_select_all(table);
+		table->acted_row = table->selected_row;
+		event->action = send_selection;
+		event->target = view;
+		return;
+	}
+	bool extends = mod & SDL_KMOD_SHIFT && table->allows_multiple_selection;
+	if (mod & ~SDL_KMOD_SHIFT || (mod && !extends)) return;
+	int row = extends && table->lead_row >= 0 ? table->lead_row : table->selected_row, last = table->count - 1;
+	int page = SDL_max(1, (int)(view->height / (get_row_height(table, SDL_max(0, row)) + view->spacing)) - 1);
+	int direction = -1;
+	switch (event->key) {
+		case SDLK_UP: row = row < 0 ? last : row - 1; break;
+		case SDLK_DOWN: row++; direction = 1; break;
+		case SDLK_PAGEUP: row -= page; break;
+		case SDLK_PAGEDOWN: row += page; direction = 1; break;
+		case SDLK_HOME: row = 0; direction = 1; break;
+		case SDLK_END: row = last; break;
+		default: return;
+	}
+	event->handled = true;
+	row = find_selectable(table, SDL_clamp(row, 0, last), direction);
+	if (row < 0) return;
+	bool changed = extends ? select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row) : table_view_select(table, row);
+	if (changed) {
+		table->acted_row = row;
+		event->action = send_selection;
+		event->target = view;
+	}
+	event->changed = true;
+	table_view_reveal_row(table, row);
+}
+
+// MARK: ---Draw---
+// 标题停在顶部，下一个标题靠近时被推走。按动画途中看到的位置计算。top 为列表顶部，与行使用同一坐标。
+static void float_header(const TableView *table, float top) {
+	for (int i = 0; i < table->cell_count; i++) table->cells[i].view->attachment.shift = (SDL_FPoint){0};
+	const TableCell *cell = table->floating >= 0 ? find_cell(table, table->floating) : NULL;
+	if (!cell) return;
+	int next = find_header_index(table, table->floating) + 1;
+	const TableCell *pushing = next < table->header_count ? find_cell(table, table->headers[next]) : NULL;
+	View *header = cell->view;
+	float y = pushing ? SDL_min(top, pushing->view->y - header->height) : top;
+	header->attachment.shift.y = SDL_max(0, y - header->y);
+}
+
+// 选中的颜色画在行的下面，动画途中跟随这一行。没有间隔的几行连在一起。
+static bool draw_selection(const TableView *table, const TableCell *cell, ViewDrawContext *ctx) {
+	bool joins = table->base.spacing <= 0;
+	float radius = table->selected_corner_radius;
+	float top = joins && table_view_is_selected(table, cell->row - 1) ? 0 : radius;
+	float bottom = joins && table_view_is_selected(table, cell->row + 1) ? 0 : radius;
+	const View *view = cell->view;
+	View row = {
+		.x = view->x, .y = view->y, .width = view->width, .height = view->height, .opacity = 1,
+		.background_color = table->selected_color, .corner_radius = {top, top, bottom, bottom}
+	};
+	return view_draw_background(&row, ctx);
+}
+
+static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
+	const TableView *table = TO_VIEW(view, TableView);
+	// 子视图的滚动距离对齐到像素，这里使用相同的方式。
+	SDL_FPoint shift = animation_get_shift(view);
+	float offset = SDL_roundf(scroll_view_get_offset(&table->scroll).y * ctx->scale) / ctx->scale;
+	float_header(table, view->y - shift.y + offset);
+	if (!table->selected_color.a) return true;
+	ViewDrawContext inner = *ctx;
+	inner.offset_x += shift.x;
+	inner.offset_y += shift.y - offset;
+	for (int i = 0; i < table->cell_count; i++) {
+		const TableCell *cell = &table->cells[i];
+		if (cell->row >= 0 && table_view_is_selected(table, cell->row) && !draw_selection(table, cell, &inner)) return false;
+	}
+	return true;
+}
+
+// MARK: ---Public---
+void table_view_reload(TableView *table) {
+	table->loaded = false;
+	table->pending.row = -1;
+	for (int i = table->cell_count - 1; i >= 0; i--) {
+		if (table->cells[i].row != -1) recycle(table, i);
+	}
+	view_set_needs_layout(&table->base);
+}
+
+void table_view_reload_row(TableView *table, int row) {
+	TableCell *cell = row >= 0 && table->loaded && row < table->count ? find_cell(table, row) : NULL;
+	if (!cell) return;
+	const View *view = cell->view;
+	cell->row = -1; // table_view_dequeue 会优先返回它
+	if (show_row(table, row, true)) resize_content(table);
+	for (int i = table->cell_count - 1; i >= 0; i--) {
+		if (table->cells[i].view == view && table->cells[i].row < 0) recycle(table, i); // 换成了另一种样式
+	}
+	for (int i = 0; i < table->cell_count; i++) table->cells[i].moving = table->cells[i].row >= 0;
+	fill(table, false);
+	sort_cells(table);
+}
+
+bool table_view_select(TableView *table, int row) {
+	load(table);
+	if (row < 0 || row >= table->count) row = -1;
+	if (row >= 0 && is_header(table, row)) return false;
+	bool changed = table->selected_row != row || table_view_get_selected_count(table) != (row >= 0);
+	clear_selection(table);
+	if (row >= 0 && table->selected) set_flag(table, row, true);
+	table->selected_row = table->anchor_row = table->lead_row = row;
+	return changed;
+}
+
+bool table_view_set_selected(TableView *table, int row, bool selected) {
+	load(table);
+	if (row < 0 || row >= table->count || is_header(table, row)) return false;
+	bool changed = table_view_is_selected(table, row) != selected;
+	if (!prepare_flags(table)) return changed && table_view_select(table, selected ? row : -1);
+	set_flag(table, row, selected);
+	table->anchor_row = table->lead_row = row;
+	if (selected) table->selected_row = row;
+	update_selected_row(table);
+	return changed;
+}
+
+bool table_view_select_all(TableView *table) {
+	load(table);
+	int before = table_view_get_selected_count(table), row = table->selected_row;
+	if (!table->count || !prepare_flags(table)) return false;
+	select_range(table, 0, table->count - 1);
+	if (row >= 0) table->selected_row = row;
+	return table->selected_count != before;
+}
+
+bool table_view_is_selected(const TableView *table, int row) {
+	if (row < 0 || row >= table->count) return false;
+	return table->selected ? table->selected[row] : row == table->selected_row;
+}
+
+int table_view_get_selected_count(const TableView *table) {
+	return table->selected ? table->selected_count : table->selected_row >= 0;
+}
+
+int table_view_next_selected(const TableView *table, int row) {
+	if (!table->selected) return table->selected_row > row ? table->selected_row : -1;
+	for (int i = row + 1; table->selected_count && i < table->count; i++) {
+		if (table->selected[i]) return i;
+	}
+	return -1;
+}
+
+void table_view_reveal_row(TableView *table, int row) {
+	load(table);
+	if (row < 0 || row >= table->count) return;
+	reveal_row(table, row);
+	table->pending.row = row;
+	table->pending.top = false;
+}
+
+bool table_view_scroll_to_row(TableView *table, int row) {
+	load(table);
+	update_content(table);
+	if (row < 0 || row >= table->count) return false;
+	table->pending.row = table->automatic ? row : -1; // 附近的行显示之后，位置可能改变
+	table->pending.top = true;
+	return scroll_view_scroll_to(&table->scroll, 0, get_scroll_position(table, row));
+}
+
+View *table_view_get_cell(const TableView *table, int row) {
+	const TableCell *cell = row >= 0 ? find_cell(table, row) : NULL;
+	return cell ? cell->view : NULL;
+}
+
+int table_view_get_row(const TableView *table, const View *view) {
+	while (view && view->parent != &table->base) view = view->parent;
+	for (int i = 0; view && i < table->cell_count; i++) {
+		if (table->cells[i].view == view) return table->cells[i].row;
+	}
+	return -1;
+}
+
+// MARK: ---LifeCycle---
+static void SDLCALL deinit_view(View *view) {
+	TableView *table = TO_VIEW(view, TableView);
+	free_heights(table);
+	SDL_free(table->headers);
+	SDL_free(table->selected);
+	SDL_free(table->cells);
+	table->headers = NULL;
+	table->selected = NULL;
+	table->header_count = table->selected_count = 0;
+	table->cells = NULL;
+	table->cell_count = table->cell_capacity = table->count = 0;
+	table->loaded = false;
+}
+
+void table_view_init(TableView *table) {
+	*table = (TableView){
+		.row_height = 44, .estimated_row_height = 44, .allows_selection = true, .selected_row = -1,
+		.row_transition = TRANSITION_OPACITY, .showing_row = -1, .pending = {.row = -1},
+		.floating = -1, .anchor_row = -1, .lead_row = -1, .acted_row = -1,
+		.selected_color = {0, 122, 255, 46}, .selected_corner_radius = 6
+	};
+	scroll_view_init(&table->scroll);
+	View *base = &table->base;
+	table->handle_scroll = base->handle_pointer;
+	base->handle_pointer = handle_pointer;
+	base->handle_key = handle_key;
+	base->focus_rule = FOCUS_ALWAYS;
+	base->shows_focus_ring = false; // 选中的行已经表示了焦点
+	base->draw_content = draw_content;
+	base->leaves_below = true; // 不会盖住停在顶部的标题
+	base->prepare_draw = prepare_draw;
+	base->layout_subviews = layout_subviews;
+	base->fitting_size = fitting_size;
+	base->deinit = deinit_view;
+}
+
+TableView *table_view_create(void) {
+	TableView *table = calloc(1, sizeof(TableView));
+	if (!table) return NULL;
+	table_view_init(table);
+	table->base.allocated = true;
+	return table;
+}

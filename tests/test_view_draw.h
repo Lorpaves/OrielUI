@@ -1,23 +1,25 @@
 #pragma once
-#include "../AttributedText.h"
-#include "../Bidi.h"
-#include "../Button.h"
-#include "../Emoji.h"
-#include "../Focus.h"
-#include "../Font.h"
-#include "../Image.h"
-#include "../ImageLoader.h"
-#include "../Label.h"
-#include "../LineBreak.h"
-#include "../Renderer.h"
-#include "../ScrollView.h"
-#include "../SystemFocus.h"
-#include "../SystemText.h"
-#include "../TextField.h"
-#include "../TextLayout.h"
-#include "../View.h"
+#include "Controls/AttributedLabel.h"
+#include "Text/AttributedText.h"
+#include "Text/Bidi.h"
+#include "Controls/Button.h"
+#include "Text/Emoji.h"
+#include "View/Focus.h"
+#include "Text/Font.h"
+#include "Controls/Image.h"
+#include "Graphics/ImageLoader.h"
+#include "Controls/Label.h"
+#include "Text/LineBreak.h"
+#include "Graphics/Renderer.h"
+#include "Controls/ScrollView.h"
+#include "Platform/SystemFocus.h"
+#include "Platform/SystemText.h"
+#include "Controls/TextField.h"
+#include "Text/TextLayout.h"
+#include "View/View.h"
 #include <SDL3_image/SDL_image.h>
 #include <assert.h>
+#include <float.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -64,7 +66,6 @@ static void test_view_draw_content(void) {
 	View *plain = view_create();
 	assert(plain && plain->draw_content == parent.draw_content);
 	free(plain);
-	parent.type = VIEW_TYPE_CUSTOM;
 	parent.width = parent.height = 40;
 	parent.background_color = (SDL_Color){0, 0, 255, 255};
 	parent.draw_content = draw_marker;
@@ -1699,10 +1700,10 @@ static void test_attributed_text(void) {
 	TextRange range = attributed_text_append(text, "链接", (TextStyle){TEXT_LINK, .link = link});
 	SDL_memset(link, 'x', sizeof link - 1);
 	SDL_Surface *surface = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
-	TextRange image = attributed_text_append_image(text, surface, 30, 40, (TextStyle){0});
+	TextRange image = attributed_text_append_attachment(text, (TextAttachment){.image = surface, .width = 30, .height = 40}, (TextStyle){0});
 	SDL_DestroySurface(surface);
 	runs = attributed_text_get_runs(text, &count);
-	assert(range.length == 6 && image.length == 3 && count == 6 && runs[5].image->w == 4);
+	assert(range.length == 6 && image.length == 3 && count == 6 && runs[5].attachment.image->w == 4);
 	assert(SDL_strcmp(runs[4].style.link, "https://a.b") == 0);
 	attributed_text_destroy(text);
 	attributed_text_destroy(NULL);
@@ -1736,12 +1737,17 @@ static void test_markdown(void) {
 	printf("PASS: %s\n", __func__);
 }
 
+static void wrap_attributed(AttributedLabel *label, float width) {
+	label->base.fitting_size(&label->base, width, FLT_MAX);
+}
+
 static void test_attributed_label(void) {
-	Label plain, label;
+	Label plain;
+	AttributedLabel label;
 	label_init(&plain, "Hello 你好");
-	label_init(&label, "ignored");
+	attributed_label_init(&label, NULL);
 	AttributedText *text = attributed_text_create("Hello 你好");
-	label.attributed = text;
+	label.text = text;
 	view_layout(&plain.base);
 	view_layout(&label.base);
 	assert(label.base.width == plain.base.width && label.base.height == plain.base.height); // 没有样式时完全相同
@@ -1766,15 +1772,16 @@ static void test_attributed_label(void) {
 	// 图片参与排版，像一个字一样换行。
 	SDL_Surface *surface = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_RGBA32);
 	text = attributed_text_create("ab");
-	attributed_text_append_image(text, surface, 50, 60, (TextStyle){TEXT_BASELINE_OFFSET, .baseline_offset = -10});
+	attributed_text_append_attachment(text, (TextAttachment){.image = surface, .width = 50, .height = 60},
+		(TextStyle){TEXT_BASELINE_OFFSET, .baseline_offset = -10});
 	SDL_DestroySurface(surface);
-	label.attributed = text;
-	label_wrap_lines(&label, 1000);
+	label.text = text;
+	wrap_attributed(&label, 1000);
 	assert(label.line_nums == 1 && label.lines[0].ascent == 50 && label.text_height == 60);
 	int count;
 	const TextRun *runs = text_layout_get_runs(label.layout, &label.lines[0], &count);
-	assert(count == 2 && !runs[1].is_emoji && runs[1].style->run.image);
-	label_wrap_lines(&label, 55);
+	assert(count == 2 && !runs[1].is_emoji && runs[1].style->run.attachment.image);
+	wrap_attributed(&label, 55);
 	assert(label.line_nums == 2 && label.lines[1].start_index == 2);
 	attributed_text_destroy(text);
 
@@ -1784,8 +1791,8 @@ static void test_attributed_label(void) {
 		.first_line_indent = 32, .indent = 16, .tail_indent = 8, .line_spacing = 5, .spacing = 20
 	});
 	attributed_text_set_paragraph(text, attributed_text_find(text, "七八"), (ParagraphStyle){.alignment = TEXT_ALIGN_RIGHT});
-	label.attributed = text;
-	label_wrap_lines(&label, 90);
+	label.text = text;
+	wrap_attributed(&label, 90);
 	const TextLine *lines = label.lines;
 	assert(label.line_nums == 4 && lines[0].length == 9 && lines[0].indent == 32 && lines[1].indent == 16 && lines[1].tail_indent == 8);
 	float line = lines[1].y - 5;
@@ -1795,9 +1802,259 @@ static void test_attributed_label(void) {
 	attributed_text_append(text, "十", (TextStyle){0});
 	assert(!text_layout_matches(label.layout, text)); // 修改后需要重新布局
 	attributed_text_destroy(text);
-	label.attributed = NULL;
-	label_deinit(&label);
+	label.text = NULL;
+	attributed_label_deinit(&label);
 	label_deinit(&plain);
+	font_manager_deinit();
+	printf("PASS: %s\n", __func__);
+}
+
+// 附件可以放到 Markdown 的中间，也可以删除，其余文字的样式不变。
+static void test_text_attachment(void) {
+	View view, other;
+	view_init(&view);
+	view_init(&other);
+	AttributedText *text = attributed_text_create_markdown("**点 {btn} 重试** 或 {img}。");
+	TextRange range = attributed_text_replace_with_attachment(text, attributed_text_find(text, "{btn}"), (TextAttachment){.view = &view});
+	assert(range.start == 4 && range.length == 3 && SDL_strcmp(attributed_text_get_string(text), "点 \uFFFC 重试 或 {img}。") == 0);
+	assert(run_is(text, 0, "点 ", TEXT_WEIGHT) && run_is(text, 1, "\uFFFC", TEXT_WEIGHT) && run_is(text, 2, " 重试", TEXT_WEIGHT));
+	assert(run_is(text, 3, " 或 {img}。", 0) && attributed_text_find_view(text, &view).start == 4 && !attributed_text_find_view(text, &other).length);
+
+	// 图片共用，没有指定大小时使用像素大小，只指定一项时保持比例。
+	SDL_Surface *surface = SDL_CreateSurface(40, 20, SDL_PIXELFORMAT_RGBA32);
+	range = attributed_text_replace_with_attachment(text, attributed_text_find(text, "{img}"), (TextAttachment){.image = surface, .height = 10});
+	TextRange last = attributed_text_append_attachment(text, (TextAttachment){.image = surface}, (TextStyle){0});
+	assert(surface->refcount == 3 && last.length == 3);
+	int count;
+	const TextStyleRun *runs = attributed_text_get_runs(text, &count);
+	assert(count == 7 && runs[4].start == range.start && runs[4].attachment.width == 20 && runs[4].attachment.height == 10);
+	assert(runs[6].start == last.start && runs[6].attachment.width == 40 && runs[6].attachment.height == 20);
+
+	// 没有找到、没有内容或重复使用视图时，文字不变。
+	Uint32 version = attributed_text_get_version(text);
+	assert(!attributed_text_replace_with_attachment(text, attributed_text_find(text, "没有"), (TextAttachment){.view = &other}).length);
+	assert(!attributed_text_append_attachment(text, (TextAttachment){0}, (TextStyle){0}).length);
+	assert(!attributed_text_append_attachment(text, (TextAttachment){.view = &view}, (TextStyle){0}).length);
+	assert(attributed_text_get_version(text) == version);
+
+	bool ok = attributed_text_remove(text, range) && attributed_text_remove(text, (TextRange){0, 4});
+	assert(ok && surface->refcount == 2 && SDL_strcmp(attributed_text_get_string(text), "\uFFFC 重试 或 。\uFFFC") == 0);
+	assert(run_is(text, 1, " 重试", TEXT_WEIGHT) && attributed_text_find_view(text, &view).start == 0);
+	ok = attributed_text_remove(text, TEXT_RANGE_ALL);
+	attributed_text_get_runs(text, &count);
+	assert(ok && !count && !*attributed_text_get_string(text) && surface->refcount == 1);
+	attributed_text_append(text, "新", (TextStyle){0});
+	assert(run_is(text, 0, "新", 0));
+	attributed_text_append_attachment(text, (TextAttachment){.image = surface}, (TextStyle){0});
+	attributed_text_destroy(text);
+	assert(surface->refcount == 1);
+	SDL_DestroySurface(surface);
+	printf("PASS: %s\n", __func__);
+}
+
+static void init_attachment(View *view, float width, float height) {
+	init_box(view, width, height);
+	view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
+}
+
+static void test_attachment_layout(void) {
+	View root, box, second;
+	AttributedLabel label;
+	init_attachment(&root, 400, 300);
+	root.axis = AXIS_VERTICAL;
+	init_attachment(&box, 50, 60);
+	init_attachment(&second, 30, 10);
+	attributed_label_init(&label, NULL);
+	view_add_subview(&root, &label.base);
+	AttributedText *text = label.text = attributed_text_create("ab");
+	attributed_text_append_attachment(text, (TextAttachment){.view = &box}, (TextStyle){0});
+	attributed_text_append(text, "cd", (TextStyle){0});
+	attributed_text_append_attachment(text, (TextAttachment){.view = &second}, (TextStyle){TEXT_BASELINE_OFFSET, .baseline_offset = 5});
+	view_layout(&root);
+	int descent = -TTF_GetFontDescent(label.font), letters;
+	TTF_GetStringSize(label.font, "ab", 0, &letters, NULL);
+	// 成为子视图，底边位于基线，占据的宽度就是自己的宽度。
+	assert(box.parent == &label.base && label.base.first_child == &box && box.next_sibling == &second);
+	assert(box.x == (float)letters && box.y == 0 && label.lines[0].ascent == 60 && label.base.height == (float)(60 + descent));
+	assert(second.y == 60 - 5 - 10 && second.x + second.width == label.base.width && label.base.width > (float)letters * 2 + 70);
+
+	// 大小改变后重新排版，不修改文字。
+	box.width = 80;
+	box.height = 30;
+	view_layout(&root);
+	assert(second.x + second.width == label.base.width && label.lines[0].ascent == 30 && box.y == 0);
+	float natural = label.base.width;
+
+	// 像一个字一样换行，按所在段落对齐，Label 移动时跟随。
+	root.width = natural - 1;
+	root.padding = (EdgeInset){.top = 7, .left = 0};
+	label.base.sizing_rule_horizontal = SIZING_RULE_GROW;
+	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){.alignment = TEXT_ALIGN_RIGHT});
+	view_layout(&root);
+	assert(label.line_nums == 2 && second.x == root.width - 30 && second.y == 7 + label.lines[1].y + label.lines[1].ascent - 15);
+	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){0});
+	root.width = 400;
+	root.padding = (EdgeInset){0};
+
+	// 上下居中时，同样字号的按钮，文字与外面的基线一致。
+	Button button;
+	button_init(&button, "OK");
+	TextRange range = attributed_text_find_view(text, &box);
+	bool ok = attributed_text_remove(text, range);
+	attributed_text_append_attachment(text, (TextAttachment){.view = &button.base, .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
+	view_layout(&root);
+	assert(ok && !box.parent && !box.attachment.active && label.base.first_child == &second && label.base.last_child == &button.base);
+	const float sizes[] = {13, 14, 16, 17, 28};
+	for (size_t i = 0; i < SDL_arraysize(sizes); i++) {
+		ok = attributed_label_set_font(&label, sizes[i], FONT_WEIGHT_REGULAR) && label_set_font(&button.label, sizes[i], FONT_WEIGHT_REGULAR);
+		view_layout(&root);
+		assert(ok && button.label.base.y + button.label.lines[0].ascent == label.base.y + label.lines[0].ascent);
+	}
+
+	// 键盘焦点的顺序与文字相同。
+	button.base.focus_rule = FOCUS_ALWAYS;
+	TextField field;
+	text_field_init(&field, "");
+	field.base.sizing_rule_horizontal = SIZING_RULE_FIXED;
+	field.base.width = 60;
+	range = attributed_text_replace_with_attachment(text, attributed_text_find(text, "cd"), (TextAttachment){.view = &field.base});
+	view_layout(&root);
+	assert(range.start == 2 && label.base.first_child == &field.base && field.base.next_sibling == &second && second.next_sibling == &button.base);
+	focus_move(&root, false);
+	assert(focus_get(&root) == &field.base);
+	focus_move(&root, false);
+	assert(focus_get(&root) == &button.base);
+
+	// 换成其他文字后，不再使用的视图自动移除，仍在使用的保留。
+	AttributedText *next = attributed_text_create("");
+	attributed_text_append_attachment(next, (TextAttachment){.view = &button.base}, (TextStyle){0});
+	label.text = next;
+	attributed_text_destroy(text);
+	view_layout(&root);
+	assert(label.base.first_child == &button.base && label.base.last_child == &button.base && button.base.focused && !field.base.parent);
+	label.text = NULL;
+	view_layout(&root);
+	assert(!label.base.first_child && !button.base.parent && !focus_get(&root));
+	attributed_text_destroy(next);
+	view_destroy(&root);
+	view_destroy(&button.base);
+	view_destroy(&field.base);
+	font_manager_deinit();
+	printf("PASS: %s\n", __func__);
+}
+
+static void test_attachment_sizing(void) {
+	View root, wide, narrow;
+	AttributedLabel label;
+	Label inner;
+	init_attachment(&root, 200, 300);
+	root.axis = AXIS_VERTICAL;
+	attributed_label_init(&label, NULL);
+	view_add_subview(&root, &label.base);
+	init_attachment(&narrow, 20, 20);
+
+	// 占满一行，前后的文字在其他行。去掉缩进之后的宽度就是可用的宽度。
+	view_init(&wide);
+	wide.sizing_rule_horizontal = SIZING_RULE_GROW;
+	wide.sizing_rule_vertical = SIZING_RULE_FIXED;
+	wide.height = 12;
+	AttributedText *text = label.text = attributed_text_create("上");
+	attributed_text_append_attachment(text, (TextAttachment){.view = &wide}, (TextStyle){0});
+	attributed_text_append(text, "下", (TextStyle){0});
+	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){.indent = 10, .tail_indent = 30});
+	label.base.sizing_rule_horizontal = SIZING_RULE_GROW;
+	view_layout(&root);
+	assert(label.line_nums == 3 && wide.x == 10 && wide.width == 160 && wide.height == 12);
+	assert(label.lines[1].ascent == 12 && wide.y == label.lines[1].y);
+	wide.max_width = 100;
+	view_layout(&root);
+	assert(wide.width == 100);
+
+	// 里面的文字太长时缩小并换行，高度随之增加，外层的行高也增加。
+	label_init(&inner, "这是一段很长的文字，放不下的时候需要在附件里面换行");
+	wide.sizing_rule_horizontal = wide.sizing_rule_vertical = SIZING_RULE_FIT;
+	wide.max_width = 0;
+	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){0});
+	view_add_subview(&wide, &inner.base);
+	view_layout(&root);
+	assert(wide.width == 200 && inner.line_nums > 1 && wide.height == inner.base.height && label.lines[1].ascent == wide.height);
+	assert(label.base.height == label.text_height && inner.base.x == wide.x && inner.base.y == wide.y);
+	// 不能缩小的附件决定 Label 的最小宽度，可以缩小的只到里面最长的词。
+	assert(label.base.get_min_width(&label.base) < 40);
+	view_remove_subview(&wide, &inner.base);
+
+	// 省略的部分不显示，也不响应点击和键盘，展开后恢复。
+	attributed_text_append(text, "\n第二行", (TextStyle){0});
+	attributed_text_append_attachment(text, (TextAttachment){.view = &narrow}, (TextStyle){0});
+	wide.sizing_rule_horizontal = wide.sizing_rule_vertical = SIZING_RULE_FIXED;
+	wide.width = 20;
+	wide.height = 12;
+	narrow.focus_rule = FOCUS_ALWAYS;
+	label.max_lines = 1;
+	view_layout(&root);
+	assert(label.line_nums == 1 && !wide.attachment.omitted && narrow.attachment.omitted && view_is_hidden(&narrow));
+	assert(!focus_move(&root, false) && narrow.parent == &label.base);
+	label.max_lines = 0;
+	view_layout(&root);
+	assert(!narrow.attachment.omitted && focus_move(&root, false) && focus_get(&root) == &narrow);
+
+	// 省略号紧跟在附件后面时，仍然是文字。
+	attributed_text_remove(text, attributed_text_find(text, "下"));
+	label.max_lines = 1;
+	view_layout(&root);
+	int count;
+	const TextRun *runs = text_layout_get_runs(label.layout, &label.lines[0], &count);
+	assert(label.lines[0].ellipsis && count >= 2 && runs[count - 2].is_attachment && !runs[count - 1].is_attachment);
+	assert(runs[count - 1].length == 3 && runs[count - 1].width > 0 && !wide.attachment.omitted);
+	label.max_lines = 0;
+	view_layout(&root);
+
+	// 高度不够时，完全在外面的不显示，露出一部分的与文字一起裁剪。
+	label.base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	label.base.height = label.lines[1].y + 2;
+	view_layout(&root);
+	assert(!narrow.attachment.omitted && attributed_label_clips_attachments(&label));
+	label.base.height = 10;
+	view_layout(&root);
+	assert(narrow.attachment.omitted && !wide.attachment.omitted);
+
+	attributed_text_destroy(text);
+	label_deinit(&inner);
+	view_destroy(&root);
+	font_manager_deinit();
+	printf("PASS: %s\n", __func__);
+}
+
+// 文字中的按钮与普通按钮一样点击，里面可以把自己从文字中删除并释放。
+static void SDLCALL remove_from_text(Button *button) {
+	AttributedText *text = button->userdata;
+	attributed_text_remove(text, attributed_text_find_view(text, &button->base));
+	view_destroy(&button->base);
+}
+
+static void test_attachment_click(void) {
+	View root;
+	AttributedLabel label;
+	init_attachment(&root, 300, 200);
+	attributed_label_init(&label, NULL);
+	view_add_subview(&root, &label.base);
+	AttributedText *text = label.text = attributed_text_create("点击 ");
+	Button *button = button_create("删除"), *stays = button_create("保留");
+	button->on_click = remove_from_text;
+	button->userdata = text;
+	attributed_text_append_attachment(text, (TextAttachment){.view = &button->base, .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
+	attributed_text_append_attachment(text, (TextAttachment){.view = &stays->base, .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
+	view_layout(&root);
+	float x = button->base.x + 5, y = button->base.y + 5;
+	assert(!send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 2, y) && !button->pressed);
+	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, 2, y);
+	assert(send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y) && button->pressed && !stays->pressed);
+	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, x, y);
+	assert(label.base.first_child == &stays->base && !attributed_text_find_view(text, &button->base).length);
+	view_layout(&root);
+	assert(is_close(stays->base.x + 5, x, 0.01f)); // 后面的内容补上空位
+	view_destroy(&root); // 用 button_create 创建的附件一起释放
+	attributed_text_destroy(text);
 	font_manager_deinit();
 	printf("PASS: %s\n", __func__);
 }

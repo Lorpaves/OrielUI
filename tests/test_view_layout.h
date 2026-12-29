@@ -1,9 +1,9 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-#include "../View.h"
-#include "../Label.h"
-#include "../Font.h"
+#include "View/View.h"
+#include "Controls/Label.h"
+#include "Text/Font.h"
 
 // ============================================================
 // 通用辅助函数（不用宏）

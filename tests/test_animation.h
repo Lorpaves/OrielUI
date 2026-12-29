@@ -1,9 +1,9 @@
 #pragma once
-#include "../Animation.h"
-#include "../Image.h"
-#include "../Label.h"
-#include "../Renderer.h"
-#include "../View.h"
+#include "View/Animation.h"
+#include "Controls/Image.h"
+#include "Controls/Label.h"
+#include "Graphics/Renderer.h"
+#include "View/View.h"
 #include "test_view_draw.h"
 #include <assert.h>
 #include <stdio.h>
@@ -63,7 +63,7 @@ static AnimationStage *drawing_stage;
 static bool SDLCALL record_shown(const View *view, ViewDrawContext *ctx) {
 	if (view == &drawing_stage->box) {
 		drawing_stage->shown_box = *view;
-		animation_get_gradients(view, &drawing_stage->shown_radial);
+		animation_get_gradients(view, view->background_gradient, &drawing_stage->shown_radial);
 		drawing_stage->shown_gradient = view->background_gradient ? *view->background_gradient : (Gradient){0};
 	}
 	if (view == &drawing_stage->inner) {
@@ -566,6 +566,110 @@ static void test_animation_font_size(void) {
 	stage_draw(&stage, 7);
 	assert(!r->fonts);
 	stage_destroy(&stage);
+	printf("PASS: %s\n", __func__);
+}
+
+// 附件跟随文字移动，没有显示过的附件在动画中淡入。
+static bool SDLCALL (*draw_label)(const View *view, ViewDrawContext *ctx);
+static float shown_attachment_x, shown_attachment_width, shown_attachment_opacity;
+
+static bool SDLCALL draw_label_without_gpu(const View *view, ViewDrawContext *ctx) {
+	draw_label(view, ctx);
+	return true;
+}
+
+static bool SDLCALL record_attachment(const View *view, ViewDrawContext *ctx) {
+	shown_attachment_x = view->x + ctx->offset_x;
+	shown_attachment_width = view->width;
+	shown_attachment_opacity = view->opacity;
+	return true;
+}
+
+static void test_animation_attachment(void) {
+	AnimationStage stage;
+	stage_init(&stage);
+	AttributedLabel label;
+	View item = stage.inner;
+	item.parent = item.prev_sibling = item.next_sibling = NULL;
+	item.draw_content = record_attachment;
+	attributed_label_init(&label, NULL);
+	draw_label = label.base.draw_content;
+	label.base.draw_content = draw_label_without_gpu;
+	label.base.sizing_rule_horizontal = SIZING_RULE_FIXED;
+	label.base.width = 100;
+	label.base.alignment_x = 0.5f;
+	AttributedText *text = label.text = attributed_text_create("");
+	attributed_text_append_attachment(text, (TextAttachment){.view = &item}, (TextStyle){0});
+	view_insert_subview_left(&stage.root, &label.base, &stage.box);
+	stage.root.axis = AXIS_VERTICAL;
+	stage_draw(&stage, 0);
+	assert(shown_attachment_x == 40 && shown_attachment_width == 20);
+
+	// 文字始终在变化途中的宽度内居中。附件的位置随文字，大小自己变化。
+	animation_begin(&label.base, ANIMATION_LINEAR(1));
+	label.base.width = 300;
+	item.width = 60;
+	animation_end();
+	stage_draw(&stage, 1);
+	assert(item.x == 120 && shown_attachment_width == 20 && shown_attachment_x == 20); // 文字已经按 60 宽排好
+	stage_draw(&stage, 1.5);
+	assert(shown_attachment_width == 40 && is_close(shown_attachment_x, 70, 0.01f));
+	// 点击以看到的位置为准。
+	SDL_Event press = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT, .x = 72, .y = 5}};
+	Button button;
+	button_init(&button, NULL);
+	button.base.min_height = 0;
+	button.base.padding = (EdgeInset){0};
+	button.base.sizing_rule_horizontal = button.base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	button.base.width = button.base.height = 20;
+	view_add_subview(&item, &button.base);
+	stage_draw(&stage, 1.5);
+	view_handle_event(&stage.root, &press);
+	assert(button.pressed);
+	stage_draw(&stage, 2.1);
+	assert(shown_attachment_x == 120 && shown_attachment_width == 60 && item.attachment.shift.x == 0 && !item.animator);
+
+	// 换行后直接到新的位置，与文字一致。
+	animation_begin(&label.base, ANIMATION_LINEAR(1));
+	attributed_text_append(text, "\n字", (TextStyle){0});
+	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){.alignment = TEXT_ALIGN_RIGHT});
+	animation_end();
+	stage_draw(&stage, 3);
+	assert(item.x == 240 && shown_attachment_x == 240);
+	stage_draw(&stage, 4.1);
+
+	// 省略后立即消失，动画中展开时淡入。
+	bool ok = attributed_text_remove(text, attributed_text_find_view(text, &item));
+	attributed_text_append(text, "\n", (TextStyle){0});
+	attributed_text_append_attachment(text, (TextAttachment){.view = &item}, (TextStyle){0});
+	label.max_lines = 1;
+	shown_attachment_x = -1;
+	stage_draw(&stage, 5);
+	stage_draw(&stage, 5);
+	assert(ok && item.attachment.omitted && !item.displayed && shown_attachment_x == -1);
+	animation_begin(&label.base, ANIMATION_LINEAR(1));
+	label.max_lines = 0;
+	animation_end();
+	stage_draw(&stage, 6);
+	stage_draw(&stage, 6.5);
+	assert(!item.attachment.omitted && is_close(shown_attachment_opacity, 0.5f, 1e-3f) && shown_attachment_x == item.x);
+	stage_draw(&stage, 7.1);
+	assert(shown_attachment_opacity == 1);
+
+	// 设置了 animation 的 Label，去掉的附件淡出，跟随 Label，结束后才离开。
+	label.base.animation = ANIMATION_LINEAR(1);
+	stage_draw(&stage, 8);
+	ok = attributed_text_remove(text, attributed_text_find_view(text, &item));
+	stage_draw(&stage, 9);
+	assert(ok && !item.parent && animation_is_leaving(&item));
+	stage_draw(&stage, 9.5);
+	assert(is_close(shown_attachment_opacity, 0.5f, 1e-3f));
+	stage_draw(&stage, 10.1);
+	assert(!animation_is_leaving(&item));
+
+	view_destroy(&item);
+	stage_destroy(&stage);
+	attributed_text_destroy(text);
 	printf("PASS: %s\n", __func__);
 }
 

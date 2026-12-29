@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-#include "../View.h"
+#include "View/View.h"
 
 static void _assert_eq(float actual, float expected, const char *label) {
     if (fabsf(actual - expected) > 0.01f) {

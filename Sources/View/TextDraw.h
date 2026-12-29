@@ -1,0 +1,24 @@
+#pragma once
+#include "Text/TextLayout.h"
+#include "View.h"
+
+// 绘制已经分行的文字，由 Label 和 AttributedLabel 使用。
+typedef struct TextBlock {
+	const char *text;
+	const AttributedText *attributed; // 不是富文本时为 NULL
+	TextLayout *layout;
+	const TextLine *lines; // 由 layout 持有
+	int line_count;
+	float height;          // 全部行的高度
+	TTF_Font *font;        // 没有指定字体的部分使用
+	SDL_Color color, link_color;
+	float shown_size, shown_weight; // 动画途中显示的字号和粗细，由动画填写
+	// 每画完一段调用一次，rect 相对于视图的左上角。可以为 NULL。
+	void (*on_run)(void *context, const TextRun *run, SDL_FRect rect);
+	void *context;
+} TextBlock;
+
+// 动画改变字号的途中，文字缩放的比例。
+float text_block_get_scale(const TextBlock *block, const View *view);
+// 画在 view 的内边距以内，按 view 的 alignment 对齐。
+bool text_block_draw(const TextBlock *block, const View *view, ViewDrawContext *ctx);

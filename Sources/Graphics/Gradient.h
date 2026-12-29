@@ -1,0 +1,42 @@
+#pragma once
+#include <SDL3/SDL.h>
+
+// 渐变，用于视图的背景，以及 Shape 的填充和描边。
+
+typedef enum GradientType {
+	GRADIENT_LINEAR, // 从 start 到 end
+	GRADIENT_RADIAL  // 以 start 为中心，end 决定横向和纵向的半径，视图不是正方形时为椭圆
+} GradientType;
+
+enum { GRADIENT_MAX_STOPS = 8 };
+
+typedef struct GradientStop {
+	SDL_Color color;
+	float position; // 0–1，从小到大。全部省略时均匀分布
+} GradientStop;
+
+// start 和 end 相对于视图大小，(0, 0) 为左上角，(1, 1) 为右下角。混色方式与 CAGradientLayer 一致。
+typedef struct Gradient {
+	GradientType type;
+	SDL_FPoint start, end;
+	int stop_count; // 至少 2 个
+	GradientStop stops[GRADIENT_MAX_STOPS];
+} Gradient;
+
+// 第 index 个颜色的位置，没有填写时均匀分布。
+static inline float gradient_get_position(const Gradient *gradient, int index) {
+	int last = gradient->stop_count - 1;
+	return gradient->stops[last].position <= 0 ? (float)index / (float)last : gradient->stops[index].position;
+}
+
+// 颜色的个数是否正确。
+bool gradient_validate(const Gradient *gradient);
+
+// 把 rect 切成许多三角形，颜色写在顶点上，三角形内线性变化，结果与视图的背景渐变相同。
+// 用来给蒙版着色，改变颜色时不需要重新生成图片。start 和 end 相对于 area 的大小，scale 为每个单位的像素数。
+// 每 3 个顶点为一个三角形，用 SDL_free 释放，失败时返回 NULL。
+typedef struct GradientVertex {
+	SDL_FPoint pos;
+	SDL_FColor color;
+} GradientVertex;
+GradientVertex *gradient_create_mesh(const Gradient *gradient, SDL_FRect rect, SDL_FRect area, float scale, int *count);

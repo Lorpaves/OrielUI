@@ -7,6 +7,9 @@
 #include "test_view_layout.h"
 #include "test_view_draw.h"
 #include "test_animation.h"
+#include "test_view_incremental.h"
+#include "test_table_view.h"
+#include "test_shape.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -23,6 +26,9 @@ void test(){
 	test_view_align();
 	test_view_layout();
 	test_view_tree();
+	test_incremental_layout();
+	test_incremental_layout_random();
+	test_draw_culling();
 	test_view_draw();
 	test_view_draw_content();
 	test_view_clip_to_bounds();
@@ -36,6 +42,25 @@ void test(){
 	test_scroll_transform();
 	test_scroll_bar();
 	test_button_click();
+	test_table_reuse();
+	test_table_matches_scroll_view();
+	test_table_reload();
+	test_table_select();
+	test_table_focus();
+	test_table_animation();
+	test_table_automatic_height();
+	test_table_change_rows();
+	test_table_expand_row();
+	test_table_change_random();
+	test_table_headers();
+	test_table_multiple_selection();
+	test_path_fill();
+	test_path_stroke();
+	test_path_svg();
+	test_shape();
+	test_shape_animation();
+	test_gradient_mesh();
+	test_shape_gradient_animation();
 	test_button_in_scroll();
 	test_button_draw();
 	test_focus_order();
@@ -49,6 +74,7 @@ void test(){
 	test_text_field_caret();
 	test_image_layout();
 	test_font_sizes();
+	test_chinese_weights();
 	test_image_formats();
 	test_image_orientation();
 	test_image_animation();
@@ -58,6 +84,10 @@ void test(){
 	test_attributed_text();
 	test_markdown();
 	test_attributed_label();
+	test_text_attachment();
+	test_attachment_layout();
+	test_attachment_sizing();
+	test_attachment_click();
 	test_animation_curves();
 	test_animation_values();
 	test_animation_layout();
@@ -68,6 +98,7 @@ void test(){
 	test_animation_gradient();
 	test_animation_font_size();
 	test_animation_image();
+	test_animation_attachment();
 	test_bidi();
 	test_languages();
 }

@@ -11,77 +11,97 @@ find_package(SDL3 3.4 REQUIRED)
 find_package(SDL3_ttf REQUIRED)
 find_package(SDL3_image REQUIRED)
 
-# 所有平台共用的源文件。需要系统接口的功能放在下面各平台的部分，三个平台都要有实现。
-add_executable(
-	app 
-	tests/tests.h
-	main.c
-	# example.c
-	tests/render_demo.c
-	Button.c 
-	Focus.c
-	TextField.c
-	Label.c
-	AttributedText.c
-	Animation.c
-	Image.c
-	ImageLoader.c
-	SystemImage.c
-	Emoji.c
-	LineBreak.c
-	Bidi.c
-	TextLayout.c
-	View.c
-	ScrollView.c
-	Renderer.c
-	Font.c
-	FontFile.c
-	utils.c
-	math.c
+# MARK: ---库---
+# 每个文件夹的用途见 README.md。这里是所有平台共用的源文件。
+# 需要系统接口的功能放在 Sources/Platform，在下面各平台的部分添加，三个平台都要有实现。
+add_library(
+	cview STATIC
+	Sources/Foundation/math.c
+	Sources/Foundation/utils.c
+	Sources/Platform/SystemImage.c
+	Sources/Text/AttributedText.c
+	Sources/Text/Bidi.c
+	Sources/Text/Emoji.c
+	Sources/Text/Font.c
+	Sources/Text/FontFile.c
+	Sources/Text/LineBreak.c
+	Sources/Text/TextLayout.c
+	Sources/Graphics/Gradient.c
+	Sources/Graphics/ImageLoader.c
+	Sources/Graphics/Path.c
+	Sources/Graphics/RenderFrame.c
+	Sources/Graphics/Renderer.c
+	Sources/View/Animation.c
+	Sources/View/Focus.c
+	Sources/View/ImageDraw.c
+	Sources/View/TextDraw.c
+	Sources/View/View.c
+	Sources/View/ViewDraw.c
+	Sources/View/ViewEvent.c
+	Sources/View/ViewLayout.c
+	Sources/Controls/AttributedLabel.c
+	Sources/Controls/Button.c
+	Sources/Controls/Image.c
+	Sources/Controls/Label.c
+	Sources/Controls/ScrollView.c
+	Sources/Controls/Shape.c
+	Sources/Controls/TableView.c
+	Sources/Controls/TextField.c
 )
-target_link_libraries(app PRIVATE SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
+target_include_directories(cview PUBLIC Sources)
+target_link_libraries(cview PUBLIC SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
 
 if(APPLE)
 	# SystemImage.c 补充 SDL_image 不支持的格式
-	target_link_libraries(app PRIVATE "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
-	# SystemText_mac.c 查找字体、分词
-	target_sources(app PRIVATE SystemText_mac.c)
-	target_link_libraries(app PRIVATE "-framework CoreText")
+	target_link_libraries(cview PRIVATE "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
+	# SystemText_mac.c 查找字体、分词，FontOutline_mac.c 提供苹方的字形
+	target_sources(cview PRIVATE Sources/Platform/SystemText_mac.c Sources/Platform/FontOutline_mac.c)
+	target_link_libraries(cview PRIVATE "-framework CoreText")
 	# 触控板手势、屏幕节拍和键盘导航设置需要使用系统接口
 	enable_language(OBJC)
-	target_sources(app PRIVATE ScrollGesture.m FrameClock.m SystemFocus.m)
-	set_source_files_properties(ScrollGesture.m FrameClock.m SystemFocus.m PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-	target_link_libraries(app PRIVATE "-framework AppKit" "-framework QuartzCore")
+	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemFocus.m)
+	target_sources(cview PRIVATE ${objc_sources})
+	set_source_files_properties(${objc_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+	target_link_libraries(cview PRIVATE "-framework AppKit" "-framework QuartzCore")
 
-	# 把 Metal 着色器编进程序。Vulkan 和 D3D12 的已经生成好，见 shaders/compile.sh
-	set(metal_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/view_shader_mac.metal")
+	# 把 Metal 着色器编进程序。Vulkan 和 D3D12 的已经生成好，见 Sources/Graphics/Shaders/compile.sh
+	set(shaders "${CMAKE_CURRENT_SOURCE_DIR}/Sources/Graphics/Shaders")
+	set(metal_source "${shaders}/view_shader_mac.metal")
 	set(metal_header "${CMAKE_CURRENT_BINARY_DIR}/generated/view_shader_metal.h")
 	add_custom_command(
 		OUTPUT "${metal_header}"
 		COMMAND "${CMAKE_COMMAND}" -DINPUT=${metal_source} -DOUTPUT=${metal_header} -DNAME=view_shader_metal
-			-P "${CMAKE_CURRENT_SOURCE_DIR}/shaders/embed.cmake"
-		DEPENDS "${metal_source}" shaders/embed.cmake
+			-P "${shaders}/embed.cmake"
+		DEPENDS "${metal_source}" "${shaders}/embed.cmake"
 		VERBATIM
 	)
-	target_sources(app PRIVATE "${metal_header}")
-	target_include_directories(app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+	target_sources(cview PRIVATE "${metal_header}")
+	target_include_directories(cview PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 else()
-	target_sources(app PRIVATE ScrollGesture.c FrameClock.c SystemFocus.c SystemText_icu.c)
+	target_sources(cview PRIVATE
+		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemFocus.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
-		target_sources(app PRIVATE SystemText_windows.c)
-		target_link_libraries(app PRIVATE advapi32) # 读取主题色
-		# 把 SDL 的 DLL 放到程序旁边，可以直接运行
-		add_custom_command(TARGET app POST_BUILD
-			COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_RUNTIME_DLLS:app> $<TARGET_FILE_DIR:app>
-			COMMAND_EXPAND_LISTS)
+		target_sources(cview PRIVATE Sources/Platform/SystemText_windows.c)
+		target_link_libraries(cview PRIVATE advapi32) # 读取主题色
 	else()
 		# 查找系统字体。Debian、Ubuntu：apt install libfontconfig-dev
 		find_package(Fontconfig REQUIRED)
-		target_sources(app PRIVATE SystemText_linux.c)
-		target_link_libraries(app PRIVATE Fontconfig::Fontconfig m)
+		target_sources(cview PRIVATE Sources/Platform/SystemText_linux.c)
+		target_link_libraries(cview PRIVATE Fontconfig::Fontconfig m)
 	endif()
 endif()
 
 if(MSVC)
-	target_compile_options(app PRIVATE /utf-8) # 源码和字符串都是 UTF-8
+	target_compile_options(cview PUBLIC /utf-8) # 源码和字符串都是 UTF-8
+endif()
+
+# MARK: ---演示和测试---
+# 不带参数时运行全部测试，带参数时运行演示，如 ./build/app --table
+add_executable(app Examples/main.c Examples/render_demo.c)
+target_link_libraries(app PRIVATE cview)
+if(WIN32)
+	# 把 SDL 的 DLL 放到程序旁边，可以直接运行
+	add_custom_command(TARGET app POST_BUILD
+		COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_RUNTIME_DLLS:app> $<TARGET_FILE_DIR:app>
+		COMMAND_EXPAND_LISTS)
 endif()

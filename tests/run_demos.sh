@@ -21,7 +21,7 @@ take_screenshot() {
 	esac
 }
 
-for demo in render scroll input text animate; do
+for demo in render scroll table shape input text animate; do
 	"$app" --$demo > "$output/$demo.log" 2>&1 &
 	pid=$!
 	sleep 6

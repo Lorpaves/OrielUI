@@ -1,7 +1,7 @@
 #include <assert.h>
 #include "test_font.h"
 #include <stdio.h>
-#include "../Label.h"
+#include "Controls/Label.h"
 #include <math.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <stdlib.h>

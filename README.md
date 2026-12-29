@@ -1,0 +1,116 @@
+# CView
+
+用 C 编写的界面库，基于 SDL3，支持 macOS、Linux 和 Windows。用法与 UIKit、AppKit 相近。
+
+```bash
+cmake -S . -B build && cmake --build build --parallel
+./build/app          # 运行全部测试
+./build/app --shape  # 运行演示，另有 render scroll table input text animate
+```
+
+## 目录
+
+```
+Sources/          库本身，编译为 cview
+  CView.h         包含全部公开的接口，使用时只需要这一个
+  Controls/       按钮、文字、图片、列表等控件  ≈ UIKit、AppKit 中的控件
+  View/           视图、布局、事件、动画、绘制  ≈ UIView、NSView
+  Graphics/       GPU 绘制、矢量图形、图片解码  ≈ Core Graphics、Metal、Image I/O
+  Text/           字体、富文本、排版            ≈ Core Text、TextKit
+  Platform/       各个系统不同的部分
+  Foundation/     基础工具                      ≈ Foundation
+Examples/         演示程序
+tests/            测试
+```
+
+只能使用排在自己下面的，不能反过来：
+
+```
+Controls → View → Graphics → Text → Platform → Foundation
+```
+
+下面的需要上面的信息时，由上面的提供函数：
+
+- `View` 不知道有哪些控件。控件在 `*_init` 中设置 `draw_content`、`handle_pointer`、`can_focus`、`scrolling` 等函数，说明自己的特点。
+- `TextLayout` 不知道附件中的视图是什么，大小由 `AttributedLabel` 传入的函数提供。
+
+## 每个文件的用途
+
+### Controls
+
+除了表中写明的组合，控件之间互不引用。
+
+| 文件 | 用途 |
+| --- | --- |
+| `Label` | 一种样式的文字 |
+| `AttributedLabel` | 富文本，可以有链接、图片和视图 |
+| `Button` | 按钮，其中有一个 `Label` |
+| `TextField` | 单行输入框，其中有一个 `Label` |
+| `Image` | 图片、动图、图片着色 |
+| `Shape` | 显示 `Graphics/Path` 的矢量图形 |
+| `ScrollView` | 滚动 |
+| `TableView` | 重复使用行的列表，在 `ScrollView` 的基础上实现 |
+
+### View
+
+| 文件 | 用途 |
+| --- | --- |
+| `View` | 视图的属性、父子关系、旋转和缩放 |
+| `ViewLayout` | 计算大小和位置 |
+| `ViewEvent` | 把鼠标、键盘和手势交给对应的视图 |
+| `ViewDraw` | 背景、边框、阴影、裁剪，以及跳过屏幕以外的视图 |
+| `ViewInternal.h` | 只供以上四个文件使用 |
+| `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同 |
+| `Focus` | 键盘焦点和 Tab 切换 |
+| `ImageDraw` | 在视图中画一张图片，由 `Image`、`Shape` 和富文本共用 |
+| `TextDraw` | 在视图中画文字，由 `Label` 和 `AttributedLabel` 共用 |
+
+### Graphics
+
+| 文件 | 用途 |
+| --- | --- |
+| `Renderer` | 窗口、GPU 资源和绘制命令 |
+| `RenderFrame` | 把一帧的绘制命令提交给 GPU |
+| `Gradient` | 渐变，用于视图的背景和 `Shape` |
+| `Path` | 直线和曲线组成的图形，可以读取 SVG 的路径 |
+| `ImageLoader` | 读取图片文件 |
+| `Shaders/` | 着色器。修改 `view_shader.hlsl` 后运行 `compile.sh`，macOS 使用的 `.metal` 需要一起修改 |
+
+### Text
+
+| 文件 | 用途 |
+| --- | --- |
+| `Font` | 查找字体，匹配中文、英文和 emoji |
+| `FontFile` | 打开字体文件，修正其中的参数 |
+| `AttributedText` | 富文本的内容和样式 |
+| `TextLayout` | 分行、对齐、省略 |
+| `LineBreak` | 哪里可以换行，包括中文标点的避头尾 |
+| `Bidi`、`BidiTable` | 从右向左的文字 |
+| `Emoji` | 识别 emoji |
+
+### Platform
+
+每个 `.h` 只有一份接口，各个系统分别实现。支持新的系统时，只需要修改这里。
+
+| 接口 | 用途 | macOS | Linux | Windows |
+| --- | --- | --- | --- | --- |
+| `SystemText` | 系统字体、分词 | `_mac.c` | `_linux.c`、`_icu.c` | `_windows.c`、`_icu.c` |
+| `SystemImage` | HEIC、RAW 等图片 | `.c` | `.c` | `.c` |
+| `SystemFocus` | 键盘导航的设置 | `.m` | `.c` | `.c` |
+| `ScrollGesture` | 触控板手势 | `.m` | `.c` | `.c` |
+| `FrameClock` | 屏幕刷新的节拍 | `.m` | `.c` | `.c` |
+| `FontOutline` | 苹方的字形 | `_mac.c` | 不需要 | 不需要 |
+
+### Foundation
+
+| 文件 | 用途 |
+| --- | --- |
+| `utils`、`math` | 字符判断、数组、比较大小等小工具 |
+| `FontWeight.h` | 字体的粗细，`Text` 和 `Platform` 都要使用 |
+
+## 添加新的功能
+
+- **控件**：放在 `Controls/`，第一个成员为 `View base`，并添加到 `CView.h`。不需要修改 `View/`，自己的特点用 `View.h` 中的函数说明。
+- **需要系统接口**：在 `Platform/` 添加，三个系统都要有实现。
+- **源文件**：添加到 `CMakeLists.txt`。
+- **测试**：放在 `tests/`，在 `tests/tests.h` 中调用。
