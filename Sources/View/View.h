@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <SDL3/SDL.h>
 #include "Animation.h"
+#include "Graphics/BlendMode.h"
 #include "Graphics/Glass.h"
 #include "Graphics/Gradient.h"
 #include "Graphics/Material.h"
@@ -70,6 +71,14 @@ typedef struct Shadow {
 	// 不需要先画到离屏纹理，有背景的卡片和按钮用默认的更快。
 	bool follows_content;
 } Shadow;
+
+// 按下液态玻璃时的变化，由 view_press_glass 填写。
+typedef struct GlassPress {
+	float scale;      // 放大的比例，0 为没有放大
+	float glow;       // 手指处的光
+	float shade;      // 整体变亮多少，负数为变暗
+	SDL_FPoint point; // 手指的位置，相对于视图的中心
+} GlassPress;
 
 typedef struct Border {
 	float width;
@@ -204,8 +213,9 @@ typedef struct View {
 	// 只能模糊同一个窗口中的内容，不包括窗口后面的桌面。每一块都需要单独模糊，不要在列表的每一行中使用。
 	const Material *background_material;
 	bool merges_glass;   // 把里面的液态玻璃画成一个整体，靠近时连在一起，由 GlassEffectContainerView 设置
-	float glass_spacing; // 相距多少时开始连接
+	float glass_spacing; // 相距多少时开始互相靠拢，一半时连上
 	const GlassEffect *background_glass; // 液态玻璃，由 GlassEffectView 设置，不能与 background_material 同时使用
+	GlassPress glass_press;
 	CornerRadii corner_radius; // 左上、右上、左下、右下，传给 Metal 时按顺时针排列
 	// 与 NSView 的 hidden 相同，包括全部子视图：不显示，不响应点击和键盘，排列子视图时也不占位置（与 NSStackView 相同）。
 	// 改变后需要 view_set_needs_layout。不能带动画，需要淡出时先改变 opacity，在 animation_on_complete 中隐藏。
@@ -230,6 +240,12 @@ typedef struct View {
 	LayoutCache layout;
 	SDL_FRect drawn_bounds; // 最近一次绘制时，自己连同子视图画出的范围，用来跳过屏幕以外的部分
 	Shadow shadow;
+	// 内阴影，画在背景上面、边框以内，让视图看起来凹下去，与 SwiftUI 的 .shadow(.inner(…)) 相同。
+	// offset_y 为正时上边更深。按圆角矩形计算，不使用 follows_content。
+	Shadow inner_shadow;
+	// 与后面的画面混合，包括全部子视图和阴影，与 SwiftUI 的 blendMode 相同。只包括同一个窗口中的内容。
+	// 每一个都需要单独取出后面的画面，不要在列表的每一行中使用。改变时直接切换，没有动画。
+	BlendMode blend_mode;
 	Border border;
 	FocusRule focus_rule;   // 默认不接收键盘
 	bool focused;           // 正在接收键盘，用 focus_set 修改
@@ -352,6 +368,9 @@ View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point);
 // MARK: ---Draw---
 bool view_draw_shadow(const View *view, ViewDrawContext *ctx);
 bool view_draw_background(const View *view, ViewDrawContext *ctx);
+// 按下或松开液态玻璃：带弹簧动画略微放大，手指处有淡淡的光，数值与 macOS 一致。由控件在按下和松开时各调用一次。
+// point 为手指的位置，与 view 的 x、y 使用同一坐标。shade 为按住时整体变亮多少。
+void view_press_glass(View *view, bool pressed, SDL_FPoint point, float shade);
 // 物理像素范围 bounds 是否与可见区域相交，用来跳过看不见的内容。
 bool view_is_visible(const ViewDrawContext *ctx, SDL_FRect bounds);
 bool view_clip_to_bounds(const View *view, ViewDrawContext *ctx);

@@ -8,10 +8,13 @@ typedef enum GlassStyle {
 	GLASS_STYLE_CLEAR    // 更透明，适合放在照片和视频上面
 } GlassStyle;
 
+#define GLASS_TINT_SYSTEM -1.0f
+
 typedef struct GlassEffect {
 	GlassStyle style;
 	SDL_Color tint_color; // 染色，与 NSGlassEffectView 的 tintColor 相同，用于强调最重要的按钮。a 为 0 时不染色
 	// 0 最透明，折射最明显，1 接近毛玻璃，与系统设置“外观”中液态玻璃的滑块相同。
+	// 为负数（GLASS_TINT_SYSTEM）时跟随这个设置。
 	float tint_amount;
 	bool dark;
 } GlassEffect;
@@ -23,16 +26,27 @@ typedef struct GlassValues {
 	float black, white, saturation, dark; // dark 为 1、0，Clear 不区分深浅色，为 -1
 	float fill, fill_opacity, frosted, highlight;
 	float lift, contrast, chroma;
+	float thickness, damping; // 大块的玻璃为 1，小块为 0；亮的地方再压暗多少
 	float shadow_opacity, shadow_radius; // 外面的阴影，向下偏移 GLASS_SHADOW_OFFSET
 } GlassValues;
 
 #define GLASS_BLUR 10.0f        // 略微模糊的画面，标准差，逻辑单位。系统的参数为 5 和 8，实测的标准差约为 2 倍
 #define GLASS_FROST_BLUR 17.0f  // 磨砂的画面
 #define GLASS_SHADOW_OFFSET 8.0f
-#define GLASS_SMOOTHNESS 8.0f   // 相邻的玻璃融合的范围
 
 // 同一种样式，大的比小的更厚重：折射、模糊和阴影都随大小改变。active 为窗口是否激活，没有激活时没有高光和阴影。
 GlassValues glass_get_values(const GlassEffect *effect, float width, float height, bool active);
 
 // 染色随玻璃的明暗变化：low 用于最暗的地方，high 用于最亮的地方，中间按亮度混合。直接作为 P3 的数值使用，与系统相同。
 void glass_get_tint(SDL_Color color, bool dark, SDL_FColor *low, SDL_FColor *high);
+
+// 把跟随系统的色调换成现在的数值，之后就可以带动画。
+GlassEffect glass_resolve(GlassEffect effect);
+// 玻璃上的文字和图标应该使用的颜色，规则与 macOS 的玻璃按钮相同：
+// 染色时由染色的亮度决定用白色还是黑色，没有染色时浅色用黑色，深色用白色。
+SDL_Color glass_get_content_color(const GlassEffect *effect);
+
+#define GLASS_PRESS_SHADE 0.0784f // 按下玻璃按钮时，浅色的变暗、深色的变亮多少
+#define GLASS_PRESS_GLOW 0.02f    // 按下时手指处的光
+// 按下时放大的比例。小的明显，大的只放大两个多点。
+float glass_get_press_scale(float width, float height);

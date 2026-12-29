@@ -1,4 +1,5 @@
 #pragma once
+#include "BlendMode.h"
 #include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_video.h>
 #include <SDL3_ttf/SDL_ttf.h>
@@ -54,7 +55,7 @@ typedef struct {
 // 名称以 ADD 结尾的与已有的内容相加，而不是盖在上面。两种画面在同一个组中按比例相加，就是准确的淡入淡出。
 // DRAW_IMAGE_MASK 不画出图片，只按它的不透明度保留已有的内容，用于在组中按任意形状裁剪。
 typedef enum {
-	DRAW_VIEW, DRAW_VIEW_ADD, DRAW_SHADOW, DRAW_TEXT, DRAW_TEXT_ADD, DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK, DRAW_GROUP, DRAW_KIND_COUNT,
+	DRAW_VIEW, DRAW_VIEW_ADD, DRAW_SHADOW, DRAW_TEXT, DRAW_TEXT_ADD, DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK, DRAW_GROUP, DRAW_INNER_SHADOW, DRAW_KIND_COUNT,
 	// 以下没有自己的管线。毛玻璃分为两步：先取出现在的画面并模糊，画完阴影后再显示，这样阴影不会透过来。
 	DRAW_BACKDROP, DRAW_GLASS
 } DrawKind;
@@ -85,6 +86,7 @@ enum { LIQUID_MAX_SHAPES = 8 };
 typedef struct {
 	float rects[LIQUID_MAX_SHAPES][4]; // 逻辑坐标
 	float radii[LIQUID_MAX_SHAPES][4]; // 左上、右上、右下、左下
+	float press[LIQUID_MAX_SHAPES][4]; // 按下时的变化：光的中心，光的强度，整体变亮多少
 	SDL_FColor tint, tint_low;
 	float capture[4]; // 由 Renderer 填写
 	float count, smoothness, pixels, opacity;
@@ -93,6 +95,7 @@ typedef struct {
 	float black, white, saturation, dark;
 	float fill, fill_opacity, frosted, highlight;
 	float lift, contrast, chroma, prepared;
+	float pressed, thickness, damping, _pad;
 } LiquidUniform;
 
 // 毛玻璃：模糊后面的画面，再提高饱和度、盖上颜色、限制亮度。
@@ -112,6 +115,7 @@ typedef struct {
 	LiquidUniform liquid;
 	Blur frost;             // 在 blur 的基础上继续模糊
 	SDL_GPUTexture *sharp, *frost_steps[2]; // Regular 的 sharp 就是缩小后的画面，与系统一样略微柔和
+	bool is_blend;          // 只取景，不模糊，供混合模式使用
 } GlassItem;
 
 // 半透明、旋转或缩放的子树先画到离屏纹理，再作为一个整体叠加，内部重叠的部分不会互相透出。
@@ -121,6 +125,9 @@ typedef struct {
 	bool transformed;        // 用顶点指定叠加的位置，否则原位叠加
 	bool in_transform;       // 自身或外层有旋转、缩放，组内坐标与窗口不对应
 	bool has_glass;          // 其中有毛玻璃，等后面的画面画好之后才能画
+
+	BlendMode blend_mode;
+	Uint32 backdrop;         // 使用混合模式时，后面的画面是第几块毛玻璃，从 1 开始
 
 	Uint32 begin, end;       // 组内命令的范围，紧跟在对应的 DRAW_GROUP 之后
 	Uint32 parent;           // 外层组，编号从 1 开始，0 表示没有
@@ -190,6 +197,8 @@ typedef struct Renderer {
 	SDL_GPUGraphicsPipeline *present_pipeline;
 	SDL_GPUGraphicsPipeline *glass_pipeline;
 	SDL_GPUGraphicsPipeline *liquid_pipelines[2]; // 普通和 HDR 的输出格式
+	SDL_GPUGraphicsPipeline *blend_pipelines[2];
+	bool blend_missing; // 没有这个平台的 fs_blend，不使用混合模式
 	bool liquid_missing; // 没有这个平台的 fs_liquid，改用毛玻璃
 	bool glass_missing; // 没有这个平台的 fs_glass，只盖上颜色，不改变饱和度
 
@@ -286,6 +295,11 @@ bool renderer_add_glass(Renderer *renderer, GlassItem glass, float sigma, const 
 bool renderer_supports_liquid(Renderer *renderer);
 // 与 renderer_add_glass 相同，但为液态玻璃，需要填写 region、bounds 和 liquid。sigma 为略微模糊和磨砂的画面的标准差。
 bool renderer_add_liquid(Renderer *renderer, GlassItem glass, const float sigma[2], const SDL_FPoint corners[4], Uint32 *index);
+// 能否使用混合模式，不能时正常叠加。
+bool renderer_supports_blend(Renderer *renderer);
+// 添加混合模式需要的后面的画面，返回编号。在 render_list_begin_group 之前调用，组结束后再用 renderer_set_backdrop 填写范围。
+bool renderer_add_backdrop(Renderer *renderer, Uint32 *index);
+void renderer_set_backdrop(Renderer *renderer, Uint32 index, SDL_Rect region, const SDL_FPoint corners[4]);
 bool render_list_begin_group(RenderList *list, RenderGroup group, SDL_Rect clip, Uint32 mask);
 // bounds 为叠加后在外层占据的范围，NULL 表示与组内范围相同。
 void render_list_end_group(RenderList *list, const SDL_FRect *bounds);

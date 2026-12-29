@@ -93,7 +93,7 @@ float animation_get_progress(Animation animation, double seconds) {
 // 一个渐变占用的 float：先是每种类型的比例、每种类型的起点和终点、每个颜色的位置，再是每个颜色。
 enum { GRADIENT_POINTS = GRADIENT_TYPE_COUNT, GRADIENT_GEOMETRY = GRADIENT_POINTS + GRADIENT_TYPE_COUNT * 4 + GRADIENT_MAX_STOPS, GRADIENT_FLOATS = GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS * 4 };
 enum { MAX_GRADIENTS = 3 }; // 背景，以及视图自己登记的 2 个
-enum { MAX_FIELDS = 40 + MAX_GRADIENTS * (GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS), MAX_FLOATS = 96 + MAX_GRADIENTS * GRADIENT_FLOATS };
+enum { MAX_FIELDS = 48 + MAX_GRADIENTS * (GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS), MAX_FLOATS = 108 + MAX_GRADIENTS * GRADIENT_FLOATS };
 
 typedef struct AnimatableField {
 	float *number;
@@ -219,6 +219,16 @@ static void list_fields(View *view, AnimatableList *list) {
 	animatable_add_number(list, &view->shadow.offset_x);
 	animatable_add_number(list, &view->shadow.offset_y);
 	animatable_add_color(list, &view->shadow.color);
+	add_positive(list, &view->inner_shadow.radius);
+	add_positive(list, &view->inner_shadow.opacity);
+	animatable_add_number(list, &view->inner_shadow.offset_x);
+	animatable_add_number(list, &view->inner_shadow.offset_y);
+	animatable_add_color(list, &view->inner_shadow.color);
+	if (view->background_glass) {
+		animatable_add_number(list, &view->glass_press.scale);
+		animatable_add_number(list, &view->glass_press.glow);
+		animatable_add_number(list, &view->glass_press.shade);
+	}
 	if (view->animatable) view->animatable(view, list);
 }
 

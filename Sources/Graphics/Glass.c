@@ -1,11 +1,36 @@
 #include "Glass.h"
+#include "Platform/SystemGlass.h"
 
 static float mix(float a, float b, float amount) {
 	return a + (b - a) * amount;
 }
 
+GlassEffect glass_resolve(GlassEffect effect) {
+	if (effect.tint_amount < 0) effect.tint_amount = system_glass_get_tint_amount();
+	return effect;
+}
+
+static float to_linear(Uint8 value) {
+	float c = value / 255.0f;
+	return c <= 0.04045f ? c / 12.92f : SDL_powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+SDL_Color glass_get_content_color(const GlassEffect *effect) {
+	SDL_Color tint = effect->tint_color;
+	Uint8 level = effect->dark ? 255 : 0;
+	if (tint.a) level = 0.2126f * to_linear(tint.r) + 0.7152f * to_linear(tint.g) + 0.0722f * to_linear(tint.b) > 0.5f ? 0 : 255;
+	return (SDL_Color){level, level, level, tint.a ? 239 : 255};
+}
+
+float glass_get_press_scale(float width, float height) {
+	float longest = SDL_max(width, height), shortest = SDL_min(width, height);
+	if (longest <= 0) return 0;
+	float growth = longest <= 110 ? 2.5f : SDL_clamp(2.4f - shortest * 0.0025f, 2.0f, 2.25f);
+	return growth / longest;
+}
+
 GlassValues glass_get_values(const GlassEffect *effect, float width, float height, bool active) {
-	float half = SDL_min(width, height) / 2, frosted = SDL_clamp(effect->tint_amount, 0.0f, 1.0f);
+	float half = SDL_min(width, height) / 2, frosted = SDL_clamp(glass_resolve(*effect).tint_amount, 0.0f, 1.0f);
 	bool clear = effect->style == GLASS_STYLE_CLEAR, dark = effect->dark;
 	GlassValues values = {.depth = SDL_max(half, 1), .frosted = frosted, .highlight = active ? 1.5f : 0};
 	if (clear) {
@@ -37,7 +62,10 @@ GlassValues glass_get_values(const GlassEffect *effect, float width, float heigh
 	values.white = dark ? 1.125f : active ? 1.03f : 0.96f;
 	values.saturation = dark ? 1.3f : 1.2f;
 	values.fill = dark ? 0.125f : 1;
-	values.fill_opacity = frosted < 0.5f ? frosted * 0.4f : mix(0.2f, 0.5f, frosted * 2 - 1);
+	// 深色时只有色调超过一半才盖上灰色，之前只压暗大块玻璃的亮处。深色的玻璃在更小的时候就完全变厚。
+	values.fill_opacity = dark ? SDL_max(0, frosted - 0.5f) : frosted < 0.5f ? frosted * 0.4f : mix(0.2f, 0.5f, frosted * 2 - 1);
+	values.thickness = dark ? SDL_clamp((half - 27) / 29, 0.0f, 1.0f) : thick;
+	values.damping = dark ? values.thickness * 0.2f * (1 - SDL_fabsf(frosted * 2 - 1)) : 0;
 	values.lift = 0.1471f;
 	values.contrast = 0.9118f;
 	values.chroma = 1.1765f;

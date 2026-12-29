@@ -443,6 +443,151 @@ static void test_glass_tint(void) {
 	printf("PASS: %s\n", __func__);
 }
 
+// 红、绿、蓝、黄等颜色在亮度的分界处两侧，来自系统的玻璃按钮。
+static void test_glass_content_color(void) {
+	const struct { SDL_Color tint; Uint8 level; } samples[] = {
+		{{175, 175, 175, 255}, 255}, {{191, 191, 191, 255}, 0}, {{0, 207, 0, 255}, 255}, {{0, 223, 0, 255}, 0}, {{191, 191, 0, 255}, 255}, {{207, 207, 0, 255}, 0},
+		{{255, 159, 159, 255}, 255}, {{255, 175, 175, 255}, 0}, {{175, 175, 255, 255}, 255}, {{191, 191, 255, 255}, 0}, {{255, 143, 255, 255}, 255}, {{255, 159, 255, 255}, 0},
+		{{0, 122, 255, 255}, 255}, {{255, 204, 0, 255}, 0}, {{0, 122, 255, 128}, 255}
+	};
+	for (size_t i = 0; i < SDL_arraysize(samples); i++) {
+		for (int dark = 0; dark < 2; dark++) assert(glass_get_content_color(&(GlassEffect){.tint_color = samples[i].tint, .dark = dark}).r == samples[i].level);
+	}
+	assert(glass_get_content_color(&(GlassEffect){0}).r == 0 && glass_get_content_color(&(GlassEffect){.dark = true}).r == 255);
+	// 放大的比例。
+	assert(is_close(glass_get_press_scale(44, 44), 0.0569f, 2e-4f) && is_close(glass_get_press_scale(100, 50), 0.025f, 2e-4f));
+	assert(is_close(glass_get_press_scale(400, 44), 0.0056f, 2e-4f) && is_close(glass_get_press_scale(200, 200), 0.0099f, 2e-4f) && glass_get_press_scale(0, 0) == 0);
+	// 跟随系统时换成 0–1 的数值，自己指定的不变。
+	float amount = glass_resolve((GlassEffect){.tint_amount = GLASS_TINT_SYSTEM}).tint_amount;
+	assert(amount >= 0 && amount <= 1 && glass_resolve((GlassEffect){.tint_amount = 0.3f}).tint_amount == 0.3f);
+	printf("PASS: %s\n", __func__);
+}
+
+static void send_button(View *root, float x, float y, bool down) {
+	SDL_Event event = {.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP};
+	event.button.button = SDL_BUTTON_LEFT;
+	event.button.x = x;
+	event.button.y = y;
+	view_handle_event(root, &event);
+}
+
+static void count_glass_click(Button *button) {
+	(*(int *)button->userdata)++;
+}
+
+// 按住时放大并变暗，松开后恢复。文字颜色跟随染色和深浅，并带动画。
+static void test_glass_button(void) {
+	Renderer r = {0};
+	View root;
+	view_init(&root);
+	init_box(&root, 300, 200);
+	Button button;
+	int clicks = 0;
+	button_init(&button, ""); // 没有窗口时不能画文字
+	button_set_bezel_style(&button, BEZEL_STYLE_GLASS);
+	button.glass.tint_amount = 0;
+	button.on_click = count_glass_click;
+	button.userdata = &clicks;
+	View *view = &button.base;
+	view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
+	view->width = 100;
+	view->height = 40;
+	view_add_subview(&root, view);
+	view_layout(&root);
+	Uint64 now = SDL_NS_PER_SECOND, next;
+	view_update(&root, now, &next);
+	bool ok = view_prepare_draw(&root, &r);
+	const LiquidUniform *liquid = &r.list.glasses[0].liquid;
+	assert(ok && r.list.glass_count == 1 && r.list.group_count == 0 && liquid->pressed == 0 && liquid->rects[0][2] == 100);
+	assert(button.label.text_color.r == 0 && button.label.text_color.a == 255);
+	send_button(&root, view->x + 30, view->y + 20, true);
+	for (int i = 0; i < 90; i++) { // 每次绘制后才开始计时
+		view_update(&root, now += SDL_NS_PER_SECOND / 60, &next);
+		ok = ok && view_prepare_draw(&root, &r);
+	}
+	liquid = &r.list.glasses[0].liquid;
+	assert(ok && liquid->pressed == 1 && is_close(liquid->rects[0][2], 102.5f, 0.02f) && is_close(liquid->press[0][3], -GLASS_PRESS_SHADE, 1e-3f));
+	assert(is_close(liquid->press[0][0], view->x + 30, 0.01f) && r.list.group_count == 1 && r.list.groups[0].transformed); // 文字一起放大
+	assert(view->scale_x == 1 && view->width == 100);
+	send_button(&root, view->x + 30, view->y + 20, false);
+	for (int i = 0; i < 120; i++) {
+		view_update(&root, now += SDL_NS_PER_SECOND / 60, &next);
+		ok = ok && view_prepare_draw(&root, &r);
+	}
+	liquid = &r.list.glasses[0].liquid;
+	assert(ok && clicks == 1 && liquid->rects[0][2] == 100 && liquid->press[0][3] == 0 && r.list.group_count == 0);
+	// 染色时文字从黑色变为白色，途中为灰色。颜色按看起来的明暗过渡，一半时略低于 128。
+	animation_begin(&root, ANIMATION_LINEAR(1));
+	button.glass.tint_color = (SDL_Color){0, 122, 255, 255};
+	animation_end();
+	ok = view_prepare_draw(&root, &r);
+	view_update(&root, now += SDL_NS_PER_SECOND / 60, &next);
+	view_update(&root, now += SDL_NS_PER_SECOND / 2, &next);
+	animation_commit(&root, true);
+	animation_present(&root);
+	Uint8 middle = button.label.text_color.r, tint = button.shown_glass.tint_color.a;
+	animation_restore(&root);
+	assert(ok && middle > 60 && middle < 150 && tint > 100 && tint < 155 && button.label.text_color.r == 255);
+	button.content_tint_color = (SDL_Color){1, 2, 3, 255}; // 自己指定
+	ok = view_prepare_draw(&root, &r);
+	assert(ok && button.label.text_color.g == 2);
+	renderer_deinit(&r);
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
+static void test_inner_shadow(void) {
+	Renderer r = {0};
+	View root;
+	view_init(&root);
+	init_box(&root, 100, 80);
+	root.border = (Border){.width = 2, .color = {0, 0, 0, 255}};
+	root.inner_shadow = (Shadow){.color = {0, 0, 255, 255}, .radius = 6, .offset_x = 1, .offset_y = 3, .opacity = 0.5f};
+	view_layout(&root);
+	bool ok = view_prepare_draw(&root, &r);
+	assert(ok && r.list.command_count == 2 && r.list.commands[0].kind == DRAW_VIEW && r.list.commands[1].kind == DRAW_INNER_SHADOW);
+	const ViewInstance *item = &r.list.views[1];
+	assert(item->border_color[0] == 1 && item->border_color[1] == 3 && item->border_color[2] == 6 && item->border_width == 2);
+	assert(item->opacity == 0.5f && item->color[2] == 1 && item->gradient == 0);
+	root.inner_shadow.opacity = 0;
+	ok = view_prepare_draw(&root, &r);
+	assert(ok && r.list.command_count == 1);
+	renderer_deinit(&r);
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
+static void test_blend_mode(void) {
+	Renderer r = {0};
+	View root, box, child;
+	view_init(&root);
+	init_box(&root, 200, 200);
+	init_box(&box, 40, 30);
+	init_box(&child, 20, 20);
+	view_add_subview(&root, &box);
+	view_add_subview(&box, &child);
+	box.blend_mode = BLEND_MODE_MULTIPLY;
+	view_layout(&root);
+	bool ok = view_prepare_draw(&root, &r);
+	// 子视图和自己作为一个整体混合，只取后面需要的部分。
+	assert(ok && r.list.group_count == 1 && r.list.glass_count == 1);
+	const RenderGroup *group = &r.list.groups[0];
+	const GlassItem *behind = &r.list.glasses[0];
+	assert(group->blend_mode == BLEND_MODE_MULTIPLY && group->backdrop == 1 && !group->has_glass && group->end - group->begin >= 1);
+	assert(behind->is_blend && behind->region.w == 40 && behind->region.h == 30 && SDL_RectsEqual(&behind->region, &group->bounds));
+	// 外层半透明时，外层的组需要等后面的画面画好。
+	root.opacity = 0.5f;
+	box.rotation = 30;
+	ok = view_prepare_draw(&root, &r);
+	assert(ok && r.list.group_count == 3 && r.list.groups[0].has_glass && r.list.groups[1].blend_mode && r.list.groups[2].transformed);
+	box.blend_mode = BLEND_MODE_NORMAL;
+	ok = view_prepare_draw(&root, &r);
+	assert(ok && r.list.glass_count == 0 && !r.list.groups[0].has_glass);
+	renderer_deinit(&r);
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
 static void test_glass_effect_view(void) {
 	Renderer r = {0};
 	View root;
@@ -471,10 +616,17 @@ static void test_glass_effect_view(void) {
 	assert(ok && r.list.glass_count == 2 && items[0].is_liquid && items[0].liquid.count == 1 && items[1].liquid.count == 2);
 	assert(items[1].liquid.rects[1][0] == glasses[1].base.x && items[1].liquid.radii[0][0] == 20 && items[1].bounds.w == 86);
 	assert(items[0].region.w > items[0].bounds.w && items[0].liquid.refraction == 20);
+	// 合并的几块玻璃，阴影都在整块玻璃的下面。
+	Uint32 last_shadow = 0, last_glass = 0;
+	for (Uint32 i = 0; i < r.list.command_count; i++) {
+		if (r.list.commands[i].kind == DRAW_SHADOW) last_shadow = i;
+		if (r.list.commands[i].kind == DRAW_GLASS) last_glass = i;
+	}
+	assert(r.list.shadow_count == 3 && last_shadow < last_glass);
 	// 间距越大，连接的范围也越大，需要画的范围随之扩大。
 	glass_effect_container_view_set_spacing(&container, 12);
 	ok = view_prepare_draw(&root, &r);
-	assert(ok && r.list.glasses[1].liquid.smoothness == 24 && r.list.glasses[1].bounds.w > 86);
+	assert(ok && r.list.glasses[1].liquid.smoothness == 12 && r.list.glasses[1].bounds.w > 86);
 	// 旋转过的单独画。
 	glasses[1].base.rotation = 10;
 	ok = view_prepare_draw(&root, &r);

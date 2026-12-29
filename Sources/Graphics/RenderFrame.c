@@ -255,6 +255,11 @@ static void draw_group_shadow(Renderer *r, const RenderFrame *frame, const Rende
 	draw_quad(r, frame, r->pipelines[r->deep_color][DRAW_IMAGE], page->shadow, group->shadow.first_vertex, whole, batch->mask);
 }
 
+// 与着色器中的 BlendUniform 对应。
+typedef struct {
+	float origin[2], mode, _pad;
+} BlendUniform;
+
 static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch) {
 	SDL_GPUCommandBuffer *cmd = frame->cmd;
 	SDL_GPURenderPass *pass = frame->pass;
@@ -295,7 +300,7 @@ static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch)
 	SDL_GPUBuffer *buffer = r->text_buffer;
 	SDL_GPUTextureSamplerBinding texture = {batch.texture, r->text_sampler};
 	Uint32 vertices = batch.count, instances = 1;
-	if (batch.kind == DRAW_VIEW || batch.kind == DRAW_VIEW_ADD || batch.kind == DRAW_SHADOW) {
+	if (batch.kind == DRAW_VIEW || batch.kind == DRAW_VIEW_ADD || batch.kind == DRAW_SHADOW || batch.kind == DRAW_INNER_SHADOW) {
 		// 每个批次的 instance_id 从 0 开始，Metal 通过 first_instance 定位到对应数组。
 		buffer = batch.kind == DRAW_SHADOW ? r->shadow_buffer : r->view_buffer;
 		vertices = 6;
@@ -311,10 +316,20 @@ static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch)
 		kind = DRAW_IMAGE; // 旋转和缩放后需要过滤，与普通图片相同
 		texture.sampler = r->image_sampler;
 	}
-	SDL_BindGPUGraphicsPipeline(pass, r->pipelines[r->deep_color][kind]);
+	SDL_GPUGraphicsPipeline *pipeline = r->pipelines[r->deep_color][kind];
+	SDL_GPUTextureSamplerBinding backdrop = {0};
+	if (group && group->blend_mode && group->backdrop) {
+		const GlassItem *behind = &r->list.glasses[group->backdrop - 1];
+		pipeline = r->blend_pipelines[r->deep_color];
+		backdrop = (SDL_GPUTextureSamplerBinding){behind->texture, r->text_sampler};
+		BlendUniform blend = {.origin = {(float)behind->region.x, (float)behind->region.y}, .mode = (float)group->blend_mode};
+		SDL_PushGPUFragmentUniformData(cmd, 1, &blend, sizeof blend);
+	}
+	if (!pipeline) return; // 没有这个平台的着色器
+	SDL_BindGPUGraphicsPipeline(pass, pipeline);
 	SDL_BindGPUVertexStorageBuffers(pass, 0, &buffer, 1);
 	SDL_BindGPUFragmentStorageBuffers(pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
-	if (texture.texture) SDL_BindGPUFragmentSamplers(pass, 0, &texture, 1);
+	if (texture.texture) SDL_BindGPUFragmentSamplers(pass, 0, (SDL_GPUTextureSamplerBinding[]){texture, backdrop}, backdrop.texture ? 2 : 1);
 	SDL_DrawGPUPrimitives(pass, vertices, instances, 0, 0);
 }
 
@@ -357,17 +372,21 @@ static bool draw_mixed(Renderer *r, RenderFrame *frame, SDL_GPUTexture *target, 
 	for (Uint32 i = begin; i < end;) {
 		DrawCommand command = r->list.commands[i];
 		const RenderGroup *group = command.kind == DRAW_GROUP ? &r->list.groups[command.first] : NULL;
-		if (command.kind == DRAW_BACKDROP || (group && group->has_glass && group->page)) {
+		if (command.kind == DRAW_BACKDROP || (group && (group->has_glass || group->blend_mode) && group->page)) {
 			RenderFrame saved = *frame;
 			renderer_end_pass(frame);
 			bool ok = true;
-			if (group) {
+			if (group && group->has_glass) {
 				const GroupPage *page = &r->pages[group->page - 1];
 				ok = renderer_begin_pass(frame, page->texture, (SDL_Rect){0, 0, page->width, page->height}, 1, (SDL_FColor){0});
 				if (ok) enter_group(frame, group, page);
 				ok = ok && draw_mixed(r, frame, page->texture, canvas, group->begin, group->end);
 				if (ok) renderer_end_pass(frame);
 				ok = ok && (page->radius < 0 || render_shadow(r, frame, page));
+			}
+			if (group && group->blend_mode) {
+				const GlassItem *behind = &r->list.glasses[group->backdrop - 1];
+				ok = ok && capture_glass(r, frame, behind, canvas, behind->texture, 1);
 			}
 			for (Uint32 k = 0; ok && !group && k < command.count; k++) ok = render_glass(r, frame, &r->list.glasses[command.first + k], canvas);
 			*frame = saved;

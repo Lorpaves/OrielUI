@@ -8,10 +8,17 @@
 //	view_add_subview(&glass->base, &button->base);
 //
 // 后面的画面会在边缘折射，窗口激活时上下边缘有高光。自带阴影，设置 base.shadow 后用自己的。
+// 上面的文字用 glass_get_content_color 得到合适的颜色，不会自动改变。
 // 只能透出同一个窗口中的内容。每一块都需要单独取景，不要在列表的每一行中使用。
 typedef struct GlassEffectView {
 	View base;
-	GlassEffect effect; // 样式、染色、色调和深浅，默认为浅色的 Regular，最透明
+	GlassEffect effect; // 样式、染色、色调和深浅，默认为浅色的 Regular，色调跟随系统
+	// 与 NSGlassEffectView 的 effectIsInteractive 相同：按住时有弹性地放大，手指处有淡淡的光。
+	// 默认关闭。只有变化的效果，需要点击时使用玻璃样式的 Button。
+	bool effect_is_interactive;
+
+	GlassEffect shown; // 动画途中显示的样子，由动画填写
+	bool tracking;     // 正在按住
 } GlassEffectView;
 
 GlassEffectView *glass_effect_view_create(void);
@@ -25,5 +32,6 @@ typedef struct GlassEffectContainerView {
 
 GlassEffectContainerView *glass_effect_container_view_create(void);
 void glass_effect_container_view_init(GlassEffectContainerView *container);
-// 两块玻璃相距多少时开始连接，默认为 0。
+// 与 NSGlassEffectContainerView 的 spacing 相同，默认为 0。两块玻璃的距离小于它时边缘互相凸起，
+// 小于一半时连上，重叠后成为一整块。为 0 时碰到才连上。
 void glass_effect_container_view_set_spacing(GlassEffectContainerView *container, float spacing);

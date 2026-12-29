@@ -68,6 +68,8 @@ bool view_handle_event(View *root, const SDL_Event *event) {
 	if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED || event->type == SDL_EVENT_WINDOW_FOCUS_LOST)
 		return focus_get(root) != NULL || has_glass(root); // 液态玻璃的高光也随窗口激活显示
 
+	if (event->type == SDL_EVENT_SYSTEM_THEME_CHANGED) return has_glass(root); // 液态玻璃跟随系统的色调
+
 	PointerEvent pointer = {.time = SDL_GetTicksNS(), .mod = SDL_GetModState()};
 	SDL_FPoint point;
 	if (event->type == SDL_EVENT_MOUSE_MOTION) {

@@ -3,14 +3,34 @@
 
 static void SDLCALL animatable(View *view, AnimatableList *list) {
 	GlassEffectView *glass = TO_VIEW(view, GlassEffectView);
-	animatable_add_color(list, &glass->effect.tint_color);
-	animatable_add_number(list, &glass->effect.tint_amount);
+	glass->shown = glass_resolve(glass->effect);
+	animatable_add_color(list, &glass->shown.tint_color);
+	animatable_add_number(list, &glass->shown.tint_amount);
+}
+
+static void SDLCALL prepare_draw(View *view) {
+	GlassEffectView *glass = TO_VIEW(view, GlassEffectView);
+	glass->shown = glass_resolve(glass->effect);
+}
+
+static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
+	GlassEffectView *glass = TO_VIEW(view, GlassEffectView);
+	bool tracking = glass->tracking;
+	if (event->phase == POINTER_DOWN) tracking = glass->effect_is_interactive && event->over && !event->handled;
+	if (!event->held) tracking = false;
+	if (tracking == glass->tracking) return;
+	glass->tracking = tracking;
+	view_press_glass(view, tracking, (SDL_FPoint){event->x, event->y}, 0);
+	event->changed = true;
 }
 
 void glass_effect_view_init(GlassEffectView *glass) {
 	*glass = (GlassEffectView){0};
 	view_init(&glass->base);
-	glass->base.background_glass = &glass->effect;
+	glass->effect.tint_amount = GLASS_TINT_SYSTEM;
+	glass->base.background_glass = &glass->shown;
+	glass->base.prepare_draw = prepare_draw;
+	glass->base.handle_pointer = handle_pointer;
 	glass->base.animatable = animatable;
 }
 

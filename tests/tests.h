@@ -72,6 +72,10 @@ void test(){
 	test_hidden();
 	test_glass_values();
 	test_glass_tint();
+	test_glass_content_color();
+	test_glass_button();
+	test_inner_shadow();
+	test_blend_mode();
 	test_glass_effect_view();
 	test_button_in_scroll();
 	test_button_draw();

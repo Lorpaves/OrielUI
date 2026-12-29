@@ -4137,6 +4137,8 @@ _Alignas(16) static const unsigned char dxil_fs_present[] = {
 22,64,1,1,0,0,0,0,
 
 };
-// 还没有编译：需要 dxc，运行 compile.sh 后会替换。在此之前，D3D12 上的毛玻璃不提高饱和度，液态玻璃显示为毛玻璃。
+// 还没有编译：需要 dxc，运行 compile.sh 后会替换。在此之前，D3D12 上的毛玻璃不提高饱和度，液态玻璃显示为毛玻璃，没有内阴影和混合模式。
 static const unsigned char dxil_fs_glass[] = {0};
 static const unsigned char dxil_fs_liquid[] = {0};
+_Alignas(16) static const unsigned char dxil_fs_inner_shadow[] = {0};
+_Alignas(16) static const unsigned char dxil_fs_blend[] = {0};

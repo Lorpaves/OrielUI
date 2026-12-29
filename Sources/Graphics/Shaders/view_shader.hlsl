@@ -35,6 +35,7 @@ struct GlassUniform {
 struct LiquidUniform {
 	float4 rects[8];        // 每块玻璃的 x、y、w、h，逻辑坐标
 	float4 radii[8];        // 圆角，左上、右上、右下、左下
+	float4 press[8];        // 每块玻璃按下时的变化：光的中心，光的强度，整体变亮多少
 	float4 tint;            // 染色，玻璃最亮的地方使用，a 为 0 时不染色
 	float4 tint_low;        // 玻璃最暗的地方使用的颜色
 	float4 capture;         // 取景的画面左上角的物理像素，以及 1 / 它的大小
@@ -45,6 +46,9 @@ struct LiquidUniform {
 	float fill, fill_opacity, frosted, highlight; // 盖上的灰色，色调的程度，高光的强度
 	float lift, contrast, chroma;              // 高光怎样提亮：亮度加多少、乘多少，彩色乘多少
 	float prepared;                            // 清楚的画面是否已经换到 P3
+	float pressed;                             // 大于 0 时有按下的玻璃
+	float thickness, damping;                  // 大块的玻璃为 1，小块为 0；亮的地方再压暗多少
+	float _pad;
 };
 
 struct ViewIn {
@@ -96,6 +100,12 @@ struct ClipMask {
 	uint2 _pad;
 };
 
+struct BlendUniform {
+	float2 origin; // 后面的画面左上角的物理像素
+	float mode;
+	float _pad;
+};
+
 // MARK: ---Resources---
 #ifdef VERTEX
 cbuffer Screen : register(b0, space1) { ScreenUniform screen; };
@@ -117,7 +127,13 @@ cbuffer Frame : register(b0, space3) { FrameUniform frame; };
 #ifdef HAS_TEXTURE
 Texture2D<float4> image : register(t0, space2);
 SamplerState image_sampler : register(s0, space2);
-#ifdef FS_LIQUID
+#ifdef FS_BLEND
+Texture2D<float4> backdrop : register(t1, space2);
+SamplerState backdrop_sampler : register(s1, space2);
+StructuredBuffer<ClipMask> masks : register(t2, space2);
+StructuredBuffer<GradientData> gradients : register(t3, space2);
+cbuffer Blend : register(b1, space3) { BlendUniform blend; };
+#elif defined(FS_LIQUID)
 Texture2D<float4> blurred : register(t1, space2);
 SamplerState blurred_sampler : register(s1, space2);
 Texture2D<float4> frosted : register(t2, space2);
@@ -406,6 +422,22 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 }
 #endif
 
+#if defined(FS_LIQUID) || defined(FS_BLEND)
+float3 srgb_to_p3(float3 color) {
+	float3 light = srgb_to_linear(saturate(color));
+	return linear_to_srgb(saturate(float3(
+		dot(light, float3(0.8224621, 0.1775380, 0.0)), dot(light, float3(0.0331941, 0.9668058, 0.0)),
+		dot(light, float3(0.0170827, 0.0723974, 0.9105199)))));
+}
+
+float3 p3_to_srgb(float3 color) {
+	float3 wide = srgb_to_linear(saturate(color));
+	return linear_to_srgb(saturate(float3(
+		dot(wide, float3(1.2249401, -0.2249404, 0.0)), dot(wide, float3(-0.0420569, 1.0420571, 0.0)),
+		dot(wide, float3(-0.0196376, -0.0786361, 1.0982735)))));
+}
+#endif
+
 // 毛玻璃。macOS 在屏幕的 P3 色域中模糊和调整颜色，这里相同，最后再换回 sRGB。
 #ifdef FS_GLASS
 float4 main(float4 pos : SV_Position) : SV_Target0 {
@@ -434,42 +466,61 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 // 液态玻璃，参数和算法与 NSGlassEffectView 一致，数值由实测得到。三张画面依次为：清楚的、略微模糊的、磨砂的。
 // 清楚的一张可能还是 sRGB，其余已经换到 P3。
 #ifdef FS_LIQUID
-// 到圆角矩形的距离，里面为负数。几块靠近时平滑地连在一起。
-float liquid_distance(float2 p) {
-	float result = 1e6;
+// 把两块玻璃连在一起。xy 为距离增加的方向，z 为到边缘的距离，里面为负数。range 为开始靠拢的距离。
+// 边缘正对着时靠拢的范围最大，方向相同时为 0，所以重叠后不会比原来更大。
+float3 join_glass(float3 a, float3 b, float range) {
+	range *= 0.5 - 0.5 * dot(a.xy, b.xy) / max(length(a.xy) * length(b.xy), 0.0001);
+	range = max(range, 0.0001);
+	float difference = a.z - b.z, amount = max(range - abs(difference), 0.0) / range;
+	return float3(lerp(a.xy, b.xy, saturate(0.5 + 0.5 * difference / range)), min(a.z, b.z) - amount * amount * range * 0.25);
+}
+
+float3 liquid_distance(float2 p) {
+	float3 result = float3(0.0, 0.0, 1e6);
+	float tiny = 0.5 / liquid.pixels;
 	for (int i = 0; i < int(liquid.count); i++) {
-		float4 rect = liquid.rects[i];
-		float d = sd_rounded_box(p - rect.xy - rect.zw * 0.5, rect.zw * 0.5, liquid.radii[i]);
-		float h = max(liquid.smoothness - abs(result - d), 0.0) / max(liquid.smoothness, 0.0001);
-		result = min(result, d) - h * h * liquid.smoothness * 0.25;
+		float2 half_size = liquid.rects[i].zw * 0.5, q = p - liquid.rects[i].xy - half_size;
+		float4 radii = liquid.radii[i];
+		float3 shape = float3(
+			sd_rounded_box(q + float2(tiny, 0.0), half_size, radii) - sd_rounded_box(q - float2(tiny, 0.0), half_size, radii),
+			sd_rounded_box(q + float2(0.0, tiny), half_size, radii) - sd_rounded_box(q - float2(0.0, tiny), half_size, radii),
+			sd_rounded_box(q, half_size, radii));
+		if (i == 0) result = shape;
+		else result = join_glass(result, shape, liquid.smoothness);
 	}
 	return result;
 }
 
-float3 srgb_to_p3(float3 color) {
-	float3 light = srgb_to_linear(saturate(color));
-	return linear_to_srgb(saturate(float3(
-		dot(light, float3(0.8224621, 0.1775380, 0.0)), dot(light, float3(0.0331941, 0.9668058, 0.0)),
-		dot(light, float3(0.0170827, 0.0723974, 0.9105199)))));
-}
-
-float3 p3_to_srgb(float3 color) {
-	float3 wide = srgb_to_linear(saturate(color));
-	return linear_to_srgb(saturate(float3(
-		dot(wide, float3(1.2249401, -0.2249404, 0.0)), dot(wide, float3(-0.0420569, 1.0420571, 0.0)),
-		dot(wide, float3(-0.0196376, -0.0786361, 1.0982735)))));
+// 按下时的变化，依次为手指处的光和整体变亮多少。融合在一起的几块只改变按下的那一块，交界处平滑过渡。
+float2 press_light(float2 p) {
+	float distances[8], nearest = 1e6, total = 0.0;
+	float2 sum = float2(0.0, 0.0);
+	int i;
+	for (i = 0; i < int(liquid.count); i++) {
+		float4 rect = liquid.rects[i];
+		distances[i] = sd_rounded_box(p - rect.xy - rect.zw * 0.5, rect.zw * 0.5, liquid.radii[i]);
+		nearest = min(nearest, distances[i]);
+	}
+	for (i = 0; i < int(liquid.count); i++) {
+		float away = distances[i] - nearest, weight = 1.0 / (4.0 + away * away);
+		float4 press = liquid.press[i];
+		sum += weight * float2(press.z * saturate(1.0 - length(p - press.xy) / 80.0), press.w);
+		total += weight;
+	}
+	return sum / total;
 }
 
 float4 main(TextOut input) : SV_Target0 {
 	float2 pixel = input.pos.xy + frame.origin;
 	float2 p = pixel * frame.scale;
-	float outside = liquid_distance(p), tiny = 0.5 / liquid.pixels;
-	float coverage = saturate(0.5 - outside * liquid.pixels) * liquid.opacity * clip_coverage(input.pos.xy);
+	float3 edge_distance = liquid_distance(p);
+	float outside = edge_distance.z, sharpness = length(edge_distance.xy) * liquid.pixels; // 单独一块时为 1
+	// 细颈处的距离变化得慢，换算之后边缘才和别处一样清楚。
+	float border = liquid.count > 1.0 ? outside / clamp(sharpness, 0.3, 1.0) : outside;
+	float coverage = saturate(0.5 - border * liquid.pixels) * liquid.opacity * clip_coverage(input.pos.xy);
 	if (coverage <= 0.0) discard;
-	float2 slope = float2(
-		liquid_distance(p + float2(tiny, 0.0)) - liquid_distance(p - float2(tiny, 0.0)),
-		liquid_distance(p + float2(0.0, tiny)) - liquid_distance(p - float2(0.0, tiny)));
-	float2 normal = slope / max(length(slope), 0.0001); // 指向外面
+	// 指向外面。细颈处两边的方向互相抵消，长度小于 1，所以几乎没有折射和高光，与系统相同。
+	float2 normal = edge_distance.xy / max(length(edge_distance.xy), 0.0001) * (liquid.count > 1.0 ? min(sharpness, 1.0) : 1.0);
 	float depth = max(-outside, 0.0);
 
 	// 边缘像一圈圆形的透镜，离边缘越近，取的画面越靠里。
@@ -489,10 +540,12 @@ float4 main(TextOut input) : SV_Target0 {
 	// 只压缩亮度的范围，彩色的部分单独改变饱和度。
 	float light = dot(color, float3(0.2126, 0.7152, 0.0722)), curve = light;
 	if (liquid.dark > 0.0) {
-		curve = light * (0.785 + light * (0.0131 - light * 0.3506));
+		float small = light * (0.997 - 0.3966 * light), large = light * (0.845 - light * (0.16 + 0.24 * light));
+		curve = lerp(small, large, liquid.thickness) * (1.0 - liquid.damping * light);
 	} else if (liquid.dark == 0.0) {
-		float high = max(light * 2.0 - 1.0, 0.0);
-		curve = 0.0125 + light * 1.045 - high * high * 0.11 + liquid.frosted * 0.068 * (1.0 - light);
+		float high = max(light * 2.0 - 1.0, 0.0), small = light * (0.99 - 0.05 * light);
+		float large = 0.0125 + light * 1.045 - high * high * 0.11 + liquid.frosted * liquid.frosted * 0.068 * (1.0 - light);
+		curve = lerp(small, large, liquid.thickness);
 	}
 	float strength = liquid.saturation * pow(min(curve / max(light, 0.0001), 1.0), 0.7);
 	float level = lerp(liquid.black, liquid.white, curve);
@@ -502,6 +555,11 @@ float4 main(TextOut input) : SV_Target0 {
 	float shade = dot(color, float3(0.2126, 0.7152, 0.0722));
 	color = saturate(lerp(color, lerp(liquid.tint_low.rgb, liquid.tint.rgb, shade), liquid.tint.a));
 
+	if (liquid.pressed > 0.0) {
+		float2 press = press_light(p);
+		color = saturate(color + press.x * (1.0 - color) + press.y);
+	}
+
 	// 光从正上方和正下方照过来：最外面一圈很亮，再往里是淡淡的光晕，左右两侧没有。
 	float angle = 1.0 - acos(saturate(abs(normal.y))) / 1.5707963;
 	float halo = 1.0 - saturate(depth / 8.0), rim = saturate(saturate(1.3 - depth * 1.15) + 0.25 * halo * halo);
@@ -509,5 +567,90 @@ float4 main(TextOut input) : SV_Target0 {
 	float3 bright = gray * liquid.contrast + (color - gray) * liquid.chroma + liquid.lift;
 	color = saturate(color + (bright - color) * rim * angle * liquid.highlight);
 	return float4(p3_to_srgb(color), coverage);
+}
+#endif
+
+// 内阴影，使用 ViewIn：border_color 依次为横向、纵向的偏移和模糊的距离，画在边框以内。
+#ifdef FS_INNER_SHADOW
+float4 main(ViewOut input) : SV_Target0 {
+	float2 local_pos = input.shape.xy, half_size = input.shape.zw;
+	float coverage = clip_coverage(input.pos.xy);
+	float d = sd_rounded_box(local_pos, half_size, input.corner_radius) + input.border.x;
+	float aa = max(fwidth(d) * 0.5, 0.0001), blur = max(input.border_color.z, aa);
+	float hole = sd_rounded_box(local_pos - input.border_color.xy, half_size, input.corner_radius) + input.border.x;
+	float alpha = smoothstep(-blur, blur, hole) * (1.0 - smoothstep(-aa, aa, d));
+	return float4(input.color.rgb, input.color.a * alpha * input.border.y * coverage);
+}
+#endif
+
+// 混合模式。image 为自己的内容，backdrop 为后面的画面，都与像素一一对应，为预乘 Alpha。
+#ifdef FS_BLEND
+float blend_luma(float3 c) {
+	return dot(c, float3(0.3, 0.59, 0.11));
+}
+
+float3 blend_set_luma(float3 c, float light) {
+	c += light - blend_luma(c);
+	float low = min(c.r, min(c.g, c.b)), high = max(c.r, max(c.g, c.b));
+	if (low < 0.0) c = light + (c - light) * light / (light - low);
+	if (high > 1.0) c = light + (c - light) * (1.0 - light) / (high - light);
+	return c;
+}
+
+float blend_chroma(float3 c) {
+	return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+}
+
+// 灰色没有色相，保持灰色。
+float3 blend_set_chroma(float3 c, float chroma) {
+	float range = blend_chroma(c);
+	if (range < 0.006) return float3(0.0, 0.0, 0.0);
+	return (c - min(c.r, min(c.g, c.b))) * chroma / range;
+}
+
+float3 blend_hard(float3 back, float3 front) {
+	return lerp(2.0 * back * front, 1.0 - 2.0 * (1.0 - back) * (1.0 - front), step(float3(0.5, 0.5, 0.5), front));
+}
+
+// mode 与 BlendMode 相同。
+float3 blend_colors(int mode, float3 back, float3 front) {
+	switch (mode) {
+		case 1: return back * front;
+		case 2: return back + front - back * front;
+		case 3: return blend_hard(front, back);
+		case 4: return min(back, front);
+		case 5: return max(back, front);
+		case 6: return min(back / max(1.0 - front, 0.0001), 1.0);
+		case 7: return 1.0 - (1.0 - back) / max(front, 0.0001) - (1.0 - step(float3(0.0001, 0.0001, 0.0001), front)); // 可以小于 0，混合后再截断
+		case 8: return (1.0 - 2.0 * front) * back * back + 2.0 * back * front;
+		case 9: return blend_hard(back, front);
+		case 10: return abs(back - front);
+		case 11: return back + front - 2.0 * back * front;
+		case 12: return blend_set_luma(blend_set_chroma(front, blend_chroma(back)), blend_luma(back));
+		case 13: return blend_set_luma(blend_set_chroma(back, blend_chroma(front)), blend_luma(back));
+		case 14: return blend_set_luma(front, blend_luma(back));
+		case 15: return blend_set_luma(back, blend_luma(front));
+		case 16: return back + front - 1.0;
+		case 17: return back + front;
+	}
+	return front;
+}
+
+float4 main(float4 pos : SV_Position) : SV_Target0 {
+	float4 front = image.Load(int3(int2(pos.xy + frame.origin - frame.group_origin), 0));
+	float alpha = front.a * frame.opacity * clip_coverage(pos.xy);
+	if (alpha <= 0.0) discard;
+	front.rgb /= max(front.a, 0.0001);
+	float4 back = backdrop.Load(int3(int2(pos.xy + frame.origin - blend.origin), 0));
+	if (back.a <= 0.0) return float4(front.rgb, alpha);
+	back.rgb /= back.a;
+	// 系统在 P3 的数值上混合。
+	float3 below = srgb_to_p3(back.rgb);
+	float3 result = p3_to_srgb(lerp(below, blend_colors(int(blend.mode), below, srgb_to_p3(front.rgb)), alpha));
+	// 输出后还会按不透明度与画面混合，反推出颜色，让最后正好是 result。颜色超出范围时提高不透明度。
+	float3 change = result - back.rgb;
+	float3 needed = max(change / max(1.0 - back.rgb, 0.0001), -change / max(back.rgb, 0.0001));
+	alpha = saturate(max(alpha, max(needed.r, max(needed.g, needed.b))));
+	return float4(back.rgb + change / alpha, alpha);
 }
 #endif
