@@ -239,7 +239,7 @@ static bool has_background(const View *v) {
 
 // 完全透明的视图仍然响应点击，但不需要绘制。
 static bool is_invisible(const View *v) {
-	return v->opacity <= 0 || view_is_hidden(v);
+	return v->opacity <= 0 || view_is_hidden(v) || view_shows_nothing(v);
 }
 
 // 只显示一部分，需要画完之后再处理。
@@ -375,14 +375,18 @@ static SDL_FRect measure_bounds(View *view) {
 	} else if (!known || has_unknown_bounds(view)) {
 		bounds = unlimited_bounds;
 	} else if (view_has_transform(view)) {
-		SDL_FPoint corners[4], center = {view->x + view->width / 2, view->y + view->height / 2};
+		SDL_FPoint corners[4], anchor = view_get_anchor(view);
+		Transform transform = view_get_transform(view);
+		bool visible = true;
 		for (int i = 0; i < 4; i++) {
-			SDL_FPoint delta = view_to_parent_delta(view, (SDL_FPoint){
-				bounds.x + (i & 1 ? bounds.w : 0) - center.x, bounds.y + (i & 2 ? bounds.h : 0) - center.y
-			});
-			corners[i] = (SDL_FPoint){center.x + delta.x, center.y + delta.y};
+			SDL_FPoint point = {bounds.x + (i & 1 ? bounds.w : 0) - anchor.x, bounds.y + (i & 2 ? bounds.h : 0) - anchor.y};
+			visible &= transform_apply(&transform, point, &corners[i]);
+			corners[i] = (SDL_FPoint){anchor.x + corners[i].x, anchor.y + corners[i].y};
 		}
-		bounds = get_bounds(corners);
+		bounds = visible ? get_bounds(corners) : unlimited_bounds; // 有的部分在观看者身后
+	} else {
+		bounds.x += view->translation.x;
+		bounds.y += view->translation.y;
 	}
 	return view->internal.drawn_bounds = bounds;
 }
@@ -409,8 +413,8 @@ static bool draw_leaving(const View *view, ViewDrawContext *ctx) {
 
 // 依次绘制背景、自己的内容和子视图。ctx->opacity 已包含当前节点。
 static SDL_FPoint to_window(const ViewDrawContext *ctx, SDL_FPoint point) {
-	const SDL_FPoint *m = ctx->to_window;
-	return (SDL_FPoint){point.x * m[0].x + point.y * m[1].x + m[2].x, point.x * m[0].y + point.y * m[1].y + m[2].y};
+	transform_apply(&ctx->to_window, point, &point);
+	return point;
 }
 
 // 视图在当前画布中的像素，向外取整。
@@ -457,11 +461,12 @@ static void collect_glass(const View *view, SDL_FPoint offset, GlassGroup *group
 	offset = (SDL_FPoint){offset.x + shift.x - origin.x, offset.y + shift.y - origin.y};
 	for (const View *child = view->first_child; child; child = child->next_sibling) {
 		if (is_invisible(child) || is_separate(child)) continue;
+		SDL_FPoint moved = {offset.x + child->translation.x, offset.y + child->translation.y};
 		if (get_glass(child) && group->count < LIQUID_MAX_SHAPES) {
 			group->views[group->count] = child;
-			group->offsets[group->count++] = offset;
+			group->offsets[group->count++] = moved;
 		} else {
-			collect_glass(child, offset, group);
+			collect_glass(child, moved, group);
 		}
 	}
 }
@@ -669,22 +674,24 @@ static bool draw_body(const View *view, ViewDrawContext ctx) {
 	return !view_class->draw_above || view_class->draw_above(view, &ctx); // 固定不动，不随子视图滚动
 }
 
-static bool draw_transformed(const View *view, const ViewDrawContext *ctx, float opacity, bool body);
+// 怎样变换。magnification 为大约放大多少，决定离屏纹理的精细程度。
+typedef struct Projection {
+	Transform transform;
+	SDL_FPoint anchor; // 与 view 的 x、y 使用同一坐标
+	float magnification;
+} Projection;
+
+static bool draw_projected(const View *view, Projection projection, const ViewDrawContext *ctx, float opacity, bool body);
 
 static bool draw_contents(const View *view, ViewDrawContext ctx, Uint32 glass) {
 	if (glass && !draw_glass(view, ctx, glass)) return false;
 	const GlassEffect *effect = get_glass(view);
 	if (!effect || !effect->press.scale || !renderer_supports_liquid(ctx.renderer)) return draw_body(view, ctx);
-	// 玻璃的形状已经放大，内容跟着放大。这时外层的旋转和缩放已经处理过。
-	View *owner = (View *)view;
-	float rotation = view->rotation, scale_x = view->scale_x, scale_y = view->scale_y;
-	owner->rotation = 0;
-	owner->scale_x = owner->scale_y = 1 + effect->press.scale;
-	bool ok = draw_transformed(view, &ctx, ctx.opacity, true);
-	owner->rotation = rotation;
-	owner->scale_x = scale_x;
-	owner->scale_y = scale_y;
-	return ok;
+	// 玻璃的形状已经放大，内容跟着放大。
+	float scale = 1 + effect->press.scale;
+	return draw_projected(view, (Projection){
+		.transform = {.x = {scale, 0}, .y = {0, scale}}, .anchor = {view->x + view->width / 2, view->y + view->height / 2}, .magnification = scale
+	}, &ctx, ctx.opacity, true);
 }
 
 // 毛玻璃、阴影和内容。shadow 为假时，阴影已经由外层处理。
@@ -788,8 +795,8 @@ static bool draw_layers(const View *view, ViewDrawContext ctx) {
 
 // 离屏绘制的精细程度。放大时提高，文字和边缘保持清晰，缩小时降低以节省内存。
 // 只取 2 的整数次幂，动画过程中不必每帧重新生成字体。略微放大时仍用原尺寸，避免画面突然变化。
-static float get_raster_scale(const View *view, float pixel_scale) {
-	float scale = maxf(SDL_fabsf(view->scale_x), SDL_fabsf(view->scale_y)) / 1.2f;
+static float get_raster_scale(const View *view, float magnification, float pixel_scale) {
+	float scale = magnification / 1.2f;
 	float raster = 1;
 	while (raster < scale && raster < 4) raster *= 2;
 	while (raster / 2 >= scale && raster > 1 / 16.0f) raster /= 2;
@@ -799,41 +806,100 @@ static float get_raster_scale(const View *view, float pixel_scale) {
 	return raster;
 }
 
-// 先按没有旋转和缩放的样子画到离屏纹理，再把纹理贴到变换后的位置。body 为真时只包括毛玻璃以外的内容。
-static bool draw_transformed(const View *view, const ViewDrawContext *ctx, float opacity, bool body) {
+// 每边分成多少格。有透视时，每一格近似为没有透视，与准确的位置相差约 0.2 个像素，看不出来。
+enum { MAX_CELLS = 64 };
+
+static int get_cell_count(const Transform *transform, SDL_FRect rect, float scale) {
+	if (transform->tilt_x == 0 && transform->tilt_y == 0) return 1;
+	float nearest = 1e9f, farthest = 0;
+	for (int i = 0; i < 4; i++) {
+		float depth = transform_get_depth(transform, (SDL_FPoint){rect.x + (i & 1 ? rect.w : 0), rect.y + (i & 2 ? rect.h : 0)});
+		nearest = minf(nearest, depth);
+		farthest = maxf(farthest, depth);
+	}
+	nearest = maxf(nearest, 0.1f);
+	float length = maxf(rect.w, rect.h) * scale / nearest;
+	return SDL_clamp((int)SDL_ceilf(SDL_sqrtf(length * farthest * (farthest - nearest) / 0.8f) / nearest), 1, MAX_CELLS);
+}
+
+// 把整张离屏纹理贴到 rect 变换后的位置，rect 相对于 anchor。covered 返回占据的范围，都以逻辑单位表示。
+static bool add_projected_quad(RenderList *list, RenderGroup *group, const Projection *projection, SDL_FRect rect, SDL_FPoint snap,
+		float scale, float opacity, SDL_FRect *covered) {
+	static const int order[6][2] = {{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}};
+	int count = get_cell_count(&projection->transform, rect, scale);
+	group->first_vertex = list->vertex_count;
+	TextVertex *vertices = render_list_add_vertices(list, (Uint32)(count * count) * 6);
+	if (!vertices) return false;
+	struct { SDL_FPoint pos, uv; bool visible; } rows[2][MAX_CELLS + 1];
+	*covered = (SDL_FRect){.w = -1};
+	for (int y = 0; y <= count; y++) {
+		for (int x = 0; x <= count; x++) {
+			SDL_FPoint uv = {(float)x / (float)count, (float)y / (float)count}, pos;
+			bool visible = transform_apply(&projection->transform, (SDL_FPoint){rect.x + rect.w * uv.x, rect.y + rect.h * uv.y}, &pos);
+			pos = (SDL_FPoint){projection->anchor.x + pos.x + snap.x, projection->anchor.y + pos.y + snap.y};
+			rows[y & 1][x].pos = pos;
+			rows[y & 1][x].uv = uv;
+			rows[y & 1][x].visible = visible;
+			if (visible) *covered = unite_bounds(*covered, (SDL_FRect){pos.x, pos.y, 0, 0});
+		}
+		for (int x = 0; y > 0 && x < count; x++) {
+			int above = (y - 1) & 1;
+			// 在观看者身后的部分不画。
+			if (!rows[above][x].visible || !rows[above][x + 1].visible || !rows[!above][x].visible || !rows[!above][x + 1].visible) continue;
+			for (int i = 0; i < 6; i++) {
+				int row = order[i][1] ? !above : above, column = x + order[i][0];
+				*vertices++ = (TextVertex){.pos = rows[row][column].pos, .uv = rows[row][column].uv, .color = {1, 1, 1, opacity}};
+			}
+			group->vertex_count += 6;
+		}
+	}
+	list->vertex_count = group->first_vertex + group->vertex_count;
+	return true;
+}
+
+// 直角旋转和镜像时每个像素一一对应，对齐后与没有变换时一样清晰。返回需要移动多少。
+static SDL_FPoint get_snap(const Projection *projection, SDL_FPoint corner, float scale, float raster) {
+	const Transform *t = &projection->transform;
+	bool upright = t->x.y == 0 && t->y.x == 0, sideways = t->x.x == 0 && t->y.y == 0;
+	float width = SDL_fabsf(t->x.x) + SDL_fabsf(t->x.y), height = SDL_fabsf(t->y.x) + SDL_fabsf(t->y.y);
+	if (t->tilt_x != 0 || t->tilt_y != 0 || (!upright && !sideways) || width * scale != raster || height * scale != raster) return (SDL_FPoint){0};
+	SDL_FPoint pos;
+	transform_apply(t, corner, &pos);
+	pos = (SDL_FPoint){projection->anchor.x + pos.x, projection->anchor.y + pos.y};
+	return (SDL_FPoint){SDL_roundf(pos.x * scale) / scale - pos.x, SDL_roundf(pos.y * scale) / scale - pos.y};
+}
+
+// 先按没有变换的样子画到离屏纹理，再把纹理贴到变换后的位置。body 为真时只包括毛玻璃以外的内容。
+static bool draw_projected(const View *view, Projection projection, const ViewDrawContext *ctx, float opacity, bool body) {
+	const Transform *transform = &projection.transform;
 	SDL_Rect visible;
-	if (view->scale_x == 0 || view->scale_y == 0 || !SDL_GetRectIntersection(&ctx->clip, &ctx->limit, &visible)) return true;
+	SDL_FPoint point;
+	if (!SDL_GetRectIntersection(&ctx->clip, &ctx->limit, &visible)) return true;
+	if (!transform_invert(transform, transform->translation, &point)) return true; // 正好侧对着，看不见
+	SDL_FPoint *anchor = &projection.anchor;
+	anchor->x += ctx->offset_x;
+	anchor->y += ctx->offset_y;
 	ViewDrawContext inner = *ctx;
-	inner.scale *= get_raster_scale(view, ctx->scale);
+	inner.scale *= get_raster_scale(view, projection.magnification, ctx->scale);
 	inner.opacity = 1;
 	inner.mask = 0;
 	inner.transformed = true;
+	inner.to_window = transform_concat(&ctx->to_window, transform, *anchor);
 
-	// 可见区域反向换算到变换之前，只绘制这个范围。
-	SDL_FPoint center = {
-		view->x + ctx->offset_x + view->width / 2, view->y + ctx->offset_y + view->height / 2
-	};
-	// 先旋转和缩放，再按外层的方式换算到窗口。
-	const SDL_FPoint *outer = ctx->to_window, units[2] = {view_to_parent_delta(view, (SDL_FPoint){1, 0}), view_to_parent_delta(view, (SDL_FPoint){0, 1})};
-	for (int i = 0; i < 2; i++) {
-		inner.to_window[i] = (SDL_FPoint){units[i].x * outer[0].x + units[i].y * outer[1].x, units[i].x * outer[0].y + units[i].y * outer[1].y};
-	}
-	SDL_FPoint fixed = to_window(ctx, center); // 中心不动
-	inner.to_window[2] = (SDL_FPoint){
-		fixed.x - center.x * inner.to_window[0].x - center.y * inner.to_window[1].x,
-		fixed.y - center.x * inner.to_window[0].y - center.y * inner.to_window[1].y
-	};
+	// 可见区域反向换算到变换之前，只绘制这个范围。看得到平面的尽头时没有范围。
 	SDL_FPoint corners[4];
+	bool bounded = true;
 	for (int i = 0; i < 4; i++) {
-		SDL_FPoint delta = view_to_local_delta(view, (SDL_FPoint){
-			(float)(visible.x + (i & 1 ? visible.w : 0)) / ctx->scale - center.x,
-			(float)(visible.y + (i & 2 ? visible.h : 0)) / ctx->scale - center.y
-		});
-		corners[i] = (SDL_FPoint){(center.x + delta.x) * inner.scale, (center.y + delta.y) * inner.scale};
+		bounded &= transform_invert(transform, (SDL_FPoint){
+			(float)(visible.x + (i & 1 ? visible.w : 0)) / ctx->scale - anchor->x, (float)(visible.y + (i & 2 ? visible.h : 0)) / ctx->scale - anchor->y
+		}, &corners[i]);
+		corners[i] = (SDL_FPoint){(anchor->x + corners[i].x) * inner.scale, (anchor->y + corners[i].y) * inner.scale};
 	}
-	SDL_FRect area = get_bounds(corners);
+	SDL_FRect area = bounded ? get_bounds(corners) : unlimited_bounds;
 	const float half = MAX_LAYER_SIZE / 2;
-	SDL_FPoint middle = {SDL_roundf(center.x * inner.scale), SDL_roundf(center.y * inner.scale)};
+	SDL_FPoint middle = {
+		SDL_roundf((view->x + ctx->offset_x + view->width / 2) * inner.scale), SDL_roundf((view->y + ctx->offset_y + view->height / 2) * inner.scale)
+	};
 	float left = maxf(area.x, middle.x - half), right = minf(area.x + area.w, middle.x + half);
 	float top = maxf(area.y, middle.y - half), bottom = minf(area.y + area.h, middle.y + half);
 	if (left >= right || top >= bottom) return true; // 在屏幕以外。缩得很小时换算后的数值很大，不能直接转为整数
@@ -846,47 +912,31 @@ static bool draw_transformed(const View *view, const ViewDrawContext *ctx, float
 	if (!render_list_begin_group(list, info, ctx->clip, ctx->mask)) return false;
 	if (!(body ? draw_body(view, inner) : draw_layers(view, inner))) return false; // 出错后整个列表都会清空
 
-	Uint32 first = list->vertex_count;
-	TextVertex *vertices = render_list_add_vertices(list, 6);
-	if (!vertices) return false;
 	RenderGroup *group = &list->groups[list->current_group - 1];
-	group->first_vertex = first;
-	if (!SDL_RectEmpty(&group->bounds)) {
-		// 四周留出一圈透明像素，旋转后的边缘才是平滑的。
-		group->bounds.x--;
-		group->bounds.y--;
-		group->bounds.w += 2;
-		group->bounds.h += 2;
-	}
-	const int order[6] = {0, 1, 2, 2, 1, 3};
-	for (int i = 0; i < 4; i++) {
-		SDL_FPoint delta = view_to_parent_delta(view, (SDL_FPoint){
-			(float)(group->bounds.x + (i & 1 ? group->bounds.w : 0)) / inner.scale - center.x,
-			(float)(group->bounds.y + (i & 2 ? group->bounds.h : 0)) / inner.scale - center.y
-		});
-		corners[i] = (SDL_FPoint){center.x + delta.x, center.y + delta.y};
-	}
-	// 直角旋转和镜像时每个像素一一对应，对齐后与没有变换时一样清晰。
-	float cosine, sine;
-	view_get_rotation(view, &cosine, &sine);
-	if ((cosine == 0 || sine == 0) && SDL_fabsf(view->scale_x) * ctx->scale == inner.scale &&
-	    SDL_fabsf(view->scale_y) * ctx->scale == inner.scale) {
-		float dx = SDL_roundf(corners[0].x * ctx->scale) / ctx->scale - corners[0].x;
-		float dy = SDL_roundf(corners[0].y * ctx->scale) / ctx->scale - corners[0].y;
-		for (int i = 0; i < 4; i++) {
-			corners[i].x += dx;
-			corners[i].y += dy;
-		}
-	}
-	for (int i = 0; i < 6; i++) {
-		vertices[i] = (TextVertex){
-			.pos = corners[order[i]], .uv = {(float)(order[i] & 1), (float)(order[i] >> 1)}, .color = {1, 1, 1, opacity}
-		};
-	}
-	SDL_FRect covered = get_bounds(corners);
+	if (!SDL_RectEmpty(&group->bounds)) group->bounds = expand_rect(group->bounds, 1, 1); // 留出一圈透明像素，旋转后的边缘才是平滑的
+	SDL_FRect rect = {
+		(float)group->bounds.x / inner.scale - anchor->x, (float)group->bounds.y / inner.scale - anchor->y,
+		(float)group->bounds.w / inner.scale, (float)group->bounds.h / inner.scale
+	}, covered;
+	SDL_FPoint snap = get_snap(&projection, (SDL_FPoint){rect.x, rect.y}, ctx->scale, inner.scale);
+	if (!add_projected_quad(list, group, &projection, rect, snap, ctx->scale, opacity, &covered)) return false;
 	covered = (SDL_FRect){covered.x * ctx->scale, covered.y * ctx->scale, covered.w * ctx->scale, covered.h * ctx->scale};
 	render_list_end_group(list, &covered);
 	return true;
+}
+
+static bool draw_transformed(const View *view, const ViewDrawContext *ctx, float opacity) {
+	Projection projection = {
+		.transform = view_get_transform(view), .anchor = view_get_anchor(view), .magnification = maxf(SDL_fabsf(view->scale_x), SDL_fabsf(view->scale_y))
+	};
+	// 近处看起来更大，需要更精细。
+	float nearest = 1;
+	for (int i = 0; i < 4; i++) {
+		SDL_FPoint corner = {view->x + (i & 1 ? view->width : 0) - projection.anchor.x, view->y + (i & 2 ? view->height : 0) - projection.anchor.y};
+		nearest = minf(nearest, transform_get_depth(&projection.transform, corner));
+	}
+	projection.magnification /= maxf(nearest, 0.25f);
+	return draw_projected(view, projection, ctx, opacity, false);
 }
 
 // 先正常画到离屏纹理，再与后面的画面混合。
@@ -902,7 +952,7 @@ static bool draw_blended(const View *view, const ViewDrawContext *ctx, float opa
 	ViewDrawContext inner = *ctx;
 	inner.opacity = 1;
 	inner.mask = 0;
-	if (!(view_has_transform(view) ? draw_transformed(view, &inner, 1, false) : draw_layers(view, inner))) return false;
+	if (!(view_has_transform(view) ? draw_transformed(view, &inner, 1) : draw_layers(view, inner))) return false;
 	render_list_end_group(list, NULL);
 	// 画完之后才知道需要后面的哪一部分。
 	SDL_Rect region;
@@ -918,9 +968,15 @@ static bool draw_tree(const View *view, ViewDrawContext *ctx) {
 	const ViewClass *view_class = view_get_class(view);
 	if (view_class->get_opacity) own *= view_class->get_opacity(view);
 	float opacity = ctx->opacity * own;
-	if (opacity <= 0 || view->hidden || view->omitted) return true;
+	if (opacity <= 0 || view->hidden || view->omitted || view_shows_nothing(view)) return true;
+	ViewDrawContext moved = *ctx;
+	if (!view_has_transform(view)) { // 只有平移时不需要离屏纹理
+		moved.offset_x += view->translation.x;
+		moved.offset_y += view->translation.y;
+		ctx = &moved;
+	}
 	if (view->blend_mode && renderer_supports_blend(ctx->renderer)) return draw_blended(view, ctx, opacity);
-	if (view_has_transform(view)) return draw_transformed(view, ctx, opacity, false);
+	if (view_has_transform(view)) return draw_transformed(view, ctx, opacity);
 
 	ViewDrawContext inner = *ctx;
 	inner.opacity = opacity;
@@ -1003,7 +1059,7 @@ bool view_prepare_draw(View *root, Renderer *renderer) {
 		.dark = view_is_dark(root)
 	};
 	ctx.limit = ctx.clip;
-	ctx.to_window[0].x = ctx.to_window[1].y = ctx.scale;
+	ctx.to_window.x.x = ctx.to_window.y.y = ctx.scale;
 	if (renderer->window) SDL_GetWindowSizeInPixels(renderer->window, &ctx.limit.w, &ctx.limit.h);
 	renderer_reset_list(renderer);
 	renderer->text_input.wanted = false;

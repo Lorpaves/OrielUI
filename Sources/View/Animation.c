@@ -93,7 +93,7 @@ float animation_get_progress(Animation animation, double seconds) {
 enum { GRADIENT_POINTS = GRADIENT_TYPE_COUNT, GRADIENT_GEOMETRY = GRADIENT_POINTS + GRADIENT_TYPE_COUNT * 4 + GRADIENT_MAX_STOPS, GRADIENT_FLOATS = GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS * 4 };
 enum { MAX_GRADIENTS = 4 }; // 背景和 mask_gradient，以及视图自己登记的 2 个
 enum { FILTER_FLOATS = 14, EXTRA_FLOATS = GRADIENT_FLOATS + FILTER_FLOATS }; // 见 track_extras
-enum { MAX_FIELDS = 48 + FILTER_FLOATS + MAX_GRADIENTS * (GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS), MAX_FLOATS = 108 + FILTER_FLOATS + MAX_GRADIENTS * GRADIENT_FLOATS };
+enum { MAX_FIELDS = 55 + FILTER_FLOATS + MAX_GRADIENTS * (GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS), MAX_FLOATS = 115 + FILTER_FLOATS + MAX_GRADIENTS * GRADIENT_FLOATS };
 
 typedef struct AnimatableField {
 	float *number;
@@ -126,10 +126,12 @@ struct AnimatableList {
 	// 视图的背景拆成颜色和渐变，变化之后再写回去。不是这种背景时，颜色为透明，渐变为 NULL。
 	SDL_Color background_color;
 	const Gradient *background_gradient;
+	float closeness; // perspective 的倒数，没有透视时为 0，与 CALayer 的 m34 一样变化。直接改变距离会经过眼前
 };
 
 // 前几项的位置固定，其余按登记的顺序。
-enum { FIELD_X, FIELD_Y, FIELD_WIDTH, FIELD_HEIGHT, GEOMETRY_SIZE, FIELD_ROTATION = GEOMETRY_SIZE, FIELD_SCALE_X, FIELD_SCALE_Y, FIELD_OPACITY };
+enum { FIELD_X, FIELD_Y, FIELD_WIDTH, FIELD_HEIGHT, GEOMETRY_SIZE, FIELD_ROTATION = GEOMETRY_SIZE, FIELD_SCALE_X, FIELD_SCALE_Y, FIELD_OPACITY,
+	FIELD_ROTATION_X, FIELD_ROTATION_Y, FIELD_TRANSLATION_X, FIELD_TRANSLATION_Y, FIELD_ANCHOR_X, FIELD_ANCHOR_Y, FIELD_CLOSENESS };
 
 static void add_field(AnimatableList *list, AnimatableField field) {
 	int size = field.color ? 4 : 1;
@@ -217,6 +219,10 @@ static void apply_background(View *view, const AnimatableList *list) {
 	else if (view->background.type == BACKGROUND_COLOR) view->background.color = list->background_color;
 }
 
+static float get_inverse(float value) {
+	return value > 0 ? 1 / value : 0;
+}
+
 static void list_fields(View *view, AnimatableList *list) {
 	list->count = list->size = list->gradient_count = 0;
 	list->animator = view->internal.animator;
@@ -229,6 +235,14 @@ static void list_fields(View *view, AnimatableList *list) {
 	animatable_add_number(list, &view->scale_x);
 	animatable_add_number(list, &view->scale_y);
 	add_positive(list, &view->opacity);
+	animatable_add_number(list, &view->rotation_x);
+	animatable_add_number(list, &view->rotation_y);
+	animatable_add_number(list, &view->translation.x);
+	animatable_add_number(list, &view->translation.y);
+	animatable_add_number(list, &view->anchor_point.x);
+	animatable_add_number(list, &view->anchor_point.y);
+	list->closeness = get_inverse(view->perspective);
+	add_positive(list, &list->closeness);
 	add_positive(list, &view->corner_radius.top_left);
 	add_positive(list, &view->corner_radius.top_right);
 	add_positive(list, &view->corner_radius.bottom_left);
@@ -410,6 +424,7 @@ struct ViewAnimator {
 
 	SDL_FPoint shift;
 	Background background; // 显示期间保存视图中的值
+	float perspective;     // 同上
 	FilterEffect filter;   // 显示期间，现在的滤镜
 	float *residual; // 当前的差距
 	float *target;   // 上次的值，位置相对于父视图
@@ -1058,6 +1073,8 @@ static void present_view(View *view, SDL_FPoint shift) {
 			}
 			animator->background = view->background;
 			apply_background(view, &list);
+			animator->perspective = view->perspective;
+			view->perspective = get_inverse(list.closeness);
 			if (list.extras) animator->filter = list.filter;
 			view->x += shift.x;
 			view->y += shift.y;
@@ -1089,6 +1106,7 @@ static void restore_view(View *view) {
 				saved += field->color ? 4 : 1;
 			}
 			view->background = animator->background;
+			view->perspective = animator->perspective;
 			animator->presented = false;
 		}
 		for (View *child = animator->first_leaving; child; child = child->next_sibling) restore_view(child);
@@ -1152,6 +1170,13 @@ const View *animation_get_shown(const View *view, View *shown) {
 	shown->rotation = get_shown_value(animator, FIELD_ROTATION, view->rotation);
 	shown->scale_x = get_shown_value(animator, FIELD_SCALE_X, view->scale_x);
 	shown->scale_y = get_shown_value(animator, FIELD_SCALE_Y, view->scale_y);
+	shown->rotation_x = get_shown_value(animator, FIELD_ROTATION_X, view->rotation_x);
+	shown->rotation_y = get_shown_value(animator, FIELD_ROTATION_Y, view->rotation_y);
+	shown->translation.x = get_shown_value(animator, FIELD_TRANSLATION_X, view->translation.x);
+	shown->translation.y = get_shown_value(animator, FIELD_TRANSLATION_Y, view->translation.y);
+	shown->anchor_point.x = get_shown_value(animator, FIELD_ANCHOR_X, view->anchor_point.x);
+	shown->anchor_point.y = get_shown_value(animator, FIELD_ANCHOR_Y, view->anchor_point.y);
+	shown->perspective = get_inverse(get_shown_value(animator, FIELD_CLOSENESS, get_inverse(view->perspective)));
 	return shown;
 }
 

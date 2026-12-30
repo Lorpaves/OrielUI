@@ -13,7 +13,7 @@
 //	view_add_subview(card, detail);                   // 按 transition 出现
 //	animation_end();                                  // }
 //
-// 能变化的有位置、大小、背景的颜色和渐变、mask_gradient、滤镜、圆角、透明度、旋转、缩放、阴影、边框、文字颜色、字号、粗细和图片，
+// 能变化的有位置、大小、背景的颜色和渐变、mask_gradient、滤镜、圆角、透明度、旋转、缩放、平移、透视、阴影、边框、文字颜色、字号、粗细和图片，
 // 包括重新 view_layout 后其他视图随之改变的位置和大小。背景可以在渐变和纯色之间变化，图片切换时淡入淡出。视图中的值立即变为最终的值，变化的只是显示。
 typedef struct View View;
 typedef struct ViewAnimator ViewAnimator;
@@ -103,7 +103,7 @@ void animation_present(View *root); // 换成当前显示的值，绘制后用 a
 void animation_restore(View *root);
 bool animation_update(View *view, Uint64 now, Uint64 *next);
 bool animation_run_completions(void);
-// 动画途中 view 显示的样子，没有动画时返回 view。只包括位置、大小、旋转和缩放，保存在 shown。
+// 动画途中 view 显示的样子，没有动画时返回 view。只包括位置、大小和变换，保存在 shown。
 const View *animation_get_shown(const View *view, View *shown);
 bool animation_has_state(const View *view); // 正在使用动画。没有时不会调用 animatable
 bool animation_is_active(const View *view); // 自己正在变化，或者有子视图正在消失

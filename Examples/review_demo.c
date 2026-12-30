@@ -1261,6 +1261,87 @@ static void create_filter(ReviewDemo *review) {
 	show_card_filter(review);
 }
 
+// MARK: ---16 三维变换---
+enum { FLIP_FRONT, FLIP_BACK, TILT_CARD, GHOST_BOX, ANCHOR_BOX = GHOST_BOX + 4 }; // 在 boxes 中的位置，后两种各有四个
+
+static void SDLCALL flip_card(GestureRecognizer *tap) {
+	ReviewDemo *review = tap->userdata;
+	review->changed = !review->changed;
+	animation_begin(&review->stage, ANIMATION_SPRING(0.7f, 0.25f));
+	review->boxes[FLIP_FRONT].rotation_y = review->changed ? 180 : 0;
+	review->boxes[FLIP_BACK].rotation_y = review->changed ? 360 : 180;
+	animation_end();
+}
+
+// 指针在哪边，哪边就向里倾斜，离开后恢复。
+static void SDLCALL tilt_card(GestureRecognizer *hover) {
+	View *card = hover->view;
+	bool inside = hover->state != GESTURE_ENDED;
+	animation_begin(card, ANIMATION_SPRING(0.35f, 0.1f));
+	card->rotation_y = inside ? ((hover->location.x - card->x) / card->width - 0.5f) * 40 : 0;
+	card->rotation_x = inside ? (0.5f - (hover->location.y - card->y) / card->height) * 40 : 0;
+	animation_end();
+}
+
+static void SDLCALL turn_anchors(Button *button) {
+	ReviewDemo *review = button->userdata;
+	review->step = !review->step;
+	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
+	for (int i = 0; i < 3; i++) review->boxes[ANCHOR_BOX + i].rotation = review->step ? 30 : 0;
+	View *moved = &review->boxes[ANCHOR_BOX + 3];
+	moved->translation = review->step ? (SDL_FPoint){0, -40} : (SDL_FPoint){0};
+	animation_end();
+}
+
+static void SDLCALL cycle_perspective(Button *button) {
+	static const float distances[] = {600, 250, 0};
+	static char *const titles[] = {"透视：600", "透视：250", "透视：没有"};
+	ReviewDemo *review = button->userdata;
+	review->clicks = (review->clicks + 1) % 3;
+	animation_begin(&review->stage, ANIMATION_SMOOTH);
+	for (int i = FLIP_FRONT; i <= TILT_CARD; i++) review->boxes[i].perspective = distances[review->clicks];
+	animation_end();
+	button->label.text = titles[review->clicks];
+	view_set_needs_layout(&button->base);
+	*review->layout_dirty = true;
+}
+
+static void create_transform(ReviewDemo *review) {
+	static const Gradient warm = {.end = {1, 1}, .stop_count = 2, .stops = {{.color = {255, 120, 60, 255}}, {.color = {240, 50, 120, 255}}}};
+	static const Gradient cool = {.end = {1, 1}, .stop_count = 2, .stops = {{.color = {40, 150, 255, 255}}, {.color = {100, 70, 230, 255}}}};
+	const SDL_Color white = {255, 255, 255, 255};
+	View *card[3];
+	for (int i = 0; i < 3; i++) {
+		card[i] = add_box(review, (SDL_FRect){i == TILT_CARD ? 235 : 25, 20, 180, 190}, 20, (SDL_Color){0});
+		card[i]->background = background_gradient(i == FLIP_BACK ? &cool : &warm);
+		card[i]->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 14, .offset_y = 6, .opacity = 0.3f};
+	}
+	static char *const titles[] = {"正面 ♠", "背面 ♥", "移动指针"};
+	for (int i = 0; i < 3; i++) view_add_subview(card[i], &create_text(review, titles[i], 28, white)->base);
+	card[FLIP_BACK]->rotation_y = 180;
+	card[FLIP_FRONT]->double_sided = card[FLIP_BACK]->double_sided = false;
+	view_add_tap_gesture(card[FLIP_FRONT], flip_card)->userdata = review;
+	view_add_tap_gesture(card[FLIP_BACK], flip_card)->userdata = review;
+	view_add_hover_gesture(card[TILT_CARD], tilt_card);
+	add_caption(review, "点一下翻面", 80, 226);
+	add_caption(review, "跟着指针倾斜", 283, 226);
+
+	static char *const names[] = {"绕中心", "绕左上角", "绕底边中点", "平移"};
+	const SDL_FPoint anchors[] = {{0.5f, 0.5f}, {0, 0}, {0.5f, 1}, {0.5f, 0.5f}};
+	for (int i = 0; i < 4; i++) add_box(review, (SDL_FRect){(float)i * 110 + 25, 290, 60, 60}, 10, COLOR_FILL); // 原来的位置
+	for (int i = 0; i < 4; i++) {
+		View *box = add_box(review, (SDL_FRect){(float)i * 110 + 25, 290, 60, 60}, 10, (SDL_Color){0});
+		box->background = background_gradient(&cool);
+		box->anchor_point = anchors[i];
+		add_caption(review, names[i], (float)i * 110 + 25, 380);
+	}
+	add_control(review, "旋转和平移", turn_anchors);
+	add_control(review, "", cycle_perspective);
+	add_control(review, "慢放：关", toggle_slow);
+	review->clicks = 2; // 从第一种距离开始
+	cycle_perspective(&review->controls[1]);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -1292,7 +1373,9 @@ static const ReviewPage pages[] = {
 	{"mask", "渐变遮罩", "操作：点“遮罩”看变化，再上下滚动列表，左右滑动彩色的卡片。",
 		"应看到：图形慢慢变透明，露出后面的底色。列表边缘淡出，滚到头时恢复，标题和滚动条始终清楚。", create_mask},
 	{"filter", "滤镜", "操作：点“大卡片”依次切换，再点卡片里的按钮。",
-		"应看到：卡片连同文字、按钮和阴影一起平滑地变化。下面八个分别只用一种滤镜。", create_filter}
+		"应看到：卡片连同文字、按钮和阴影一起平滑地变化。下面八个分别只用一种滤镜。", create_filter},
+	{"transform", "三维变换", "操作：点左边的卡片，在右边的卡片上移动指针，再点下面的按钮。",
+		"应看到：翻面时近的一边更大，正反两面不会同时出现。小方块绕各自的位置旋转，灰色是原来的位置。", create_transform}
 };
 
 static void show_page(ReviewDemo *review, int page) {

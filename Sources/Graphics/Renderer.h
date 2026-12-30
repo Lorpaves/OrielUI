@@ -130,7 +130,7 @@ typedef struct {
 
 	Uint32 begin, end;       // 组内命令的范围，紧跟在对应的 DRAW_GROUP 之后
 	Uint32 parent;           // 外层组，编号从 1 开始，0 表示没有
-	Uint32 first_vertex;     // transformed 时共 6 个顶点
+	Uint32 first_vertex, vertex_count; // transformed 时使用，有透视时由许多小格组成
 	SDL_Rect bounds;         // 组内全部绘制的范围，单位为物理像素
 	SDL_Rect region;         // 纹理实际覆盖的范围，即 bounds 在窗口内的部分。有阴影时四周多出 blur.margin
 	GroupShadow shadow;

@@ -18,6 +18,7 @@
 #include "test_math.h"
 #include "test_mask.h"
 #include "test_filter.h"
+#include "test_transform.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -163,4 +164,9 @@ void test(){
 	test_filter_matrix();
 	test_filter_draw();
 	test_filter_animation();
+	test_transform_matrix();
+	test_view_translation();
+	test_view_anchor();
+	test_view_perspective();
+	test_transform_animation();
 }

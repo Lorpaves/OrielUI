@@ -275,7 +275,7 @@ static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch)
 		texture.sampler = r->image_sampler;
 	} else if (group) {
 		texture.texture = r->pages[group->page - 1].result;
-		vertices = group->transformed ? 6 : 3;
+		vertices = group->transformed ? group->vertex_count : 3;
 	}
 	DrawKind kind = batch.kind;
 	if (group && group->transformed) {

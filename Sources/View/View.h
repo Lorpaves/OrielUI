@@ -8,6 +8,7 @@
 #include "Graphics/Filter.h"
 #include "Responder.h"
 #include "Graphics/SystemColor.h"
+#include "Graphics/Transform.h"
 #include "ViewClass.h"
 #include <stddef.h>
 
@@ -42,8 +43,7 @@ struct ViewDrawContext {
 	bool transformed; // 位于旋转或缩放过的视图之内
 	bool dark;        // 当前视图为深色外观，用 color_resolve 换算动态颜色。view_draw_* 会自动处理
 	Uint32 mask;    // 圆角裁剪，指向 RenderList.clips，0 表示没有
-	// 现在的坐标怎样换算到窗口中的物理像素，依次为 x、y 方向的单位向量和原点。旋转和缩放过的视图中，毛玻璃按它取景。
-	SDL_FPoint to_window[3];
+	Transform to_window; // 现在的坐标怎样换算到窗口中的物理像素。旋转和缩放过的视图中，毛玻璃按它取景
 };
 
 typedef enum SizingRule {
@@ -167,9 +167,19 @@ typedef struct View {
 	// 模糊整个视图，标准差，逻辑单位，默认为 0。相当于在 content_filters 中加上 FILTER_BLUR，可以同时使用。
 	// 只模糊后面的画面时使用 background_material。
 	float blur_radius;
-	// 以中心为原点旋转和缩放，包括全部子视图。只影响显示，不影响布局。
-	float rotation;         // 顺时针角度
-	float scale_x, scale_y; // view_init 默认设为 1，负数为镜像
+
+	// MARK: ---变换---
+	// 包括全部子视图，只影响显示和点击的位置，不影响布局。与 CALayer 的 transform 相同，以 anchor_point 为原点，
+	// 先缩放，再依次绕 x、y、z 轴旋转，最后平移。里面的视图不会超出这个平面，也不会互相穿过。
+	SDL_FPoint anchor_point; // 相对于视图的大小，(0, 0) 为左上角，view_init 默认设为中心 (0.5, 0.5)。改变它不会移动视图
+	float scale_x, scale_y;  // view_init 默认设为 1，负数为镜像
+	float rotation;          // 顺时针角度，即绕 z 轴
+	float rotation_x, rotation_y; // 绕横轴和竖轴的角度。为正时分别为下边和左边靠近观看者
+	SDL_FPoint translation;  // 只有平移时，与直接改变位置一样清晰，不需要多画
+	// 观看者到视图的距离，近大远小，越小越明显，一般为 300–1000。相当于 transform.m34 为 -1 / perspective。
+	// 默认为 0，没有透视，绕 x、y 轴旋转时只是变窄。
+	float perspective;
+	bool double_sided;       // 背对着观看者时是否显示，view_init 默认开启。做成有两面的卡片时，两面都关闭
 
 	// MARK: ---动画---
 	// 设置后，自己和子视图的每次变化都带动画，不需要 animation_begin。窗口大小改变时直接跟随。

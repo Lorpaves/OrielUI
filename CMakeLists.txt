@@ -38,6 +38,7 @@ add_library(
 	Sources/Graphics/RenderFrame.c
 	Sources/Graphics/Renderer.c
 	Sources/Graphics/SystemColor.c
+	Sources/Graphics/Transform.c
 	Sources/View/Animation.c
 	Sources/View/Responder.c
 	Sources/View/ImageDraw.c
@@ -47,6 +48,7 @@ add_library(
 	Sources/View/ViewDraw.c
 	Sources/View/ViewEvent.c
 	Sources/View/ViewLayout.c
+	Sources/View/ViewTransform.c
 	Sources/Controls/AttributedLabel.c
 	Sources/Controls/Button.c
 	Sources/Controls/GlassEffectView.c

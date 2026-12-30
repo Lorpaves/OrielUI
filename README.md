@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform
 ```
 
 ## 目录
@@ -60,7 +60,8 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 | 文件 | 用途 |
 | --- | --- |
-| `View` | 视图的属性、父子关系、旋转和缩放 |
+| `View` | 视图的属性、父子关系 |
+| `ViewTransform` | 旋转、缩放、平移和透视，以及视图之间的坐标换算 |
 | `ViewClass.h` | 一种视图怎样计算大小、排列子视图、绘制和更新，由同一种控件共用一份 |
 | `ViewLayout` | 计算大小和位置 |
 | `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。第一响应者、按键、文字和 Tab 切换 |
@@ -87,6 +88,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |
 | `SystemColor` | 随浅色、深色外观变化的颜色，与 `NSColor` 相同 |
 | `BlendMode` | 与后面的画面混合的方式 |
+| `Transform` | 平面在三维空间中旋转之后的位置，与 `CATransform3D` 相同。只有计算 |
 | `Path` | 直线和曲线组成的图形，可以读取 SVG 的路径 |
 | `ImageLoader` | 读取图片文件 |
 | `ImageSlices` | 图片的九宫格和平铺 |

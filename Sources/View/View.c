@@ -35,7 +35,7 @@ void view_init(View *view) {
 	if (!view) { return; }
 	*view = (View){
 		.opacity = 1.0f,
-		.scale_x = 1.0f, .scale_y = 1.0f,
+		.scale_x = 1.0f, .scale_y = 1.0f, .anchor_point = {0.5f, 0.5f}, .double_sided = true,
 		.shows_focus_ring = true, .user_interaction_enabled = true,
 		.transition = TRANSITION_OPACITY
 	};
@@ -214,54 +214,6 @@ static int get_subviews_count(View *view) {
 	return num_of_subviews;
 }
 
-// MARK: ---Transform---
-bool view_has_transform(const View *v) {
-	return SDL_fmodf(v->rotation, 360) != 0 || v->scale_x != 1 || v->scale_y != 1;
-}
-
-// 直角使用精确值，避免微小的误差让画面变模糊。
-void view_get_rotation(const View *v, float *cosine, float *sine) {
-	float quarter = SDL_fmodf(v->rotation, 360) / 90;
-	if (quarter == SDL_floorf(quarter)) {
-		static const float cosines[4] = {1, 0, -1, 0}, sines[4] = {0, 1, 0, -1};
-		int index = ((int)quarter % 4 + 4) % 4;
-		*cosine = cosines[index];
-		*sine = sines[index];
-		return;
-	}
-	float radians = v->rotation * SDL_PI_F / 180;
-	*cosine = SDL_cosf(radians);
-	*sine = SDL_sinf(radians);
-}
-
-SDL_FPoint view_to_parent_delta(const View *v, SDL_FPoint delta) {
-	float cosine, sine;
-	view_get_rotation(v, &cosine, &sine);
-	float x = delta.x * v->scale_x, y = delta.y * v->scale_y;
-	return (SDL_FPoint){x * cosine - y * sine, x * sine + y * cosine};
-}
-
-SDL_FPoint view_to_local_delta(const View *view, SDL_FPoint delta) {
-	View shown;
-	const View *v = animation_get_shown(view, &shown);
-	if (!view_has_transform(v) || v->scale_x == 0 || v->scale_y == 0) return delta;
-	float cosine, sine;
-	view_get_rotation(v, &cosine, &sine);
-	return (SDL_FPoint){
-		(delta.x * cosine + delta.y * sine) / v->scale_x,
-		(delta.y * cosine - delta.x * sine) / v->scale_y
-	};
-}
-
-SDL_FPoint view_to_local(const View *view, SDL_FPoint point) {
-	// 动画途中以看到的位置为准，再换算成视图中的坐标。
-	View shown;
-	const View *v = animation_get_shown(view, &shown);
-	SDL_FPoint center = {v->x + v->width / 2, v->y + v->height / 2};
-	SDL_FPoint delta = view_to_local_delta(view, (SDL_FPoint){point.x - center.x, point.y - center.y});
-	return (SDL_FPoint){center.x + delta.x + view->x - v->x, center.y + delta.y + view->y - v->y};
-}
-
 // MARK: ---Scroll---
 // 由内到外滚动每一层。没有考虑中间的旋转和缩放。
 void view_scroll_rect_to_visible(const View *view, SDL_FRect rect) {
@@ -319,29 +271,9 @@ View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point) {
 	return view;
 }
 
-SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point) {
-	for (; view; view = view->parent) {
-		SDL_FPoint center = {view->x + view->width / 2, view->y + view->height / 2};
-		SDL_FPoint delta = view_to_parent_delta(view, (SDL_FPoint){point.x - center.x, point.y - center.y}), shift = view->shift;
-		point = (SDL_FPoint){center.x + delta.x + shift.x, center.y + delta.y + shift.y};
-		if (!view->parent) continue;
-		point.x -= view->parent->bounds_origin.x;
-		point.y -= view->parent->bounds_origin.y;
-	}
-	return point;
-}
-
-SDL_FPoint view_convert_from_root(const View *view, SDL_FPoint point) {
-	if (view->parent) {
-		point = view_convert_from_root(view->parent, point);
-		SDL_FPoint origin = view->parent->bounds_origin, shift = view->shift;
-		point = (SDL_FPoint){point.x + origin.x - shift.x, point.y + origin.y - shift.y};
-	}
-	return view_to_local(view, point);
-}
-
 View *view_hit_test(View *view, SDL_FPoint point) {
-	if (view_is_hidden(view) || !view->user_interaction_enabled) return NULL;
+	View shown;
+	if (view_is_hidden(view) || !view->user_interaction_enabled || view_shows_nothing(animation_get_shown(view, &shown))) return NULL;
 	SDL_FPoint shift = view->shift;
 	point = view_to_local(view, (SDL_FPoint){point.x - shift.x, point.y - shift.y});
 	bool custom = view->responder && view->responder->hit_test;
