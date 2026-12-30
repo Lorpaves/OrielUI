@@ -632,13 +632,17 @@ static void SDLCALL cycle_appearance(Button *button) {
 	animation_end();
 }
 
-static void add_field(ReviewDemo *review, int index, float x, float y, const char *text) {
+static void place_field(ReviewDemo *review, View *parent, int index, float x, float y, const char *text) {
 	TextField *field = &review->fields[index];
 	text_field_init(field, text);
 	field->placeholder = "提示文字";
 	field->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
 	field->base.width = 205;
-	place(review, &review->stage, &field->base, x, y);
+	place(review, parent, &field->base, x, y);
+}
+
+static void add_field(ReviewDemo *review, int index, float x, float y, const char *text) {
+	place_field(review, &review->stage, index, x, y, text);
 }
 
 static void create_dark(ReviewDemo *review) {
@@ -2533,6 +2537,125 @@ static void create_commands(ReviewDemo *review) {
 	add_info(review, 0, 392);
 }
 
+// MARK: ---松开按键和修饰键---
+enum { MODIFIER_COUNT = 8, ROLLER_SIZE = 44, FIELD_HEIGHT = 200 };
+#ifdef SDL_PLATFORM_APPLE
+static const SDL_Keymod shown_modifiers[MODIFIER_COUNT] = {SDL_KMOD_CAPS, SDL_KMOD_LSHIFT, SDL_KMOD_LCTRL, SDL_KMOD_LALT, SDL_KMOD_LGUI, SDL_KMOD_RGUI, SDL_KMOD_RALT, SDL_KMOD_RSHIFT};
+static char *const modifier_names[MODIFIER_COUNT] = {"⇪", "左 ⇧", "左 ⌃", "左 ⌥", "左 ⌘", "右 ⌘", "右 ⌥", "右 ⇧"};
+#else
+static const SDL_Keymod shown_modifiers[MODIFIER_COUNT] = {SDL_KMOD_CAPS, SDL_KMOD_LSHIFT, SDL_KMOD_LCTRL, SDL_KMOD_LGUI, SDL_KMOD_LALT, SDL_KMOD_RALT, SDL_KMOD_RCTRL, SDL_KMOD_RSHIFT};
+static char *const modifier_names[MODIFIER_COUNT] = {"Caps", "左 Shift", "左 Ctrl", "左 Win", "左 Alt", "右 Alt", "右 Ctrl", "右 Shift"};
+#endif
+
+// 左、右、上、下按住的时间，0 为没有按住。boxes 依次为底板、场地、小球和键帽。
+static struct { Uint64 held[4], time; bool fast; } arrows;
+
+static int find_arrow(SDL_Keycode key) {
+	static const SDL_Keycode keys[] = {SDLK_LEFT, SDLK_RIGHT, SDLK_UP, SDLK_DOWN};
+	for (int i = 0; i < 4; i++) {
+		if (keys[i] == key) return i;
+	}
+	return -1;
+}
+
+static bool SDLCALL hold_arrow(View *view, const KeyPress *press) {
+	int index = find_arrow(press->key);
+	if (index < 0) return false;
+	if (!arrows.held[index]) arrows.held[index] = press->timestamp;
+	view_set_needs_display(view);
+	return true;
+}
+
+static bool SDLCALL release_arrow(View *view, const KeyPress *press) {
+	static const char *const names[] = {"←", "→", "↑", "↓"};
+	(void)view;
+	int index = find_arrow(press->key);
+	if (index < 0 || !arrows.held[index]) return false;
+	SDL_snprintf(current->info_text, sizeof current->info_text, "松开了 %s，按住了 %.2f 秒", names[index], (double)(press->timestamp - arrows.held[index]) / SDL_NS_PER_SECOND);
+	update_info(current);
+	arrows.held[index] = 0;
+	return true;
+}
+
+// 松开时会发送给别的视图，所以现在就停下。
+static void SDLCALL field_focus_changed(View *view) {
+	if (!view->is_first_responder) SDL_zeroa(arrows.held);
+}
+
+static bool SDLCALL focus_field(View *view, Touch *touch) {
+	(void)touch;
+	return view_become_first_responder(view);
+}
+
+static bool SDLCALL roll_ball(View *view, Uint64 now, Uint64 *next) {
+	float x = (float)(!!arrows.held[1] - !!arrows.held[0]), y = (float)(!!arrows.held[3] - !!arrows.held[2]);
+	float passed = arrows.time ? SDL_min((float)(now - arrows.time) / SDL_NS_PER_SECOND, 0.05f) : 0;
+	arrows.time = x != 0 || y != 0 ? now : 0;
+	if (!arrows.time) return false;
+	view_request_update(next, now);
+	SDL_FPoint *moved = &current->boxes[2].transform.translation;
+	float distance = passed * (arrows.fast ? 600 : 220), right = (view->width - ROLLER_SIZE) / 2, bottom = (view->height - ROLLER_SIZE) / 2;
+	moved->x = SDL_clamp(moved->x + x * distance, -right, right);
+	moved->y = SDL_clamp(moved->y + y * distance, -bottom, bottom);
+	return true;
+}
+
+static void update_keycaps(SDL_Keymod modifiers) {
+	arrows.fast = modifiers & SDL_KMOD_SHIFT;
+	for (int i = 0; i < MODIFIER_COUNT; i++) {
+		bool held = modifiers & shown_modifiers[i];
+		current->boxes[3 + i].background = background_color(held ? drag_colors[0] : COLOR_WINDOW_BACKGROUND);
+		current->labels[i].text_color = held ? (SDL_Color){255, 255, 255, 255} : COLOR_SECONDARY_LABEL;
+	}
+}
+
+// 场地和输入框都不响应修饰键，所以交给外面的底板。
+static bool SDLCALL show_modifiers(View *view, const KeyPress *press) {
+	view_set_needs_display(view);
+	update_keycaps(press->modifiers);
+	return true;
+}
+
+static void create_key_release(ReviewDemo *review) {
+	static const ViewClass field_class = {.layout_subviews = layout_placed, .update = roll_ball};
+	static const ViewResponder board_responder = {.modifiers_changed = show_modifiers};
+	static const ViewResponder field_responder = {
+		.touch_began = focus_field, .press_began = hold_arrow, .press_ended = release_arrow, .first_responder_changed = field_focus_changed
+	};
+	SDL_zero(arrows);
+	View *board = add_box(review, (SDL_FRect){0, 0, STAGE_WIDTH, STAGE_HEIGHT}, 0, (SDL_Color){0});
+	board->view_class = &placed_class;
+	board->responder = &board_responder;
+	View *field = &review->boxes[review->box_count++], *ball = &review->boxes[review->box_count++];
+	view_init(field);
+	set_size(field, STAGE_WIDTH, FIELD_HEIGHT);
+	field->corner_radius = (CornerRadii){14, 14, 14, 14};
+	field->background = background_color(COLOR_WINDOW_BACKGROUND);
+	field->view_class = &field_class;
+	field->responder = &field_responder;
+	field->focus_rule = FOCUS_ALWAYS;
+	place(review, board, field, 0, 4);
+	view_init(ball);
+	set_size(ball, ROLLER_SIZE, ROLLER_SIZE);
+	ball->corner_radius = (CornerRadii){ROLLER_SIZE / 2.0f, ROLLER_SIZE / 2.0f, ROLLER_SIZE / 2.0f, ROLLER_SIZE / 2.0f};
+	ball->background = background_color(drag_colors[2]);
+	place(review, field, ball, (STAGE_WIDTH - ROLLER_SIZE) / 2.0f, (FIELD_HEIGHT - ROLLER_SIZE) / 2.0f);
+	for (int i = 0; i < MODIFIER_COUNT; i++) {
+		View *key = &review->boxes[review->box_count++];
+		view_init(key);
+		set_size(key, 50, 44);
+		key->corner_radius = (CornerRadii){8, 8, 8, 8};
+		key->alignment_x = key->alignment_y = 0.5f;
+		view_add_subview(key, &create_text(review, modifier_names[i], 12, COLOR_SECONDARY_LABEL)->base);
+		place(review, board, key, (float)i * 55.7f, 222);
+	}
+	update_keycaps(SDL_GetModState());
+	place_field(review, board, 0, 0, 284, "点这里打字");
+	SDL_strlcpy(review->info_text, "还没有按方向键", sizeof review->info_text);
+	add_info(review, 0, 392);
+	view_become_first_responder(field);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -2588,7 +2711,9 @@ static const ReviewPage pages[] = {
 	{"menubar", "菜单栏", "操作：看菜单栏，macOS 在屏幕顶部，Windows 在窗口顶部。打开并选择几项，再直接按 ⌘B 和 ⌘2。",
 		"应看到：macOS 上第一个是应用的名称，后面是示例、窗口、帮助。菜单打开时方块继续转，按快捷键时标题闪一下。", create_menu_bar},
 	{"command", "通用命令", "操作：选中表格的几行（按住 Command），用按钮、“编辑”菜单或 ⌘C 拷贝，再到输入框粘贴。打字后撤销。",
-		"应看到：命令发给正在使用的控件。没有选中时，菜单里的拷贝和删除变灰。“加星标”⌘D 只在表格中可用。", create_commands}
+		"应看到：命令发给正在使用的控件。没有选中时，菜单里的拷贝和删除变灰。“加星标”⌘D 只在表格中可用。", create_commands},
+	{"keyup", "松开按键和修饰键", "操作：按住方向键，再松开。按住 Shift 会更快。途中点输入框，或者切换到别的应用。再单独按 Shift、Option 等键。",
+		"应看到：按住时小球才移动，松开就停，中途离开也会停。键帽在按下时变蓝，松开时恢复，左右分开。", create_key_release}
 };
 
 static void destroy_paths(ReviewDemo *review) {

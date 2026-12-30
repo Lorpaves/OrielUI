@@ -136,7 +136,10 @@ static LRESULT CALLBACK handle_message(HWND window, UINT message, WPARAM wparam,
 			if (!wparam && shows_bar) source->begin_tracking();
 			SetTimer(window, TICK_TIMER, TICK_INTERVAL, tick);
 			break;
-		case WM_EXITMENULOOP: KillTimer(window, TICK_TIMER); break;
+		case WM_EXITMENULOOP:
+			KillTimer(window, TICK_TIMER);
+			SDL_ResetKeyboard(); // 松开按键的消息已经被菜单取走，否则 SDL 一直认为还按着
+			break;
 		case WM_COMMAND: // 在菜单栏中选择
 			if (lparam || HIWORD(wparam) || !shows_bar || !GetMenu(window)) break;
 			choose(GetMenu(window), LOWORD(wparam));

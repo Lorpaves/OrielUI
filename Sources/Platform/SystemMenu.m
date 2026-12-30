@@ -1,5 +1,5 @@
 #include "SystemMenu.h"
-#import <AppKit/AppKit.h>
+#import "SystemWindow.h"
 
 @class CViewMenu;
 
@@ -169,9 +169,9 @@ static void follow_tracking(void) {
 		[NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 	}];
 	[center addObserverForName:NSMenuDidEndTrackingNotification object:nil queue:nil usingBlock:^(NSNotification *notification) {
-		(void)notification;
 		[timer invalidate];
 		timer = nil;
+		if (bar && notification.object == bar) system_window_sync_modifiers();
 	}];
 }
 
@@ -227,6 +227,12 @@ static void release_buttons(NSView *view) {
 	if (held & SDL_BUTTON_RMASK && !(pressed & 2)) release_button(view, true);
 }
 
+// 按键同样被菜单取走，如按住 Control 点击，在菜单中才松开。
+static void release_keys(void) {
+	SDL_ResetKeyboard();
+	system_window_sync_modifiers(); // 仍然按着的
+}
+
 // 直到菜单关闭才返回。
 static void open_popup(CViewMenu *menu, NSWindow *window, NSPoint location, bool is_context) {
 	if (menu != popup) return; // 已经取消
@@ -243,6 +249,7 @@ static void open_popup(CViewMenu *menu, NSWindow *window, NSPoint location, bool
 		[menu popUpMenuPositioningItem:nil atLocation:location inView:view];
 	}
 	release_buttons(view);
+	release_keys();
 	if (menu != popup) return;
 	popup = nil;
 	source->close();

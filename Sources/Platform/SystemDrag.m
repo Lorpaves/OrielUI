@@ -1,5 +1,5 @@
-#import <AppKit/AppKit.h>
 #import <objc/runtime.h>
+#import "SystemWindow.h"
 #include "SystemDrag.h"
 
 // 盖住整个窗口、看不见也不响应鼠标的视图，只用来接收拖放和开始拖动。
@@ -160,6 +160,7 @@ static NSImage *create_image(SDL_Surface *surface, NSSize size) {
 	NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:location modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
 		windowNumber:self.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0];
 	if (event) [NSApp postEvent:event atStart:NO];
+	system_window_sync_modifiers();
 	[self send:(SystemDragEvent){
 		.phase = SYSTEM_DRAG_ENDED, .location = [self convertToWindow:location], .operation = (DragOperation)operation & DRAG_OPERATION_EVERY, .local = true
 	}];

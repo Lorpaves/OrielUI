@@ -93,8 +93,13 @@ typedef struct ViewResponder {
 	// 从指针下面的视图开始，有缩放手势的视图优先。返回 true 时由它响应，缩放时一直响应到结束，之后的返回值没有作用。
 	bool (SDLCALL *magnify)(View *view, const TouchpadGesture *gesture);
 
-	// 按键。相当于 pressesBegan:，从第一响应者开始。
+	// 按键，与 keyDown: 和 keyUp: 相同，从第一响应者开始。松开时发送给当时的第一响应者，不一定是响应按下的视图，
+	// 所以按住时才有作用的控件，失去第一响应者时也需要停止，见 first_responder_changed。切换到其他应用时，还按着的键先收到松开。
 	bool (SDLCALL *press_began)(View *view, const KeyPress *press);
+	bool (SDLCALL *press_ended)(View *view, const KeyPress *press);
+	// 按下或松开 Shift、Control、Option、Command 和大写锁定，与 flagsChanged: 相同，从第一响应者开始。这些键没有 press_began 和 press_ended。
+	// press 的 modifiers 为变化之后的状态，scancode 为变化的键。其他时候用 SDL_GetModState 读取。
+	bool (SDLCALL *modifiers_changed)(View *view, const KeyPress *press);
 	// 快捷键，与 NSView 的 performKeyEquivalent: 相同，不需要是第一响应者。依次询问窗口中的每个视图，最后是主菜单（见 Menu.h）。
 	// 按住 Command 或 Control 时，在 press_began 之前询问；其他按键在没有视图处理时才询问，所以输入文字不会触发快捷键。
 	bool (SDLCALL *perform_key_equivalent)(View *view, const KeyPress *press);

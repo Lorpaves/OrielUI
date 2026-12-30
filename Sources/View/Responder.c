@@ -114,13 +114,18 @@ static bool perform_shortcut(View *root, const KeyPress *press) {
 	return perform_in_main_menu && perform_in_main_menu(responder ? responder : root, press);
 }
 
+typedef enum PressType { PRESS_BEGAN, PRESS_ENDED, PRESS_MODIFIERS } PressType;
+
 // 从 view 到最外层，由第一个处理的视图响应。
-static bool send_press(View *view, const KeyPress *press) {
-	while (view) {
+static bool send_press(View *view, PressType type, const KeyPress *press) {
+	for (; view; view = view->parent) {
+		const ViewResponder *responder = view->responder;
+		if (!responder) continue;
+		bool (SDLCALL *method)(View *view, const KeyPress *press) =
+			type == PRESS_BEGAN ? responder->press_began : type == PRESS_ENDED ? responder->press_ended : responder->modifiers_changed;
 		view_guard(view);
-		if (view->responder && view->responder->press_began && view->responder->press_began(view, press)) return true;
+		if (method && method(view, press)) return true;
 		if (!view_is_guarded()) return true; // 回调中已经销毁
-		view = view->parent;
 	}
 	return false;
 }
@@ -144,20 +149,38 @@ static SDL_Keycode get_printed_key(SDL_Keycode key, SDL_Scancode scancode, bool 
 	return key;
 }
 
+static bool is_modifier(SDL_Keycode key) {
+	return (key >= SDLK_LCTRL && key <= SDLK_RGUI) || key == SDLK_MODE || key == SDLK_LEVEL5_SHIFT || key == SDLK_CAPSLOCK;
+}
+
+// 大写锁定多数在按下时改变，Wayland 在松开时才知道，没有改变时只发送按下。
+static bool changes_modifiers(const SDL_KeyboardEvent *key) {
+	static bool caps;
+	bool changed = key->type == SDL_EVENT_KEY_DOWN || key->key != SDLK_CAPSLOCK || caps != !!(key->mod & SDL_KMOD_CAPS);
+	caps = key->mod & SDL_KMOD_CAPS;
+	return changed && !key->repeat;
+}
+
 void view_send_key(View *root, const SDL_KeyboardEvent *key) {
+	PressType type = is_modifier(key->key) ? PRESS_MODIFIERS : key->type == SDL_EVENT_KEY_DOWN ? PRESS_BEGAN : PRESS_ENDED;
+	if (type == PRESS_MODIFIERS && !changes_modifiers(key)) return;
 	const KeyPress press = {
 		.key = get_printed_key(key->key, key->scancode, false), .scancode = key->scancode, .modifiers = key->mod, .repeats = key->repeat,
 		.shifted_key = get_printed_key(SDL_GetKeyFromScancode(key->scancode, SDL_KMOD_SHIFT, false), key->scancode, true), .timestamp = SDL_GetTicksNS()
 	};
 	View *modal = view_find_modal(root);
 	if (modal) { // 菜单打开时，其他视图不会收到按键
-		if (modal->responder->press_began) modal->responder->press_began(modal, &press);
+		if (type == PRESS_BEGAN) modal->responder->press_began(modal, &press);
+		return;
+	}
+	if (type != PRESS_BEGAN) {
+		send_press(view_get_first_responder(root), type, &press);
 		return;
 	}
 	// 顺序与 NSApplication 的 sendEvent: 相同。
 	bool is_command = press.modifiers & (SDL_KMOD_CTRL | SDL_KMOD_GUI);
 	if (is_command && perform_shortcut(root, &press)) return;
-	if (send_press(view_get_first_responder(root), &press)) return;
+	if (send_press(view_get_first_responder(root), PRESS_BEGAN, &press)) return;
 	if (!is_command && perform_shortcut(root, &press)) return;
 	bool is_tab = press.key == SDLK_TAB && !(press.modifiers & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI));
 	if (is_tab) view_focus_next(root, press.modifiers & SDL_KMOD_SHIFT);

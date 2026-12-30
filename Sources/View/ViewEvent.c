@@ -694,7 +694,8 @@ static bool handle_event(View *root, const SDL_Event *event) {
 		return view_send_scroll(root, &gesture);
 	}
 	switch (event->type) {
-		case SDL_EVENT_KEY_DOWN: view_send_key(root, &event->key); break;
+		case SDL_EVENT_KEY_DOWN:
+		case SDL_EVENT_KEY_UP: view_send_key(root, &event->key); break;
 		case SDL_EVENT_TEXT_INPUT: view_send_text(root, event->text.text); break;
 		case SDL_EVENT_TEXT_EDITING: view_send_marked_text(root, event->edit.text, event->edit.start, event->edit.length); break;
 		case SDL_EVENT_MOUSE_MOTION:

@@ -67,7 +67,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `ViewTransform` | 旋转、缩放、平移和透视，以及视图之间的坐标换算 |
 | `ViewClass.h` | 一种视图怎样计算大小、排列子视图、绘制和更新，由同一种控件共用一份 |
 | `ViewLayout` | 计算大小和位置 |
-| `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。第一响应者、按键、文字、拷贝等命令和 Tab 切换 |
+| `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。第一响应者、按下和松开按键、修饰键、文字、拷贝等命令和 Tab 切换 |
 | `Dragging` | 拖放，用法与 `NSDraggingSource`、`NSDraggingDestination` 相同 |
 | `ViewEvent` | 把鼠标的按下、移动、松开、悬停和滚动交给对应的视图，识别手势 |
 | `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪、按渐变淡出、滤镜，以及跳过屏幕以外的视图 |
