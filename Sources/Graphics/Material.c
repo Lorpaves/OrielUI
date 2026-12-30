@@ -35,23 +35,6 @@ const Material *material_get(MaterialKind kind, bool dark) {
 	return &materials[kind][dark];
 }
 
-static float to_linear(float value) {
-	return value <= 0.04045f ? value / 12.92f : SDL_powf((value + 0.055f) / 1.055f, 2.4f);
-}
-
-static float to_encoded(float value) {
-	value = SDL_clamp(value, 0.0f, 1.0f);
-	return value <= 0.0031308f ? value * 12.92f : 1.055f * SDL_powf(value, 1 / 2.4f) - 0.055f;
-}
-
-SDL_FColor color_to_p3(SDL_FColor color) {
-	float red = to_linear(color.r), green = to_linear(color.g), blue = to_linear(color.b);
-	return (SDL_FColor){
-		to_encoded(0.8224621f * red + 0.1775380f * green), to_encoded(0.0331941f * red + 0.9668058f * green),
-		to_encoded(0.0170827f * red + 0.0723974f * green + 0.9105199f * blue), color.a
-	};
-}
-
 static const Material dynamic_materials[MATERIAL_KIND_COUNT]; // 只使用地址
 
 const Material *material_get_dynamic(MaterialKind kind) {

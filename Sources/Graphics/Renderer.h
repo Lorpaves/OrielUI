@@ -22,7 +22,7 @@ enum { GRADIENT_DATA_STOPS = 8 };
 typedef struct {
 	_Alignas(16) float start[2];
 	float end[2];
-	Uint32 radial, count, _pad[2];
+	Uint32 radial, count, wide, _pad; // wide 表示颜色为 P3 的数值，插值之后再换到 sRGB
 	float positions[GRADIENT_DATA_STOPS];
 	float colors[GRADIENT_DATA_STOPS][4];
 } GradientData;
@@ -185,7 +185,7 @@ typedef struct RenderList {
 	Uint32 filter_count, filter_capacity;
 	Uint32 current_group; // 正在构建的组，编号从 1 开始
 	Uint32 merge_start;   // 此前的命令属于已结束的组，不能再合并
-	bool has_deep_color;  // 含有 HDR 或 16 位图片
+	bool has_deep_color;  // 含有 HDR、16 位图片，或者广色域的颜色和图片
 	DrawCommand *commands;
 	Uint32 view_count, shadow_count, command_count;
 	Uint32 view_capacity, shadow_capacity, command_capacity;
@@ -207,8 +207,8 @@ typedef struct Renderer {
 	bool glass_missing; // 没有这个平台的 fs_glass，只盖上颜色，不改变饱和度
 	bool filter_missing; // 没有这个平台的 fs_filter，滤镜只能模糊，不改变颜色
 
-	// 画面中有 HDR 或 16 位图片时，先画到浮点画布，再转换为线性亮度输出。
-	// 画布仍使用 sRGB 曲线，所以混合效果与普通模式一致，只是数值可以大于 1。
+	// 画面中有 HDR、16 位图片或广色域的颜色时，先画到浮点画布，再转换为线性亮度输出。
+	// 画布仍使用 sRGB 曲线，所以混合效果与普通模式一致，只是数值可以超出 0–1。
 	bool deep_color;
 	SDL_GPUTexture *canvas; // 有毛玻璃时也需要，窗口的纹理不能读取
 	SDL_GPUTextureFormat canvas_format;

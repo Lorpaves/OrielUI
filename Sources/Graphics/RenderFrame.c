@@ -1,4 +1,4 @@
-#include "Material.h"
+#include "SystemColor.h"
 #include "RendererInternal.h"
 
 typedef struct {
@@ -14,7 +14,7 @@ typedef struct {
 	float opacity;
 	float group_origin[2]; // 离屏组在窗口中的位置
 	float content_headroom, display_headroom;
-	float _pad[2];
+	float wide, _pad;
 } FrameUniform;
 _Static_assert(sizeof(FrameUniform) == 48, "FrameUniform layout");
 
@@ -28,7 +28,7 @@ void renderer_draw_quad(Renderer *r, const RenderFrame *frame, SDL_GPUGraphicsPi
 	};
 	FrameUniform uniform = {
 		.scale = {frame->unit.x, frame->unit.y}, .origin = {(float)region->x, (float)region->y}, .mask = mask,
-		.content_headroom = 1, .display_headroom = r->headroom
+		.content_headroom = 1, .display_headroom = r->headroom, .wide = r->deep_color
 	};
 	SDL_PushGPUVertexUniformData(frame->cmd, 0, &screen, sizeof screen);
 	SDL_PushGPUFragmentUniformData(frame->cmd, 0, &uniform, sizeof uniform);
@@ -141,7 +141,7 @@ static void draw_liquid(Renderer *r, const RenderFrame *frame, const GlassItem *
 		.origin = {((float)region->x - target.x) / target.w, ((float)region->y - target.y) / target.h},
 		.size = {(float)region->w / target.w, (float)region->h / target.h}, .first_instance = glass->blur.first_vertex
 	};
-	FrameUniform uniform = {.scale = {frame->unit.x, frame->unit.y}, .origin = {(float)region->x, (float)region->y}, .mask = command->mask, .display_headroom = 1};
+	FrameUniform uniform = {.scale = {frame->unit.x, frame->unit.y}, .origin = {(float)region->x, (float)region->y}, .mask = command->mask, .display_headroom = 1, .wide = r->deep_color};
 	SDL_PushGPUVertexUniformData(frame->cmd, 0, &screen, sizeof screen);
 	SDL_PushGPUFragmentUniformData(frame->cmd, 0, &uniform, sizeof uniform);
 	SDL_PushGPUFragmentUniformData(frame->cmd, 1, &glass->liquid, sizeof glass->liquid);
@@ -171,7 +171,7 @@ static bool render_glass(Renderer *r, RenderFrame *frame, const GlassItem *glass
 	SDL_GPUTexture *blurred = source ? blur_render(blur, r, frame, source, glass->steps, width, height) : NULL;
 	if (!blurred) return false;
 	if (r->glass_pipeline) return render_glass_step(r, frame, blurred, glass->texture, region, (GlassUniform){
-		color_to_p3(glass->tint), glass->saturation, glass->darkest, glass->brightest, 0
+		color_to_p3(glass->tint), glass->saturation, glass->darkest, glass->brightest, r->deep_color ? -1 : 0
 	});
 	// 没有 fs_glass 时不改变饱和度，只盖上颜色。边缘是半透明的，重复画几次就接近不透明，颜色不变。
 	const SDL_FRect whole = {0, 0, (float)region.w, (float)region.h};
@@ -254,7 +254,7 @@ static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch)
 		.scale = {scale_x, scale_y},
 		.origin = {(float)region->x, (float)region->y},
 		.mask = batch.mask,
-		.content_headroom = batch.headroom, .display_headroom = r->headroom
+		.content_headroom = batch.headroom, .display_headroom = r->headroom, .wide = r->deep_color
 	};
 	if (group) {
 		uniform.opacity = group->opacity;

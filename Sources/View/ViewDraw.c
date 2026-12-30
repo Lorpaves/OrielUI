@@ -17,13 +17,15 @@ static SDL_FRect get_bounds(const SDL_FPoint points[4]) {
 	return (SDL_FRect){x0, y0, x1 - x0, y1 - y0};
 }
 
-// 动态颜色换成当前外观的数值。
+SDL_FColor view_resolve_color(const ViewDrawContext *ctx, SDL_Color color) {
+	SDL_FColor components = color_get_components(color, ctx->dark);
+	if (color_is_wide(components)) ctx->renderer->list.has_deep_color = true;
+	return components;
+}
+
 static void color_to_float(const ViewDrawContext *ctx, float out[4], SDL_Color color) {
-	color = color_resolve(color, ctx->dark);
-	out[0] = color.r / 255.0f;
-	out[1] = color.g / 255.0f;
-	out[2] = color.b / 255.0f;
-	out[3] = color.a / 255.0f;
+	SDL_FColor components = view_resolve_color(ctx, color);
+	SDL_memcpy(out, &components, 4 * sizeof *out);
 }
 
 // 将后续绘制限制在 v 的边框以内。完全不可见时 ctx->clip 为空。
@@ -105,11 +107,13 @@ static Uint32 append_gradient(const ViewDrawContext *ctx, const Gradient *gradie
 	if (!gradient_validate(gradient)) return 0;
 	GradientData data = {
 		.start = {gradient->start.x, gradient->start.y}, .end = {gradient->end.x, gradient->end.y},
-		.radial = gradient->type == GRADIENT_RADIAL, .count = (Uint32)count
+		.radial = gradient->type == GRADIENT_RADIAL, .count = (Uint32)count, .wide = gradient_is_wide(gradient, ctx->dark)
 	};
 	for (int i = 0; i < count; i++) {
 		data.positions[i] = gradient_get_position(gradient, i);
-		color_to_float(ctx, data.colors[i], gradient->stops[i].color);
+		SDL_FColor color = view_resolve_color(ctx, gradient->stops[i].color);
+		if (data.wide) color = color_to_p3(color);
+		SDL_memcpy(data.colors[i], &color, sizeof data.colors[i]);
 	}
 	return render_list_add_gradient(list, &data, (const char *)gradient + ctx->dark); // 同一个渐变在两种外观下不同
 }

@@ -20,7 +20,8 @@ struct FrameUniform {
 	float2 group_origin;   // 离屏组左上角在窗口中的位置，物理像素
 	float content_headroom; // 图片最亮处是普通白色的多少倍
 	float display_headroom; // 屏幕最亮能显示普通白色的多少倍
-	float2 _pad;
+	float wide;            // 大于 0 时输出为浮点，保留 sRGB 以外的颜色
+	float _pad;
 };
 
 struct GlassUniform {
@@ -28,7 +29,7 @@ struct GlassUniform {
 	float saturation; // 饱和度，1 为不变
 	float darkest;
 	float brightest;
-	float prepares;   // 大于 0 时只把颜色换到 P3，在模糊之前使用
+	float prepares;   // 大于 0 时只把颜色换到 P3，在模糊之前使用。小于 0 时保留 sRGB 以外的颜色
 };
 
 // 液态玻璃的参数，与 Renderer.h 中的 LiquidUniform 一致。
@@ -86,7 +87,8 @@ struct GradientData {
 	float2 end;
 	uint radial;
 	uint count;
-	uint2 _pad;
+	uint wide; // 颜色为 P3 的数值，插值之后再换到 sRGB
+	uint _pad;
 	float positions[8];
 	float4 colors[8];
 };
@@ -188,25 +190,6 @@ float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 }
 
 #ifndef VERTEX
-// uv 为视图中的位置，(0, 0) 为左上角。pixel 用来产生抖动，消除大面积渐变中的色带。
-float4 gradient_color(GradientData gradient, float2 uv, float2 pixel) {
-	float2 axis = gradient.end - gradient.start;
-	float t = gradient.radial
-		? length((uv - gradient.start) / max(abs(axis), 0.0001))
-		: dot(uv - gradient.start, axis) / max(dot(axis, axis), 0.0001);
-
-	float4 color = gradient.colors[0];
-	for (uint i = 1; i < gradient.count; i++) {
-		float from = gradient.positions[i - 1], to = gradient.positions[i];
-		// 两个位置相同时颜色直接切换。
-		float amount = to > from ? saturate((t - from) / (to - from)) : (t >= to ? 1.0 : 0.0);
-		color = lerp(color, gradient.colors[i], amount);
-	}
-	float noise = frac(52.9829189 * frac(dot(floor(pixel), float2(0.06711056, 0.00583715))));
-	color.rgb += (noise - 0.5) / 255.0;
-	return color;
-}
-
 // 扩展 sRGB：数值可以小于 0 或大于 1，曲线对称延伸。
 float srgb_to_linear(float color) {
 	float c = abs(color);
@@ -224,6 +207,41 @@ float linear_to_srgb(float color) {
 
 float3 linear_to_srgb(float3 c) {
 	return float3(linear_to_srgb(c.r), linear_to_srgb(c.g), linear_to_srgb(c.b));
+}
+
+float3 srgb_to_p3(float3 color) {
+	float3 light = srgb_to_linear(color);
+	return linear_to_srgb(saturate(float3(
+		dot(light, float3(0.8224621, 0.1775380, 0.0)), dot(light, float3(0.0331941, 0.9668058, 0.0)),
+		dot(light, float3(0.0170827, 0.0723974, 0.9105199)))));
+}
+
+float3 p3_to_srgb(float3 color, float keeps_wide) {
+	float3 wide = srgb_to_linear(saturate(color));
+	float3 light = float3(
+		dot(wide, float3(1.2249401, -0.2249404, 0.0)), dot(wide, float3(-0.0420569, 1.0420571, 0.0)),
+		dot(wide, float3(-0.0196376, -0.0786361, 1.0982735)));
+	return linear_to_srgb(keeps_wide > 0.0 ? light : saturate(light));
+}
+
+// uv 为视图中的位置，(0, 0) 为左上角。pixel 用来产生抖动，消除大面积渐变中的色带。
+float4 gradient_color(GradientData gradient, float2 uv, float2 pixel) {
+	float2 axis = gradient.end - gradient.start;
+	float t = gradient.radial
+		? length((uv - gradient.start) / max(abs(axis), 0.0001))
+		: dot(uv - gradient.start, axis) / max(dot(axis, axis), 0.0001);
+
+	float4 color = gradient.colors[0];
+	for (uint i = 1; i < gradient.count; i++) {
+		float from = gradient.positions[i - 1], to = gradient.positions[i];
+		// 两个位置相同时颜色直接切换。
+		float amount = to > from ? saturate((t - from) / (to - from)) : (t >= to ? 1.0 : 0.0);
+		color = lerp(color, gradient.colors[i], amount);
+	}
+	if (gradient.wide > 0) color.rgb = p3_to_srgb(color.rgb, 1.0);
+	float noise = frac(52.9829189 * frac(dot(floor(pixel), float2(0.06711056, 0.00583715))));
+	color.rgb += (noise - 0.5) / 255.0;
+	return color;
 }
 
 // 图片比屏幕能显示的更亮时，平滑压缩亮部，中间调和暗部保持不变，不会直接截成一片白。
@@ -430,22 +448,6 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 }
 #endif
 
-#if defined(FS_LIQUID) || defined(FS_BLEND)
-float3 srgb_to_p3(float3 color) {
-	float3 light = srgb_to_linear(saturate(color));
-	return linear_to_srgb(saturate(float3(
-		dot(light, float3(0.8224621, 0.1775380, 0.0)), dot(light, float3(0.0331941, 0.9668058, 0.0)),
-		dot(light, float3(0.0170827, 0.0723974, 0.9105199)))));
-}
-
-float3 p3_to_srgb(float3 color) {
-	float3 wide = srgb_to_linear(saturate(color));
-	return linear_to_srgb(saturate(float3(
-		dot(wide, float3(1.2249401, -0.2249404, 0.0)), dot(wide, float3(-0.0420569, 1.0420571, 0.0)),
-		dot(wide, float3(-0.0196376, -0.0786361, 1.0982735)))));
-}
-#endif
-
 // 毛玻璃。macOS 在屏幕的 P3 色域中模糊和调整颜色，这里相同，最后再换回 sRGB。
 #ifdef FS_GLASS
 float4 main(float4 pos : SV_Position) : SV_Target0 {
@@ -453,7 +455,7 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 	float4 color = image.Load(int3(int2(pos.xy), 0));
 	if (color.a > 0.0) color.rgb /= color.a;
 	if (glass.prepares > 0.0) {
-		float3 light = srgb_to_linear(saturate(color.rgb));
+		float3 light = srgb_to_linear(color.rgb);
 		float3 wide = float3(
 			dot(light, float3(0.8224621, 0.1775380, 0.0)), dot(light, float3(0.0331941, 0.9668058, 0.0)),
 			dot(light, float3(0.0170827, 0.0723974, 0.9105199)));
@@ -467,7 +469,7 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 	float3 light = float3(
 		dot(wide, float3(1.2249401, -0.2249404, 0.0)), dot(wide, float3(-0.0420569, 1.0420571, 0.0)),
 		dot(wide, float3(-0.0196376, -0.0786361, 1.0982735)));
-	return float4(linear_to_srgb(saturate(light)), 1.0);
+	return float4(linear_to_srgb(glass.prepares < 0.0 ? light : saturate(light)), 1.0);
 }
 #endif
 
@@ -574,7 +576,7 @@ float4 main(TextOut input) : SV_Target0 {
 	float gray = dot(color, float3(0.2126, 0.7152, 0.0722));
 	float3 bright = gray * liquid.contrast + (color - gray) * liquid.chroma + liquid.lift;
 	color = saturate(color + (bright - color) * rim * angle * liquid.highlight);
-	return float4(p3_to_srgb(color), coverage);
+	return float4(p3_to_srgb(color, frame.wide), coverage);
 }
 #endif
 
@@ -654,7 +656,7 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 	back.rgb /= back.a;
 	// 系统在 P3 的数值上混合。
 	float3 below = srgb_to_p3(back.rgb);
-	float3 result = p3_to_srgb(lerp(below, blend_colors(int(blend.mode), below, srgb_to_p3(front.rgb)), alpha));
+	float3 result = p3_to_srgb(lerp(below, blend_colors(int(blend.mode), below, srgb_to_p3(front.rgb)), alpha), frame.wide);
 	// 输出后还会按不透明度与画面混合，反推出颜色，让最后正好是 result。颜色超出范围时提高不透明度。
 	float3 change = result - back.rgb;
 	float3 needed = max(change / max(1.0 - back.rgb, 0.0001), -change / max(back.rgb, 0.0001));
@@ -668,9 +670,10 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 float4 main(TextOut input) : SV_Target0 {
 	float4 color = image.Sample(image_sampler, input.uv);
 	if (color.a > 0.0) color.rgb /= color.a;
-	float brightest = max(1.0, max(color.r, max(color.g, color.b))); // HDR 的内容可以超过 1
+	// HDR 和广色域的内容可以超出 0–1。
+	float brightest = max(1.0, max(color.r, max(color.g, color.b))), darkest = min(0.0, min(color.r, min(color.g, color.b)));
 	float4 source = float4(color.rgb, 1.0);
-	color.rgb = clamp(float3(dot(effect.rows[0], source), dot(effect.rows[1], source), dot(effect.rows[2], source)), 0.0, brightest);
+	color.rgb = clamp(float3(dot(effect.rows[0], source), dot(effect.rows[1], source), dot(effect.rows[2], source)), darkest, brightest);
 	return float4(color.rgb, color.a * effect.opacity);
 }
 #endif

@@ -4,7 +4,7 @@
 typedef struct ImageAnimation ImageAnimation;
 
 typedef struct LoadedImage {
-	SDL_Surface *surface;      // 第一帧，已摆正并转为 sRGB。HDR 和 16 位图片为半精度浮点
+	SDL_Surface *surface;      // 第一帧，已摆正并转为 sRGB。HDR、16 位和颜色超出 sRGB 的图片为半精度浮点
 	int width, height;         // 原图摆正后的尺寸，surface 可能更小
 	ImageAnimation *animation; // 静态图片为 NULL
 	Uint32 duration;           // 第一帧的显示时长，毫秒

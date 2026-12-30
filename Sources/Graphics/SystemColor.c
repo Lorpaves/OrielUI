@@ -34,28 +34,99 @@ static const ColorPair system_colors[SYSTEM_COLOR_FIXED_COUNT] = {
 	[SYSTEM_COLOR_GRAY] = {{{142, 142, 147, 255}, {152, 152, 157, 255}}}
 };
 
-static ColorPair custom_colors[256 - DYNAMIC_COLOR_CUSTOM];
-static int custom_count;
+// MARK: ---自己创建的颜色---
+// 前一半一直有效，后一半用于动画途中。两个数值依次为浅色和深色，广色域的颜色两者相同。
+enum { CUSTOM_COUNT = (256 - DYNAMIC_COLOR_CUSTOM) * DYNAMIC_COLOR_PAGES / 2 };
+static SDL_FColor custom_colors[CUSTOM_COUNT * 2][2];
+static int custom_count, temporary_count;
+
+static SDL_Color get_reference(int index) {
+	const int size = 256 - DYNAMIC_COLOR_CUSTOM;
+	return (SDL_Color){(Uint8)(DYNAMIC_COLOR_CUSTOM + index % size), DYNAMIC_COLOR_G, (Uint8)(DYNAMIC_COLOR_B + index / size), DYNAMIC_COLOR_A};
+}
+
+static SDL_FColor to_components(SDL_Color color) {
+	return (SDL_FColor){color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f};
+}
+
+static Uint8 to_byte(float value) {
+	return (Uint8)SDL_lroundf(SDL_clamp(value, 0.0f, 1.0f) * 255);
+}
+
+static SDL_Color to_bytes(SDL_FColor color) {
+	return (SDL_Color){to_byte(color.r), to_byte(color.g), to_byte(color.b), to_byte(color.a)};
+}
+
+bool color_is_wide(SDL_FColor c) {
+	const float low = -0.002f, high = 1.002f; // 相差半个数值以内看不出来
+	return c.a > 0 && (c.r < low || c.g < low || c.b < low || c.r > high || c.g > high || c.b > high);
+}
+
+static SDL_Color create_custom(SDL_FColor light, SDL_FColor dark) {
+	const SDL_FColor pair[2] = {light, dark};
+	int index = 0;
+	while (index < custom_count && SDL_memcmp(custom_colors[index], pair, sizeof pair) != 0) index++;
+	if (index == CUSTOM_COUNT) return to_bytes(light);
+	if (index == custom_count) SDL_memcpy(custom_colors[custom_count++], pair, sizeof pair);
+	return get_reference(index);
+}
 
 SDL_Color color_create_dynamic(SDL_Color light, SDL_Color dark) {
-	light = color_resolve(light, false);
-	dark = color_resolve(dark, true);
-	const ColorPair pair = {{light, dark}};
-	int index = 0;
-	while (index < custom_count && SDL_memcmp(&custom_colors[index], &pair, sizeof pair) != 0) index++;
-	if (index == (int)SDL_arraysize(custom_colors)) return light;
-	if (index == custom_count) custom_colors[custom_count++] = pair;
-	return (SDL_Color){(Uint8)(DYNAMIC_COLOR_CUSTOM + index), DYNAMIC_COLOR_G, DYNAMIC_COLOR_B, DYNAMIC_COLOR_A};
+	return create_custom(color_get_components(light, false), color_get_components(dark, true));
+}
+
+// P3 与 sRGB 的曲线相同，只有基色不同。范围以外的数值对称延伸。
+static float to_linear(float value) {
+	float c = SDL_fabsf(value);
+	return SDL_copysignf(c <= 0.04045f ? c / 12.92f : SDL_powf((c + 0.055f) / 1.055f, 2.4f), value);
+}
+
+static float from_linear(float value) {
+	float c = SDL_fabsf(value);
+	return SDL_copysignf(c <= 0.0031308f ? c * 12.92f : 1.055f * SDL_powf(c, 1 / 2.4f) - 0.055f, value);
+}
+
+SDL_FColor color_to_p3(SDL_FColor color) {
+	float r = to_linear(color.r), g = to_linear(color.g), b = to_linear(color.b);
+	return (SDL_FColor){
+		from_linear(SDL_clamp(0.8224621f * r + 0.1775380f * g, 0.0f, 1.0f)), from_linear(SDL_clamp(0.0331941f * r + 0.9668058f * g, 0.0f, 1.0f)),
+		from_linear(SDL_clamp(0.0170827f * r + 0.0723974f * g + 0.9105199f * b, 0.0f, 1.0f)), color.a
+	};
+}
+
+SDL_FColor color_from_p3(SDL_FColor p3) {
+	float r = to_linear(SDL_clamp(p3.r, 0.0f, 1.0f)), g = to_linear(SDL_clamp(p3.g, 0.0f, 1.0f)), b = to_linear(SDL_clamp(p3.b, 0.0f, 1.0f));
+	return (SDL_FColor){
+		from_linear(1.2249401f * r - 0.2249404f * g), from_linear(-0.0420569f * r + 1.0420571f * g),
+		from_linear(-0.0196376f * r - 0.0786361f * g + 1.0982735f * b), SDL_clamp(p3.a, 0.0f, 1.0f)
+	};
+}
+
+SDL_Color color_create_display_p3(float red, float green, float blue, float alpha) {
+	SDL_FColor color = color_from_p3((SDL_FColor){red, green, blue, alpha});
+	return color_is_wide(color) ? create_custom(color, color) : to_bytes(color);
 }
 
 SDL_Color color_with_alpha(SDL_Color color, float alpha) {
-	Uint8 value = (Uint8)SDL_lroundf(SDL_clamp(alpha, 0.0f, 1.0f) * 255);
+	Uint8 value = to_byte(alpha);
 	if (!color_is_dynamic(color)) return (SDL_Color){color.r, color.g, color.b, value};
-	SDL_Color light = color_resolve(color, false), dark = color_resolve(color, true);
-	light.a = dark.a = value;
-	return color_create_dynamic(light, dark);
+	SDL_FColor light = color_get_components(color, false), dark = color_get_components(color, true);
+	light.a = dark.a = value / 255.0f;
+	return create_custom(light, dark);
 }
 
+SDL_Color color_create_temporary(SDL_FColor color) {
+	if (!color_is_wide(color) || temporary_count == CUSTOM_COUNT) return to_bytes(color);
+	int index = CUSTOM_COUNT + temporary_count++;
+	custom_colors[index][0] = custom_colors[index][1] = color;
+	return get_reference(index);
+}
+
+void color_clear_temporary(void) {
+	temporary_count = 0;
+}
+
+// MARK: ---数值---
 // 强调色由用户在系统设置中选择，每半秒最多读取一次。
 static SDL_Color get_accent_color(SystemColor name, bool dark) {
 	static struct { Uint64 time; FocusPreferences preferences; } cache[2];
@@ -69,9 +140,23 @@ static SDL_Color get_accent_color(SystemColor name, bool dark) {
 	return name == SYSTEM_COLOR_SELECTED_TEXT ? preferences->selection_color : preferences->accent_color;
 }
 
+SDL_FColor color_get_components(SDL_Color color, bool dark) {
+	if (!color_is_dynamic(color)) return to_components(color);
+	const int size = 256 - DYNAMIC_COLOR_CUSTOM, index = color.r - DYNAMIC_COLOR_CUSTOM + (color.b - DYNAMIC_COLOR_B) * size;
+	if (color.r >= DYNAMIC_COLOR_CUSTOM) {
+		bool exists = index < custom_count || (index >= CUSTOM_COUNT && index < CUSTOM_COUNT + temporary_count);
+		return exists ? custom_colors[index][dark] : (SDL_FColor){0};
+	}
+	if (color.r >= SYSTEM_COLOR_COUNT || color.b != DYNAMIC_COLOR_B) return (SDL_FColor){0};
+	return to_components(color.r >= SYSTEM_COLOR_FIXED_COUNT ? get_accent_color((SystemColor)color.r, dark) : system_colors[color.r].colors[dark]);
+}
+
 SDL_Color color_resolve(SDL_Color color, bool dark) {
+	return color_is_dynamic(color) ? to_bytes(color_get_components(color, dark)) : color;
+}
+
+SDL_Color color_get_fixed(SDL_Color color, bool dark) {
 	if (!color_is_dynamic(color)) return color;
-	if (color.r >= DYNAMIC_COLOR_CUSTOM) return color.r - DYNAMIC_COLOR_CUSTOM < custom_count ? custom_colors[color.r - DYNAMIC_COLOR_CUSTOM].colors[dark] : (SDL_Color){0};
-	if (color.r >= SYSTEM_COLOR_COUNT) return (SDL_Color){0};
-	return color.r >= SYSTEM_COLOR_FIXED_COUNT ? get_accent_color((SystemColor)color.r, dark) : system_colors[color.r].colors[dark];
+	SDL_FColor components = color_get_components(color, dark);
+	return color_is_wide(components) ? create_custom(components, components) : to_bytes(components);
 }

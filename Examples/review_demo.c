@@ -1,5 +1,6 @@
 #include "review_demo.h"
 #include "Platform/SystemGlass.h"
+#include "Foundation/math.h"
 
 enum {
 	STAGE_WIDTH = 440, STAGE_HEIGHT = 420, SLOWDOWN = 10,
@@ -1450,6 +1451,87 @@ static void create_corner(ReviewDemo *review) {
 	show_corner(review);
 }
 
+// MARK: ---18 广色域和 HDR---
+enum { WIDE_COUNT = 3, HDR_WIDTH = 400, HDR_HEIGHT = 70, HDR_BRIGHTEST = 4 };
+
+// 同样的数值，分别按 P3 和 sRGB 解释。
+static SDL_Color get_pure_color(int index, bool wide) {
+	float r = index == 0, g = index == 1, b = index == 2;
+	return wide ? color_create_display_p3(r, g, b, 1) : (SDL_Color){(Uint8)(r * 255), (Uint8)(g * 255), (Uint8)(b * 255), 255};
+}
+
+static Gradient wide_gradients[2]; // 依次为 sRGB 和 P3
+
+// 从左到右，亮度从普通白色的 0 倍到 HDR_BRIGHTEST 倍。上半部分为白色，下半部分为橙色。
+static SDL_Surface *create_hdr_surface(void) {
+	SDL_Surface *surface = SDL_CreateSurface(HDR_WIDTH, HDR_HEIGHT, SDL_PIXELFORMAT_RGBA64_FLOAT);
+	for (int y = 0; surface && y < HDR_HEIGHT; y++) {
+		Uint16 *pixel = (Uint16 *)((Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch);
+		for (int x = 0; x < HDR_WIDTH; x++, pixel += 4) {
+			const float color[3] = {1, y < HDR_HEIGHT / 2 ? 1 : 0.4f, y < HDR_HEIGHT / 2 ? 1 : 0.05f};
+			int step = x * 8 / HDR_WIDTH + 1; // 分成 8 级，第 2 级为普通白色
+			for (int i = 0; i < 3; i++) {
+				float light = color[i] * (float)(step * HDR_BRIGHTEST) / 8;
+				pixel[i] = half_from_float(light <= 0.0031308f ? light * 12.92f : 1.055f * SDL_powf(light, 1 / 2.4f) - 0.055f);
+			}
+			pixel[3] = HALF_ONE;
+		}
+	}
+	if (!surface) return NULL;
+	SDL_SetSurfaceColorspace(surface, SDL_COLORSPACE_SRGB);
+	SDL_SetFloatProperty(SDL_GetSurfaceProperties(surface), SDL_PROP_SURFACE_HDR_HEADROOM_FLOAT, HDR_BRIGHTEST);
+	return surface;
+}
+
+static void show_headroom(ReviewDemo *review) {
+	int count = 0;
+	SDL_Window **windows = SDL_GetWindows(&count);
+	float headroom = count ? SDL_GetFloatProperty(SDL_GetWindowProperties(windows[0]), SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1) : 1;
+	SDL_free(windows);
+	SDL_snprintf(review->info_text, sizeof review->info_text, "这块屏幕现在最亮为普通白色的 %.1f 倍", headroom);
+	update_info(review);
+}
+
+static void SDLCALL switch_gamut(Button *button) {
+	ReviewDemo *review = button->userdata;
+	review->changed = !review->changed;
+	button->label.text = review->changed ? "底色：sRGB" : "底色：P3";
+	view_set_needs_layout(&button->base);
+	*review->layout_dirty = true;
+	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
+	for (int i = 0; i < WIDE_COUNT; i++) review->boxes[i].background = background_color(get_pure_color(i, !review->changed));
+	animation_end();
+}
+
+static void create_wide(ReviewDemo *review) {
+	static char *const names[] = {"红", "绿", "蓝"};
+	for (int i = 0; i < WIDE_COUNT; i++) {
+		View *box = add_box(review, (SDL_FRect){(float)i * 150, 0, 140, 110}, 16, get_pure_color(i, true));
+		// 文字为 sRGB 的同一种颜色，只有屏幕和窗口都支持广色域时才看得见。
+		view_add_subview(box, &create_text(review, names[i], 64, get_pure_color(i, false))->base);
+	}
+	for (int k = 0; k < 2; k++) {
+		wide_gradients[k] = (Gradient){.end = {1, 0}, .stop_count = 3};
+		for (int i = 0; i < 3; i++) wide_gradients[k].stops[i].color = get_pure_color(i, k);
+		View *bar = add_box(review, (SDL_FRect){0, (float)k * 44 + 130, STAGE_WIDTH, 40}, 10, (SDL_Color){0});
+		bar->background = background_gradient(&wide_gradients[k]);
+	}
+	add_caption(review, "渐变：上面为 sRGB，下面为 P3", 0, 220);
+
+	Image *image = &review->images[review->image_count++];
+	image_init(image, NULL);
+	image->surface = create_hdr_surface();
+	image->fit = IMAGE_FIT_FILL;
+	image->base.corner_radius = (CornerRadii){10, 10, 10, 10};
+	set_size(&image->base, STAGE_WIDTH, HDR_HEIGHT);
+	place(review, &review->stage, &image->base, 0, 256);
+	add_caption(review, "HDR 图片：越往右越亮，最亮为普通白色的 4 倍", 0, 332);
+	add_info(review, 0, 362);
+	add_control(review, "底色：P3", switch_gamut);
+	add_control(review, "慢放：关", toggle_slow);
+	show_headroom(review);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -1485,7 +1567,9 @@ static const ReviewPage pages[] = {
 	{"transform", "三维变换", "操作：点左边的卡片，在右边的卡片上移动指针，再点下面的按钮。",
 		"应看到：翻面时近的一边更大，正反两面不会同时出现。小方块绕各自的位置旋转，灰色是原来的位置。", create_transform},
 	{"corner", "连续圆角", "操作：点“半径”放大到圆弧和直边相接的地方，再点“曲线”单独看一种。",
-		"应看到：灰色的边缘（我们的）离红线（系统）很近，蓝线（普通圆弧）偏得更远。下面三个为实际大小，很难分辨。", create_corner}
+		"应看到：灰色的边缘（我们的）离红线（系统）很近，蓝线（普通圆弧）偏得更远。下面三个为实际大小，很难分辨。", create_corner},
+	{"wide", "广色域和 HDR", "操作：把窗口放在支持 P3 的屏幕上看（MacBook 自带的都支持），再点“底色”。",
+		"应看到：每块颜色里有一个颜色稍淡的字，底色换成 sRGB 后消失。图片右边比窗口里的白色更亮。", create_wide}
 };
 
 static void destroy_paths(ReviewDemo *review) {
@@ -1603,6 +1687,8 @@ void review_destroy(ReviewDemo *review) {
 }
 
 void review_handle_event(ReviewDemo *review, const SDL_Event *event) {
+	bool moved = event->type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event->type == SDL_EVENT_WINDOW_DISPLAY_CHANGED;
+	if (moved && pages[review->page].create == create_wide) show_headroom(review);
 	if (event->type != SDL_EVENT_SYSTEM_THEME_CHANGED) return;
 	if (pages[review->page].create == create_tint) update_system_tint(review);
 	if (pages[review->page].create == create_dark) update_theme(review);

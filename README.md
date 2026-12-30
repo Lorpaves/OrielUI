@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide
 ```
 
 ## 目录
@@ -86,7 +86,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Background` | 视图的背景：纯色、渐变、毛玻璃或液态玻璃 |
 | `Gradient` | 线性、径向和角向渐变，用于视图的背景和遮罩、`Shape` 和文字 |
 | `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |
-| `SystemColor` | 随浅色、深色外观变化的颜色，与 `NSColor` 相同 |
+| `SystemColor` | 随浅色、深色外观变化的颜色，以及 P3 广色域的颜色，与 `NSColor` 相同 |
 | `BlendMode` | 与后面的画面混合的方式 |
 | `Transform` | 旋转、缩放、平移和透视，以及合成的矩阵，与 `CATransform3D` 相同。只有计算 |
 | `Path` | 直线和曲线组成的图形，可以读取 SVG 的路径 |
@@ -113,7 +113,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | 接口 | 用途 | macOS | Linux | Windows |
 | --- | --- | --- | --- | --- |
 | `SystemText` | 系统字体、分词 | `_mac.c` | `_linux.c`、`_icu.c` | `_windows.c`、`_icu.c` |
-| `SystemImage` | HEIC、RAW 等图片 | `.c` | `.c` | `.c` |
+| `SystemImage` | HEIC、RAW、HDR 和 P3 等图片 | `.c` | `.c` | `.c` |
 | `SystemFocus` | 键盘导航的设置 | `.m` | `.c` | `.c` |
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |
 | `ScrollGesture` | 触控板手势 | `.m` | `.c` | `.c` |

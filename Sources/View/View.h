@@ -288,6 +288,8 @@ View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point);
 // MARK: ---Draw---
 bool view_draw_shadow(const View *view, ViewDrawContext *ctx);
 bool view_draw_background(const View *view, ViewDrawContext *ctx);
+// 现在的外观中实际的颜色，见 color_get_components。需要广色域时，让这一帧改为浮点输出。
+SDL_FColor view_resolve_color(const ViewDrawContext *ctx, SDL_Color color);
 // 按下或松开作为背景的液态玻璃：带弹簧动画略微放大，手指处有淡淡的光，数值与 macOS 一致。由控件在按下和松开时各调用一次。
 // glass 为背景使用的 GlassEffect，需要在 animatable 中用 animatable_add_glass 登记。
 // point 为手指的位置，与 view 的 x、y 使用同一坐标。shade 为按住时整体变亮多少。

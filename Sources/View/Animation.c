@@ -276,12 +276,33 @@ static void list_fields(View *view, AnimatableList *list) {
 }
 
 // 与 SwiftUI 相同，颜色在 Oklab 中混合，中间不会发灰。透明的颜色不影响色相。
-static void encode_color(SDL_Color color, float out[4]) {
-	const Uint8 bytes[3] = {color.r, color.g, color.b};
+static float to_linear(float value) {
+	float c = value < 0 ? -value : value; // 广色域的颜色可以小于 0
+	c = c <= 0.04045f ? c / 12.92f : SDL_powf((c + 0.055f) / 1.055f, 2.4f);
+	return value < 0 ? -c : c;
+}
+
+// 绝大多数是普通的 8 位颜色，查表比每次计算快得多。
+static const float *get_linear_table(void) {
+	static float table[256];
+	for (int i = 1; table[255] == 0 && i < 256; i++) table[i] = to_linear((float)i / 255.0f);
+	return table;
+}
+
+static void encode_color(SDL_Color color, bool dark, float out[4]) {
 	float linear[3], alpha = color.a / 255.0f;
-	for (int i = 0; i < 3; i++) {
-		float c = bytes[i] / 255.0f;
-		linear[i] = c <= 0.04045f ? c / 12.92f : SDL_powf((c + 0.055f) / 1.055f, 2.4f);
+	if (color_is_dynamic(color)) {
+		const SDL_FColor components = color_get_components(color, dark);
+		const float values[3] = {components.r, components.g, components.b};
+		for (int i = 0; i < 3; i++) linear[i] = to_linear(values[i]);
+		alpha = components.a;
+	} else {
+		const float *table = get_linear_table();
+		linear[0] = table[color.r], linear[1] = table[color.g], linear[2] = table[color.b];
+	}
+	if (alpha <= 0) { // 完全透明，不需要计算
+		out[0] = out[1] = out[2] = out[3] = 0;
+		return;
 	}
 	static const float matrix[3][3] = {
 		{0.4122214708f, 0.5363325363f, 0.0514459929f},
@@ -290,7 +311,7 @@ static void encode_color(SDL_Color color, float out[4]) {
 	};
 	for (int i = 0; i < 3; i++) {
 		float sum = matrix[i][0] * linear[0] + matrix[i][1] * linear[1] + matrix[i][2] * linear[2];
-		out[i] = SDL_powf(sum, 1 / 3.0f) * alpha;
+		out[i] = sum > 0 ? SDL_powf(sum, 1 / 3.0f) * alpha : 0;
 	}
 	out[3] = alpha;
 }
@@ -307,14 +328,15 @@ static SDL_Color decode_color(const float in[4]) {
 		{-1.2684380046f, 2.6097574011f, -0.3413193965f},
 		{-0.0041960863f, -0.7034186147f, 1.7076147010f}
 	};
-	Uint8 bytes[3];
+	float values[3];
 	for (int i = 0; i < 3; i++) {
-		float c = matrix[i][0] * lms[0] + matrix[i][1] * lms[1] + matrix[i][2] * lms[2];
-		c = c <= 0.0031308f ? c * 12.92f : 1.055f * SDL_powf(c, 1 / 2.4f) - 0.055f;
-		bytes[i] = (Uint8)SDL_lroundf(SDL_clamp(c, 0.0f, 1.0f) * 255);
+		float sum = matrix[i][0] * lms[0] + matrix[i][1] * lms[1] + matrix[i][2] * lms[2], c = SDL_fabsf(sum);
+		values[i] = SDL_copysignf(c <= 0.0031308f ? c * 12.92f : 1.055f * SDL_powf(c, 1 / 2.4f) - 0.055f, sum);
 	}
-	SDL_Color color = {bytes[0], bytes[1], bytes[2], (Uint8)SDL_lroundf(alpha * 255)};
-	return color_is_dynamic(color) ? (SDL_Color){0} : color; // 几乎透明，正好与动态颜色相同
+	const SDL_FColor components = {values[0], values[1], values[2], alpha};
+	SDL_Color color = color_create_temporary(components);
+	bool faint = color_is_dynamic(color) && !color_is_wide(components); // 几乎透明，正好与编号相同
+	return faint ? (SDL_Color){0} : color;
 }
 
 static void encode_fields(const AnimatableList *list, float *out) {
@@ -327,7 +349,7 @@ static void encode_fields(const AnimatableList *list, float *out) {
 		} else {
 			// 渐变中有很多重复的颜色，不必每次重新计算。
 			if (last && SDL_memcmp(last, field->color, sizeof *last) == 0) SDL_memcpy(out, last_out, 4 * sizeof *out);
-			else encode_color(color_resolve(*field->color, list->dark), out);
+			else encode_color(*field->color, list->dark, out);
 			last = field->color;
 			last_out = out;
 		}
@@ -1029,7 +1051,7 @@ static void present_view(View *view, SDL_FPoint shift) {
 					SDL_memcpy(saved, field->color, sizeof *field->color);
 					if (residual[0] != 0 || residual[1] != 0 || residual[2] != 0 || residual[3] != 0) {
 						float value[4];
-						encode_color(color_resolve(*field->color, list.dark), value);
+						encode_color(*field->color, list.dark, value);
 						for (int j = 0; j < 4; j++) value[j] += residual[j];
 						*field->color = decode_color(value);
 					}
@@ -1088,6 +1110,7 @@ static void present_view(View *view, SDL_FPoint shift) {
 }
 
 void animation_present(View *root) {
+	color_clear_temporary();
 	if (state.animated) present_view(root, (SDL_FPoint){0});
 }
 

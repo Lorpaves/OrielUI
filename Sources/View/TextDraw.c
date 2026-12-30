@@ -539,8 +539,8 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 			SDL_FRect rect = {(float)x / scale, (float)baseline / scale - run_style->ascent, run_style->width, run_style->height};
 			if (!attachment->view && !image_draw_surface(&inner, attachment->image, rect, (SDL_FRect){0, 0, 1, 1})) return false;
 		} else {
-			SDL_Color c = color_resolve(get_text_color(block, style), ctx->dark);
-			placement.color = (SDL_FColor){c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f * ctx->opacity};
+			placement.color = view_resolve_color(ctx, get_text_color(block, style));
+			placement.color.a *= ctx->opacity;
 			// 单独指定了颜色的部分和链接不使用渐变。
 			placement.gradient = style->attributes & TEXT_COLOR || text_style_is_link(style) ? NULL : area.gradient;
 			if (placement.gradient) placement.color.a = ctx->opacity;
@@ -593,6 +593,7 @@ static bool draw_lines(const TextBlock *block, const View *view, const View *are
 		}
 		gradient.mixed = mixed;
 	}
+	if (gradient.gradient && gradient_is_wide(gradient.gradient, false)) ctx->renderer->list.has_deep_color = true;
 	for (int i = 0; i < block->line_count; i++) {
 		const TextLine *line = &block->lines[i];
 		if (changed || line->start_index > bytes || line->length > bytes - line->start_index)

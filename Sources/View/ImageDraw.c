@@ -24,8 +24,9 @@ static bool append(ViewDrawContext *ctx, RenderTexture texture, SDL_FRect bounds
 
 static SDL_FColor get_color(const ViewDrawContext *ctx, const SDL_Color *tint) {
 	if (!tint) return (SDL_FColor){1, 1, 1, ctx->opacity};
-	SDL_Color color = color_resolve(*tint, ctx->dark);
-	return (SDL_FColor){color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f * ctx->opacity};
+	SDL_FColor color = view_resolve_color(ctx, *tint);
+	color.a *= ctx->opacity;
+	return color;
 }
 
 static void set_quad(TextVertex vertices[6], SDL_FRect rect, SDL_FRect source, SDL_FColor color) {
@@ -94,6 +95,7 @@ static bool draw_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rec
 	if (!texture.texture) return true;
 	Gradient resolved;
 	gradient = gradient_resolve(gradient, ctx->dark, &resolved);
+	if (kind != DRAW_IMAGE_MASK && gradient_is_wide(gradient, false)) ctx->renderer->list.has_deep_color = true;
 	GradientMesh mesh = {0};
 	if (!gradient_add_mesh(&mesh, gradient, rect, area, ctx->scale)) {
 		SDL_free(mesh.vertices);

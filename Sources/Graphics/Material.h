@@ -28,6 +28,3 @@ const Material *material_get(MaterialKind kind, bool dark);
 const Material *material_get_dynamic(MaterialKind kind);
 // 换成实际的材质，不是动态的时原样返回。
 const Material *material_resolve(const Material *material, bool dark);
-
-// 从 sRGB 换到 P3，毛玻璃和液态玻璃都在 P3 中计算颜色。
-SDL_FColor color_to_p3(SDL_FColor color);

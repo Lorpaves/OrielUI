@@ -19,6 +19,7 @@
 #include "test_mask.h"
 #include "test_filter.h"
 #include "test_transform.h"
+#include "test_wide_color.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -169,4 +170,8 @@ void test(){
 	test_view_anchor();
 	test_view_perspective();
 	test_transform_animation();
+	test_display_p3();
+	test_wide_drawing();
+	test_wide_image();
+	test_color_capacity();
 }
