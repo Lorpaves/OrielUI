@@ -21,6 +21,7 @@
 #include "test_transform.h"
 #include "test_wide_color.h"
 #include "test_capture.h"
+#include "test_window_backdrop.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -178,5 +179,7 @@ void test(){
 	test_capture_state();
 	test_capture_table();
 	test_capture_effects();
+	test_window_backdrop();
+	test_window_backdrop_pixels();
 	test_color_capacity();
 }

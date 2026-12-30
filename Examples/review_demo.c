@@ -1659,6 +1659,73 @@ static void create_snapshot(ReviewDemo *review) {
 	SDL_strlcpy(review->info_text, "点“拍照”", sizeof review->info_text);
 }
 
+// MARK: ---透出桌面---
+static View *add_desktop_panel(ReviewDemo *review, SDL_FRect frame, MaterialKind kind, char *title) {
+	View *panel = add_box(review, frame, 14, (SDL_Color){0});
+	panel->background = background_material_behind_window(material_get_dynamic(kind));
+	if (title) view_add_subview(panel, &create_text(review, title, 14, COLOR_LABEL)->base);
+	return panel;
+}
+
+static void show_desktop_state(ReviewDemo *review) {
+	bool visible = renderer_shows_desktop(review->renderer);
+	review->step = visible;
+	SDL_strlcpy(review->info_text, visible ? "现在可以透出桌面" : "现在不能透出桌面，使用不透明的颜色", sizeof review->info_text);
+	update_info(review);
+}
+
+static void SDLCALL switch_desktop_appearance(Button *button) {
+	ReviewDemo *review = button->userdata;
+	review->dark = !review->dark;
+	button->label.text = review->dark ? "外观：深色" : "外观：浅色";
+	view_set_needs_layout(&button->base);
+	*review->layout_dirty = true;
+	review->root->appearance = review->dark ? APPEARANCE_DARK : APPEARANCE_LIGHT;
+	show_desktop_state(review);
+}
+
+static void SDLCALL move_desktop_panel(Button *button) {
+	ReviewDemo *review = button->userdata;
+	View *panel = &review->boxes[1];
+	review->changed = !review->changed;
+	animation_begin(&review->stage, ANIMATION_SPRING(0.6f, 0.2f));
+	panel->transform.translation.x = review->changed ? 200 : 0;
+	animation_end();
+}
+
+static void SDLCALL fade_desktop_panel(Button *button) {
+	ReviewDemo *review = button->userdata;
+	View *panel = &review->boxes[1];
+	review->translucent = !review->translucent;
+	button->label.text = review->translucent ? "淡入" : "淡出";
+	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
+	panel->opacity = review->translucent ? 0 : 1;
+	animation_end();
+}
+
+static void create_desktop(ReviewDemo *review) {
+	static char *const names[] = {"菜单", "弹出面板", "标题行", "标题栏", "悬浮面板", "全屏"};
+	static const MaterialKind kinds[] = {MATERIAL_MENU, MATERIAL_POPOVER, MATERIAL_HEADER, MATERIAL_TITLEBAR, MATERIAL_HUD, MATERIAL_FULLSCREEN};
+	review->root->appearance = APPEARANCE_LIGHT;
+	View *sidebar = add_desktop_panel(review, (SDL_FRect){0, 0, 140, 236}, MATERIAL_SIDEBAR, "侧边栏");
+	sidebar->spacing = 14;
+	view_add_subview(sidebar, &create_text(review, "文字始终清晰", 13, COLOR_SECONDARY_LABEL)->base);
+	// 液态玻璃叠在上面。
+	Button *button = add_glass_button(review, (SDL_FRect){20, 180, 100, 36}, "液态玻璃", (SDL_Color){0});
+	button->label.text_color = COLOR_LABEL;
+	View *panel = add_desktop_panel(review, (SDL_FRect){0, 256, 230, 90}, MATERIAL_POPOVER, "移动和淡出");
+	panel->border = (Border){.width = 1, .color = COLOR_SEPARATOR};
+	panel->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 16, .offset_y = 4, .opacity = 0.3f};
+	for (int i = 0; i < 6; i++) {
+		add_desktop_panel(review, (SDL_FRect){(float)(i % 2) * 145 + 155, (float)(i / 2) * 82, 135, 72}, kinds[i], names[i]);
+	}
+	add_info(review, 0, 366);
+	add_control(review, "外观：浅色", switch_desktop_appearance);
+	add_control(review, "移动", move_desktop_panel);
+	add_control(review, "淡出", fade_desktop_panel);
+	show_desktop_state(review);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -1698,7 +1765,9 @@ static const ReviewPage pages[] = {
 	{"wide", "广色域和 HDR", "操作：把窗口放在支持 P3 的屏幕上看（MacBook 自带的都支持），再点“底色”。",
 		"应看到：每块颜色里有一个颜色稍淡的字，底色换成 sRGB 后消失。图片右边比窗口里的白色更亮。", create_wide},
 	{"snapshot", "存成图片", "操作：点“移动小球”，趁小球还在动时点“拍照”，可以连着点。",
-		"应看到：右边立即出现小球当时的样子，左边的动画不停顿。圆角外面能看到格子。8 倍的文字边缘清晰。", create_snapshot}
+		"应看到：右边立即出现小球当时的样子，左边的动画不停顿。圆角外面能看到格子。8 倍的文字边缘清晰。", create_snapshot},
+	{"desktop", "透出桌面的毛玻璃", "操作：把窗口拖到不同的壁纸和其他窗口上面，再点下面的按钮。点一下别的应用，看窗口没有激活时的样子。",
+		"应看到：面板里是窗口后面的内容，已经模糊。移动时边缘不露出缝隙。没有激活时变成不透明的颜色。", create_desktop}
 };
 
 static void destroy_paths(ReviewDemo *review) {
@@ -1819,6 +1888,8 @@ void review_destroy(ReviewDemo *review) {
 void review_handle_event(ReviewDemo *review, const SDL_Event *event) {
 	bool moved = event->type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event->type == SDL_EVENT_WINDOW_DISPLAY_CHANGED;
 	if (moved && pages[review->page].create == create_wide) show_headroom(review);
+	// 窗口显示之后，或者改变了“减少透明度”。
+	if (pages[review->page].create == create_desktop && renderer_shows_desktop(review->renderer) != review->step) show_desktop_state(review);
 	if (event->type != SDL_EVENT_SYSTEM_THEME_CHANGED) return;
 	if (pages[review->page].create == create_tint) update_system_tint(review);
 	if (pages[review->page].create == create_dark) update_theme(review);

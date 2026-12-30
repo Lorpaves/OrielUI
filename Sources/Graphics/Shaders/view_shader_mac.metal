@@ -407,7 +407,8 @@ fragment float4 fs_group(
 
 // 把浮点画布转换为线性亮度，输出到 HDR 窗口。
 fragment float4 fs_present(float4 pos [[position]], texture2d<float> canvas [[texture(0)]]) {
-	return float4(srgb_to_linear(canvas.read(uint2(pos.xy)).rgb), 1.0);
+	float4 color = canvas.read(uint2(pos.xy)); // 预乘 Alpha，透出桌面的地方不是不透明的
+	return float4(srgb_to_linear(color.rgb / max(color.a, 0.0001)), color.a);
 }
 
 struct GlassUniform {

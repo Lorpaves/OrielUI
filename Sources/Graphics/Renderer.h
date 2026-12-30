@@ -2,6 +2,7 @@
 #include "BlendMode.h"
 #include "Blur.h"
 #include "Filter.h"
+#include "Platform/SystemBackdrop.h"
 #include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_video.h>
 #include <SDL3_ttf/SDL_ttf.h>
@@ -56,8 +57,9 @@ typedef struct {
 
 // 名称以 ADD 结尾的与已有的内容相加，而不是盖在上面。两种画面在同一个组中按比例相加，就是准确的淡入淡出。
 // DRAW_IMAGE_MASK 不画出图片，只按它的不透明度保留已有的内容，用于在组中按任意形状裁剪。
+// DRAW_VIEW_ERASE 按视图的形状去掉已有的内容，露出窗口后面的桌面。
 typedef enum {
-	DRAW_VIEW, DRAW_VIEW_ADD, DRAW_SHADOW, DRAW_TEXT, DRAW_TEXT_ADD, DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK, DRAW_GROUP, DRAW_INNER_SHADOW, DRAW_KIND_COUNT,
+	DRAW_VIEW, DRAW_VIEW_ADD, DRAW_SHADOW, DRAW_TEXT, DRAW_TEXT_ADD, DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK, DRAW_GROUP, DRAW_INNER_SHADOW, DRAW_VIEW_ERASE, DRAW_KIND_COUNT,
 	// 以下没有自己的管线。毛玻璃分为两步：先取出现在的画面并模糊，画完阴影后再显示，这样阴影不会透过来。
 	DRAW_BACKDROP, DRAW_GLASS
 } DrawKind;
@@ -165,6 +167,14 @@ typedef struct {
 } DrawCommand;
 
 // 由 Renderer 持有并复用。实例按类型存储，命令保留树的绘制顺序。
+// 透出窗口后面的一块，由系统画在整个窗口的下面，见 SystemBackdrop.h。
+enum { MAX_WINDOW_BACKDROPS = 16 };
+
+typedef struct WindowBackdrop {
+	SystemBackdrop system;
+	Uint32 view; // 对应的 DRAW_VIEW_ERASE 的编号，颜色为看不到桌面时使用的颜色
+} WindowBackdrop;
+
 typedef struct RenderList {
 	ViewInstance *views;
 	ShadowInstance *shadows;
@@ -175,6 +185,8 @@ typedef struct RenderList {
 	RenderGroup *groups;
 	GlassItem *glasses;
 	LayerFilter *filters;
+	WindowBackdrop window_backdrops[MAX_WINDOW_BACKDROPS];
+	Uint32 window_backdrop_count;
 	TTF_Text **lines; // 每行一段或多段文字，保持图集引用直到下一次构建
 	Uint32 vertex_count, vertex_capacity;
 	Uint32 line_count, line_capacity;
@@ -216,6 +228,7 @@ typedef struct Renderer {
 	struct RenderShared *shared;  // 由第一个 Renderer 持有
 	struct Renderer *offscreen;   // 存成图片时使用，见 RenderCapture.c
 	struct Renderer *owner;       // offscreen 属于哪一个 Renderer，不是 offscreen 时为 NULL
+	struct { bool checked, visible, used; } desktop; // 能不能透出窗口后面的桌面，每次重新生成命令时检查；上一帧有没有用到
 
 	// 没有窗口时画到 output，由 RenderCapture.c 填写。
 	SDL_GPUTexture *output;
@@ -367,6 +380,8 @@ typedef struct RenderFrame {
 float renderer_get_scale(const Renderer *renderer);
 // 窗口或图片的大小，单位为物理像素。都没有时返回 false。
 bool renderer_get_output_size(const Renderer *renderer, int *width, int *height);
+// 能不能透出窗口后面的桌面。存成图片时总是不能。
+bool renderer_shows_desktop(Renderer *renderer);
 // 等到屏幕的下一次刷新，返回这次刷新的时间（SDL_GetTicksNS 的时间轴）。
 // 在主循环开头、读取输入之前调用，画面才能紧跟输入。返回值可以直接传给 view_update。
 // next_update 为 view_update 给出的时间，在此之前没有输入时会一直休眠，不占用 CPU。传入 0 表示不休眠。

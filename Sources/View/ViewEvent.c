@@ -382,9 +382,9 @@ bool view_send_scroll(View *root, const ScrollGesture *gesture) {
 }
 
 // MARK: ---分发---
-static bool has_glass(const View *view) {
-	bool found = view->background.type == BACKGROUND_GLASS;
-	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = has_glass(child);
+static bool follows_window_state(const View *view) {
+	bool found = view->background.type == BACKGROUND_GLASS || view->background.type == BACKGROUND_MATERIAL_BEHIND_WINDOW;
+	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = follows_window_state(child);
 	return found;
 }
 
@@ -453,8 +453,8 @@ static bool handle_event(View *root, const SDL_Event *event) {
 			}
 			if (event->type == SDL_EVENT_WINDOW_RESIZED) break;
 			// fallthrough
-		case SDL_EVENT_WINDOW_FOCUS_GAINED: // 焦点框和液态玻璃的高光随窗口激活显示
-			return view_get_first_responder(root) != NULL || has_glass(root);
+		case SDL_EVENT_WINDOW_FOCUS_GAINED: // 焦点框、液态玻璃的高光和透出的桌面随窗口激活显示
+			return view_get_first_responder(root) != NULL || follows_window_state(root);
 		case SDL_EVENT_SYSTEM_THEME_CHANGED: return true; // 动态颜色跟随系统的外观，液态玻璃跟随系统的色调
 		default: break;
 	}

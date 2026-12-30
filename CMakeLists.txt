@@ -75,7 +75,8 @@ if(APPLE)
 	target_link_libraries(cview PRIVATE "-framework CoreText")
 	# 触控板手势、屏幕节拍和键盘导航设置需要使用系统接口
 	enable_language(OBJC)
-	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m)
+	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
+		Sources/Platform/SystemBackdrop.m)
 	target_sources(cview PRIVATE ${objc_sources})
 	set_source_files_properties(${objc_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 	target_link_libraries(cview PRIVATE "-framework AppKit" "-framework QuartzCore")
@@ -96,7 +97,7 @@ if(APPLE)
 else()
 	target_sources(cview PRIVATE
 		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemFocus.c
-		Sources/Platform/SystemGlass.c Sources/Platform/SystemText_icu.c)
+		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
 		target_sources(cview PRIVATE Sources/Platform/SystemText_windows.c)
 		target_link_libraries(cview PRIVATE advapi32) # 读取主题色

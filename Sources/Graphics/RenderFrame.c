@@ -78,6 +78,31 @@ static void get_glass_size(const GlassItem *glass, int *width, int *height) {
 	*height = (glass->region.h + blur->margin * 2 + size - 1) / size * size;
 }
 
+// 读不到桌面的内容，先在透出桌面的地方画上不透明的颜色，毛玻璃和液态玻璃才不会变黑。
+static void fill_window_backdrops(Renderer *r, RenderFrame frame, const GlassItem *glass, float ratio) {
+	bool transformed = glass->group && r->list.groups[glass->group - 1].in_transform; // 坐标与窗口不同
+	if (!r->list.window_backdrop_count || transformed) return;
+	SDL_FPoint unit = {frame.width / (float)frame.viewport.w / ratio, frame.height / (float)frame.viewport.h / ratio};
+	float x = (float)(glass->region.x - glass->blur.margin) * ratio, y = (float)(glass->region.y - glass->blur.margin) * ratio;
+	ScreenUniform screen = {.origin = {x * unit.x, y * unit.y}, .size = {(float)frame.region.w * unit.x, (float)frame.region.h * unit.y}};
+	FrameUniform uniform = {.scale = {unit.x, unit.y}, .origin = {x, y}, .content_headroom = 1, .display_headroom = r->headroom, .wide = r->deep_color};
+	SDL_Rect inside = {
+		(int)((float)glass->blur.margin * ratio), (int)((float)glass->blur.margin * ratio),
+		(int)SDL_ceilf((float)glass->region.w * ratio), (int)SDL_ceilf((float)glass->region.h * ratio)
+	};
+	SDL_SetGPUScissor(frame.pass, &inside);
+	SDL_PushGPUFragmentUniformData(frame.cmd, 0, &uniform, sizeof uniform);
+	SDL_BindGPUGraphicsPipeline(frame.pass, r->shared->pipelines[1][DRAW_VIEW]);
+	SDL_BindGPUVertexStorageBuffers(frame.pass, 0, &r->view_buffer, 1);
+	SDL_BindGPUFragmentStorageBuffers(frame.pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
+	for (Uint32 i = 0; i < r->list.window_backdrop_count; i++) {
+		screen.first_instance = r->list.window_backdrops[i].view;
+		SDL_PushGPUVertexUniformData(frame.cmd, 0, &screen, sizeof screen);
+		SDL_DrawGPUPrimitives(frame.pass, 6, 1, 0, 0);
+	}
+	SDL_SetGPUScissor(frame.pass, &frame.region);
+}
+
 // 把后面现在的画面取到 target，大小为原来的 ratio 倍。这时没有正在进行的 pass。
 static bool capture_glass(Renderer *r, RenderFrame *frame, const GlassItem *glass, SDL_GPUTexture *canvas, SDL_GPUTexture *target, float ratio) {
 	const Blur *blur = &glass->blur;
@@ -85,6 +110,7 @@ static bool capture_glass(Renderer *r, RenderFrame *frame, const GlassItem *glas
 	get_glass_size(glass, &width, &height);
 	SDL_FRect inside = {(float)blur->margin * ratio, (float)blur->margin * ratio, (float)glass->region.w * ratio, (float)glass->region.h * ratio};
 	if (!renderer_begin_pass(frame, target, (SDL_Rect){0, 0, (int)((float)width * ratio), (int)((float)height * ratio)}, 1, (SDL_FColor){0})) return false;
+	fill_window_backdrops(r, *frame, glass, ratio);
 	renderer_draw_quad(r, frame, r->shared->pipelines[1][DRAW_IMAGE], canvas, glass->first_vertex, inside, 0);
 	// 再加上所在的组中已经画好的部分，从外到里。中间有旋转或缩放时，外面的组坐标不同，不包括它们。
 	Uint32 chain[32];
@@ -266,7 +292,7 @@ static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch)
 	SDL_GPUBuffer *buffer = r->text_buffer;
 	SDL_GPUTextureSamplerBinding texture = {batch.texture, r->shared->text_sampler};
 	Uint32 vertices = batch.count, instances = 1;
-	if (batch.kind == DRAW_VIEW || batch.kind == DRAW_VIEW_ADD || batch.kind == DRAW_SHADOW || batch.kind == DRAW_INNER_SHADOW) {
+	if (batch.kind == DRAW_VIEW || batch.kind == DRAW_VIEW_ADD || batch.kind == DRAW_VIEW_ERASE || batch.kind == DRAW_SHADOW || batch.kind == DRAW_INNER_SHADOW) {
 		// 每个批次的 instance_id 从 0 开始，Metal 通过 first_instance 定位到对应数组。
 		buffer = batch.kind == DRAW_SHADOW ? r->shadow_buffer : r->view_buffer;
 		vertices = 6;
@@ -396,10 +422,21 @@ bool renderer_draw_list(Renderer *r, RenderFrame *frame) {
 	return renderer_present(r, frame);
 }
 
+// 与这一帧一起提交，下面的桌面才会和挖出的洞对齐。
+static void update_window_backdrops(Renderer *r) {
+	int count = (int)r->list.window_backdrop_count;
+	if (!r->window || (!count && !r->desktop.used)) return;
+	SystemBackdrop backdrops[MAX_WINDOW_BACKDROPS];
+	for (int i = 0; i < count; i++) backdrops[i] = r->list.window_backdrops[i].system;
+	system_backdrop_update(r->window, backdrops, count);
+	r->desktop.used = count > 0;
+}
+
 bool renderer_draw_frame(Renderer *r) {
 	RenderFrame frame;
 	if (!renderer_begin_frame(r, &frame)) return false;
 	if (!frame.cmd) return true;
 	bool ok = renderer_draw_list(r, &frame);
+	update_window_backdrops(r);
 	return renderer_end_frame(r, &frame, ok);
 }

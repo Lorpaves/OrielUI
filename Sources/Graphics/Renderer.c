@@ -128,7 +128,8 @@ static SDL_GPUShader *create_shader(SDL_GPUDevice *device, ShaderName name, SDL_
 typedef enum OutputBlend {
 	BLEND_OVER,
 	BLEND_ADD,
-	BLEND_MASK // 已有的内容乘以新内容的不透明度
+	BLEND_MASK, // 已有的内容乘以新内容的不透明度
+	BLEND_ERASE // 相反，新内容越不透明，留下的越少
 } OutputBlend;
 
 static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
@@ -160,6 +161,8 @@ static inline SDL_GPUGraphicsPipeline *make_ui_pipline(
 	} else if (blend == BLEND_MASK) {
 		target.blend_state.src_color_blendfactor = target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
 		target.blend_state.dst_color_blendfactor = target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+	} else if (blend == BLEND_ERASE) {
+		target.blend_state.src_color_blendfactor = target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
 	}
 
 	SDL_GPUGraphicsPipelineCreateInfo p = {0};
@@ -186,11 +189,12 @@ static SDL_GPUGraphicsPipeline *load_pipeline(SDL_GPUDevice *device, SDL_GPUText
 		[DRAW_IMAGE_ADD] = {VS_TEXT, FS_IMAGE, 1},
 		[DRAW_IMAGE_MASK] = {VS_TEXT, FS_IMAGE, 1},
 		[DRAW_GROUP] = {VS_GROUP, FS_GROUP, 1},
-		[DRAW_INNER_SHADOW] = {VS_VIEW, FS_INNER_SHADOW, 0}
+		[DRAW_INNER_SHADOW] = {VS_VIEW, FS_INNER_SHADOW, 0},
+		[DRAW_VIEW_ERASE] = {VS_VIEW, FS_VIEW, 0}
 	};
 	bool adds = kind == DRAW_VIEW_ADD || kind == DRAW_TEXT_ADD || kind == DRAW_IMAGE_ADD;
 	return make_ui_pipline(device, format, shaders[kind].vertex, shaders[kind].fragment, shaders[kind].samplers,
-		kind == DRAW_IMAGE_MASK ? BLEND_MASK : adds ? BLEND_ADD : BLEND_OVER);
+		kind == DRAW_IMAGE_MASK ? BLEND_MASK : kind == DRAW_VIEW_ERASE ? BLEND_ERASE : adds ? BLEND_ADD : BLEND_OVER);
 }
 
 // 为指定的输出格式创建全部管线，已经有的不重复创建。present 不为 NULL 时同时创建输出到窗口的管线。
@@ -776,8 +780,8 @@ SDL_GPUTexture *renderer_acquire_target(Renderer *r, SDL_GPUTextureFormat format
 }
 
 bool renderer_prepare_float_pipelines(Renderer *r) {
-	const DrawKind kinds[] = {DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK};
-	for (int i = 0; i < 3; i++) {
+	const DrawKind kinds[] = {DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK, DRAW_VIEW};
+	for (size_t i = 0; i < SDL_arraysize(kinds); i++) {
 		SDL_GPUGraphicsPipeline **pipeline = &r->shared->pipelines[1][kinds[i]];
 		if (!*pipeline) *pipeline = load_pipeline(r->device, RENDER_FLOAT_FORMAT, kinds[i]);
 		if (!*pipeline) return false;
@@ -991,6 +995,7 @@ void renderer_release_textures(Renderer *r) {
 void renderer_deinit(Renderer *renderer) {
 	if (!renderer) return;
 
+	if (renderer->desktop.used) system_backdrop_update(renderer->window, NULL, 0);
 	if (renderer->offscreen) renderer_deinit(renderer->offscreen);
 	SDL_free(renderer->offscreen);
 	frame_clock_destroy(renderer->clock);
@@ -1270,7 +1275,8 @@ void renderer_reset_list(Renderer *r) {
 	RenderList *list = &r->list;
 	list->view_count = list->shadow_count = list->command_count = 0;
 	list->gradient_count = 0;
-	list->glass_count = list->filter_count = 0;
+	list->glass_count = list->filter_count = list->window_backdrop_count = 0;
+	r->desktop.checked = false;
 	list->clip_count = list->group_count = list->current_group = list->merge_start = 0;
 	list->has_deep_color = false;
 	clear_text_lines(list);
@@ -1347,7 +1353,7 @@ bool renderer_present(Renderer *r, RenderFrame *frame) {
 		SDL_BlitGPUTexture(frame->cmd, &(SDL_GPUBlitInfo){.source = source, .destination = target, .load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_NEAREST});
 		return true;
 	}
-	if (!renderer_begin_pass(frame, frame->swapchain, frame->viewport, 0, (SDL_FColor){0, 0, 0, 1})) return false;
+	if (!renderer_begin_pass(frame, frame->swapchain, frame->viewport, 0, (SDL_FColor){0})) return false; // 透出桌面的地方保持透明
 	SDL_BindGPUGraphicsPipeline(frame->pass, r->shared->present_pipeline);
 	SDL_BindGPUVertexStorageBuffers(frame->pass, 0, &r->text_buffer, 1);
 	SDL_BindGPUFragmentStorageBuffers(frame->pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
@@ -1398,6 +1404,12 @@ bool renderer_get_output_size(const Renderer *r, int *width, int *height) {
 	*width = r->output_width;
 	*height = r->output_height;
 	return *width > 0 && *height > 0;
+}
+
+bool renderer_shows_desktop(Renderer *r) {
+	if (!r->desktop.checked) r->desktop.visible = r->window && system_backdrop_is_available(r->window);
+	r->desktop.checked = true;
+	return r->desktop.visible;
 }
 
 SDL_GPUTextureFormat renderer_get_format(const Renderer *r) {

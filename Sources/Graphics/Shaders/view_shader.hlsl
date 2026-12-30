@@ -444,7 +444,8 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 // 把浮点画布转换为线性亮度，输出到 HDR 窗口。
 #ifdef FS_PRESENT
 float4 main(float4 pos : SV_Position) : SV_Target0 {
-	return float4(srgb_to_linear(image.Load(int3(int2(pos.xy), 0)).rgb), 1.0);
+	float4 color = image.Load(int3(int2(pos.xy), 0)); // 预乘 Alpha，透出桌面的地方不是不透明的
+	return float4(srgb_to_linear(color.rgb / max(color.a, 0.0001)), color.a);
 }
 #endif
 

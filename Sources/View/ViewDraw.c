@@ -291,14 +291,18 @@ static bool merges_glass(const View *view) {
 
 // 需要取出后面的画面。
 static bool has_backdrop(const View *view) {
-	return view->background.type >= BACKGROUND_MATERIAL;
+	return view->background.type >= BACKGROUND_MATERIAL && view->background.type != BACKGROUND_MATERIAL_BEHIND_WINDOW;
+}
+
+static bool shows_desktop(const View *view) {
+	return view->background.type == BACKGROUND_MATERIAL_BEHIND_WINDOW && view->width > 0 && view->height > 0;
 }
 
 // 子树会画出几层内容。达到 2 层就可能互相重叠，不必继续数。
 static int count_layers(const View *v) {
 	if (is_invisible(v)) return 0;
 	const ViewClass *view_class = view_get_class(v);
-	int layers = has_shadow(v) + has_background(v) + has_inner_shadow(v) + has_backdrop(v) + (v->is_first_responder && v->shows_focus_ring) + (view_class->draw_above != NULL); // 滚动条会盖住内容
+	int layers = has_shadow(v) + shows_desktop(v) + has_background(v) + has_inner_shadow(v) + has_backdrop(v) + (v->is_first_responder && v->shows_focus_ring) + (view_class->draw_above != NULL); // 滚动条会盖住内容
 	if (v->width > 0 && v->height > 0 && view_class->draw_content) {
 		// 普通文字和图片只有一层，富文本有背景和下划线，自定义内容可能自行叠加多层。
 		layers += view_class->draws_single_layer ? 1 : 2;
@@ -446,6 +450,42 @@ static bool is_window_active(const ViewDrawContext *ctx) {
 	const Renderer *renderer = ctx->renderer;
 	SDL_Window *window = renderer->owner ? renderer->owner->window : renderer->window; // 存成图片时与窗口中的样子相同
 	return !window || SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS;
+}
+
+// 系统把模糊后的桌面画在整个窗口的下面，我们在窗口的内容上挖一个洞露出它。画到离屏纹理时挖不到窗口。
+static bool can_punch(const ViewDrawContext *ctx) {
+	const RenderList *list = &ctx->renderer->list;
+	return !list->current_group && !ctx->transformed && list->window_backdrop_count < MAX_WINDOW_BACKDROPS && renderer_shows_desktop(ctx->renderer);
+}
+
+static SDL_FColor get_opaque(SDL_FColor color, SDL_FColor tint) {
+	return color.a > 0 ? color : (SDL_FColor){tint.r, tint.g, tint.b, 1};
+}
+
+// 透出桌面，不能透出时画不透明的颜色。
+static bool append_desktop(const View *view, const ViewDrawContext *ctx, float opacity) {
+	const Material *material = material_resolve(view->background.material, ctx->dark);
+	bool active = is_window_active(ctx), punched = ctx->punched == view;
+	SDL_FColor opaque = get_opaque(active ? material->opaque : material->inactive.color, material->tint);
+	View part = {
+		.x = view->x, .y = view->y, .width = view->width, .height = view->height, .corner_radius = view->corner_radius,
+		.background = background_color(color_create_temporary(opaque))
+	};
+	if (!punched && !can_punch(ctx)) return append_view(&part, ctx, opacity, DRAW_VIEW);
+	RenderList *list = &ctx->renderer->list;
+	Uint32 index = list->view_count;
+	if (!append_view(&part, ctx, opacity, DRAW_VIEW_ERASE)) return false;
+	SDL_Rect region = get_pixel_rect(view, ctx, 0);
+	bool visible = list->view_count > index && SDL_GetRectIntersection(&region, &ctx->clip, &region) && SDL_GetRectIntersection(&region, &ctx->limit, &region);
+	if (punched || !visible) return true;
+	WindowBackdrop backdrop = {.view = index, .system = {
+		.frame = {(float)region.x / ctx->scale, (float)region.y / ctx->scale, (float)region.w / ctx->scale, (float)region.h / ctx->scale},
+		.blur = material->blur, .saturation = material->saturation, .tint = material->tint,
+		.darkest = material->darkest, .brightest = material->brightest, .wallpaper = material->wallpaper
+	}};
+	if (!active) backdrop.system = (SystemBackdrop){.frame = backdrop.system.frame, .saturation = 1, .tint = opaque, .brightest = 1, .wallpaper = material->inactive.wallpaper};
+	list->window_backdrops[list->window_backdrop_count++] = backdrop;
+	return true;
 }
 
 // 一起画的几块液态玻璃，位置包括 ctx 的 offset。
@@ -664,6 +704,7 @@ static bool draw_faded_content(const View *view, const ViewDrawContext *ctx, con
 
 // 毛玻璃以外的内容。
 static bool draw_body(const View *view, ViewDrawContext ctx) {
+	if (shows_desktop(view) && !append_desktop(view, &ctx, ctx.opacity)) return false;
 	if (has_background(view) && !append_background(view, &ctx, ctx.opacity)) return false;
 	if (has_inner_shadow(view) && !append_inner_shadow(view, &ctx, ctx.opacity)) return false;
 
@@ -990,6 +1031,10 @@ static bool draw_tree(const View *view, ViewDrawContext *ctx) {
 	// 有重叠的半透明子树先按不透明画好，再整体叠加。外层的圆角裁剪在叠加时处理。
 	RenderList *list = &ctx->renderer->list;
 	RenderGroup group = {.opacity = opacity, .scale = ctx->scale, .in_transform = ctx->transformed};
+	if (shows_desktop(view) && !is_masked(view) && !has_filter(view) && can_punch(ctx)) { // 组中挖不到窗口，所以先挖好
+		if (!append_desktop(view, &inner, opacity)) return false;
+		inner.punched = view;
+	}
 	if (!render_list_begin_group(list, group, ctx->clip, ctx->mask)) return false;
 	inner.opacity = 1;
 	inner.mask = 0;

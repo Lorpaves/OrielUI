@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop
 ```
 
 ## 目录
@@ -85,7 +85,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `RenderFilter` | 用 GPU 处理画完的一组内容，只认识模糊和颜色矩阵，不知道有哪些滤镜 |
 | `Blur` | 模糊，由阴影、毛玻璃和滤镜共用 |
 | `RendererInternal.h` | 只供 `Renderer`、`RenderFrame`、`RenderFilter`、`RenderCapture` 和 `Blur` 使用 |
-| `Background` | 视图的背景：纯色、渐变、毛玻璃或液态玻璃 |
+| `Background` | 视图的背景：纯色、渐变、毛玻璃（窗口里的内容或者后面的桌面）、液态玻璃 |
 | `Gradient` | 线性、径向和角向渐变，用于视图的背景和遮罩、`Shape` 和文字 |
 | `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |
 | `SystemColor` | 随浅色、深色外观变化的颜色，以及 P3 广色域的颜色，与 `NSColor` 相同 |
@@ -118,6 +118,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemImage` | HEIC、RAW、HDR 和 P3 等图片 | `.c` | `.c` | `.c` |
 | `SystemFocus` | 键盘导航的设置 | `.m` | `.c` | `.c` |
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |
+| `SystemBackdrop` | 透出窗口后面的桌面 | `.m` | 不支持 | 不支持 |
 | `ScrollGesture` | 触控板手势 | `.m` | `.c` | `.c` |
 | `FrameClock` | 屏幕刷新的节拍 | `.m` | `.c` | `.c` |
 | `FontOutline` | 苹方的字形 | `_mac.c` | 不需要 | 不需要 |
