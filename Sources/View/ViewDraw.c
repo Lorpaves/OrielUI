@@ -263,10 +263,11 @@ static bool has_backdrop(const View *view) {
 // 子树会画出几层内容。达到 2 层就可能互相重叠，不必继续数。
 static int count_layers(const View *v) {
 	if (is_invisible(v)) return 0;
-	int layers = has_shadow(v) + has_background(v) + has_inner_shadow(v) + has_backdrop(v) + (v->is_first_responder && v->shows_focus_ring) + (v->draw_above != NULL); // 滚动条会盖住内容
-	if (v->width > 0 && v->height > 0 && v->draw_content && v->draw_content != view_draw_default_content) {
+	const ViewClass *view_class = view_get_class(v);
+	int layers = has_shadow(v) + has_background(v) + has_inner_shadow(v) + has_backdrop(v) + (v->is_first_responder && v->shows_focus_ring) + (view_class->draw_above != NULL); // 滚动条会盖住内容
+	if (v->width > 0 && v->height > 0 && view_class->draw_content) {
 		// 普通文字和图片只有一层，富文本有背景和下划线，自定义内容可能自行叠加多层。
-		layers += v->draws_single_layer ? 1 : 2;
+		layers += view_class->draws_single_layer ? 1 : 2;
 	}
 	for (const View *child = v->first_child; child && layers < 2; child = child->next_sibling)
 		layers += count_layers(child);
@@ -292,8 +293,8 @@ static SDL_FRect unite_bounds(SDL_FRect a, SDL_FRect b) {
 // 不知道会画到哪里，或者必须画的视图。
 static bool has_unknown_bounds(const View *view) {
 	if (view->is_first_responder || animation_is_active(view)) return true; // 输入框绘制时才会打开输入法
-	bool custom = view->draw_content && view->draw_content != view_draw_default_content;
-	return custom && !view->get_drawn_bounds && !view->clip_to_bounds;
+	const ViewClass *view_class = view_get_class(view);
+	return view_class->draw_content && !view_class->get_drawn_bounds && !view->clip_to_bounds;
 }
 
 bool SDLCALL view_draws_nearby(const View *view, SDL_FRect *bounds) {
@@ -305,13 +306,14 @@ bool SDLCALL view_draws_nearby(const View *view, SDL_FRect *bounds) {
 // 计算自己连同子视图画出的范围，坐标与 view 的 x、y 相同，宽度小于 0 表示什么也没有。
 static SDL_FRect measure_bounds(View *view) {
 	view_update_displayed(view);
+	const ViewClass *view_class = view_get_class(view);
 	SDL_FRect bounds = {view->x, view->y, view->width, view->height};
-	if (view->draw_content != view_draw_default_content) {
+	if (view_class->draw_content) {
 		// 笔画、输入框的边框等可能略微超出视图。
 		float outset = 8 + view->height / 2;
 		bounds = (SDL_FRect){bounds.x - outset, bounds.y - outset, bounds.w + outset * 2, bounds.h + outset * 2};
 	}
-	bool known = !view->get_drawn_bounds || view->get_drawn_bounds(view, &bounds);
+	bool known = !view_class->get_drawn_bounds || view_class->get_drawn_bounds(view, &bounds);
 	if (has_shadow(view) && !casts_content_shadow(view)) {
 		float blur = maxf(0, view->shadow.radius);
 		bounds = unite_bounds(bounds, (SDL_FRect){
@@ -319,11 +321,8 @@ static SDL_FRect measure_bounds(View *view) {
 		});
 	}
 	SDL_FPoint shift = animation_get_shift(view);
-	if (view->scrolling) {
-		SDL_FPoint offset = view->scrolling->get_offset(view);
-		shift.x -= offset.x;
-		shift.y -= offset.y;
-	}
+	shift.x -= view->bounds_origin.x;
+	shift.y -= view->bounds_origin.y;
 	for (View *child = view->first_child; child; child = child->next_sibling) {
 		SDL_FRect inner = measure_bounds(child);
 		if (view->clip_to_bounds || is_empty_bounds(inner)) continue;
@@ -351,12 +350,12 @@ static SDL_FRect measure_bounds(View *view) {
 		}
 		bounds = get_bounds(corners);
 	}
-	return view->drawn_bounds = bounds;
+	return view->internal.drawn_bounds = bounds;
 }
 
 // 整个视图都在屏幕或裁剪范围以外。多留 2 个像素，用于取整和平滑边缘。
 static bool is_out_of_sight(const View *view, const ViewDrawContext *ctx) {
-	SDL_FRect bounds = view->drawn_bounds;
+	SDL_FRect bounds = view->internal.drawn_bounds;
 	if (is_empty_bounds(bounds)) return true;
 	bounds = (SDL_FRect){
 		(bounds.x + ctx->offset_x) * ctx->scale - 2, (bounds.y + ctx->offset_y) * ctx->scale - 2,
@@ -415,8 +414,8 @@ typedef struct GlassGroup {
 
 // 找到里面的液态玻璃，超过 LIQUID_MAX_SHAPES 的单独绘制。旋转或缩放过的不能合并。
 static void collect_glass(const View *view, SDL_FPoint offset, GlassGroup *group) {
-	SDL_FPoint shift = animation_get_shift(view), scrolled = view->scrolling ? view->scrolling->get_offset(view) : (SDL_FPoint){0};
-	offset = (SDL_FPoint){offset.x + shift.x - scrolled.x, offset.y + shift.y - scrolled.y};
+	SDL_FPoint shift = animation_get_shift(view), origin = view->bounds_origin;
+	offset = (SDL_FPoint){offset.x + shift.x - origin.x, offset.y + shift.y - origin.y};
 	for (const View *child = view->first_child; child; child = child->next_sibling) {
 		if (is_invisible(child) || view_has_transform(child)) continue;
 		if (get_glass(child) && group->count < LIQUID_MAX_SHAPES) {
@@ -580,16 +579,14 @@ static bool draw_body(const View *view, ViewDrawContext ctx) {
 		if (!view_clip_to_bounds(view, &ctx)) return false;
 		if (SDL_RectEmpty(&ctx.clip)) return true;
 	}
-	if (view->width > 0 && view->height > 0 && view->draw_content &&
-	    !view->draw_content(view, &ctx)) return false;
+	const ViewClass *view_class = view_get_class(view);
+	if (view->width > 0 && view->height > 0 && view_class->draw_content &&
+	    !view_class->draw_content(view, &ctx)) return false;
 
 	// 滚动只移动子视图。对齐到物理像素，避免滚动时文字和背景错开。
 	ViewDrawContext own = ctx;
-	if (view->scrolling) {
-		SDL_FPoint offset = view->scrolling->get_offset(view);
-		ctx.offset_x -= SDL_roundf(offset.x * ctx.scale) / ctx.scale;
-		ctx.offset_y -= SDL_roundf(offset.y * ctx.scale) / ctx.scale;
-	}
+	ctx.offset_x -= SDL_roundf(view->bounds_origin.x * ctx.scale) / ctx.scale;
+	ctx.offset_y -= SDL_roundf(view->bounds_origin.y * ctx.scale) / ctx.scale;
 	SDL_FPoint shift = animation_get_shift(view);
 	ctx.offset_x += shift.x;
 	ctx.offset_y += shift.y;
@@ -603,7 +600,7 @@ static bool draw_body(const View *view, ViewDrawContext ctx) {
 		if (!view_draw_tree(child, &inner)) return false;
 	}
 	if (!view->leaves_below && !draw_leaving(view, &ctx)) return false;
-	return !view->draw_above || view->draw_above(view, &own); // 固定不动，不随子视图滚动
+	return !view_class->draw_above || view_class->draw_above(view, &own); // 固定不动，不随子视图滚动
 }
 
 static bool draw_transformed(const View *view, const ViewDrawContext *ctx, float opacity, bool body);
@@ -648,10 +645,10 @@ static bool draw_in_group(const View *view, const ViewDrawContext *ctx, bool sha
 	SDL_Surface *mask = NULL;
 	if (view->clip_path) {
 		View *owner = (View *)view;
-		if (!owner->clip_cache) owner->clip_cache = SDL_calloc(1, sizeof *owner->clip_cache);
-		if (!owner->clip_cache) return false;
-		if (!path_cache_update(owner->clip_cache, view->clip_path, view, view->clip_view_box, NULL, view->clip_even_odd, &inner, &rect)) return false;
-		mask = owner->clip_cache->mask.surface;
+		if (!owner->internal.clip_cache) owner->internal.clip_cache = SDL_calloc(1, sizeof *owner->internal.clip_cache);
+		if (!owner->internal.clip_cache) return false;
+		if (!path_cache_update(owner->internal.clip_cache, view->clip_path, view, view->clip_view_box, NULL, view->clip_even_odd, &inner, &rect)) return false;
+		mask = owner->internal.clip_cache->mask.surface;
 		SDL_Rect pixels = {
 			(int)SDL_lroundf(rect.x * ctx->scale), (int)SDL_lroundf(rect.y * ctx->scale),
 			(int)SDL_lroundf(rect.w * ctx->scale), (int)SDL_lroundf(rect.h * ctx->scale)
@@ -817,7 +814,8 @@ static bool draw_blended(const View *view, const ViewDrawContext *ctx, float opa
 
 static bool draw_tree(const View *view, ViewDrawContext *ctx) {
 	float own = SDL_clamp(view->opacity, 0.0f, 1.0f);
-	if (view->get_opacity) own *= view->get_opacity(view);
+	const ViewClass *view_class = view_get_class(view);
+	if (view_class->get_opacity) own *= view_class->get_opacity(view);
 	float opacity = ctx->opacity * own;
 	if (opacity <= 0 || view->hidden || view->omitted) return true;
 	if (view->blend_mode && renderer_supports_blend(ctx->renderer)) return draw_blended(view, ctx, opacity);
@@ -848,7 +846,8 @@ bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
 
 static bool update_tree(View *view, bool hidden, Uint64 now, Uint64 *next) {
 	hidden |= view->hidden; // 动图等看不见时不需要更新，动画仍要走完
-	bool changed = !hidden && view->update && view->update(view, now, next);
+	const ViewClass *view_class = view_get_class(view);
+	bool changed = !hidden && view_class->update && view_class->update(view, now, next);
 	changed |= animation_update(view, now, next);
 	for (View *child = view->first_child; child; child = child->next_sibling)
 		changed |= update_tree(child, hidden, now, next);
@@ -886,8 +885,9 @@ static void update_text_input(Renderer *renderer) {
 
 // 返回是否有视图使用了动画。
 static bool prepare_tree(View *view) {
-	if (view->prepare_draw) view->prepare_draw(view);
-	bool animated = view->animator || view->animation.type;
+	const ViewClass *view_class = view_get_class(view);
+	if (view_class->prepare_draw) view_class->prepare_draw(view);
+	bool animated = view->internal.animator || view->animation.type;
 	for (View *child = view->first_child; child; child = child->next_sibling) animated |= prepare_tree(child);
 	return animated;
 }

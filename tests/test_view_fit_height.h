@@ -154,7 +154,7 @@ void test_view_fit_height(void) {
             .sizing_rule_vertical = SIZING_RULE_FIT,
             .width = 120, // 扣掉左右 padding(20) 后可用宽 100 -> 2行 -> 内容高 40
             .padding = { .left = 10, .right = 10, .top = 5, .bottom = 5 },
-            .fitting_size = mock_wrap_text
+            .view_class = &(ViewClass){.fitting_size = mock_wrap_text}
         };
         view_fit_height(&text);
         CHECK_HEIGHT("7a. 换行文本(宽120->2行)", &text, 50, 50);
@@ -167,7 +167,7 @@ void test_view_fit_height(void) {
             .sizing_rule_vertical = SIZING_RULE_FIT,
             .width = 10, // 小于左右 padding 之和(30)，应夹紧成 0 而不是传 -20
             .padding = { .left = 15, .right = 15 },
-            .fitting_size = mock_wrap_text
+            .view_class = &(ViewClass){.fitting_size = mock_wrap_text}
         };
         view_fit_height(&tiny);
         CHECK_HEIGHT("7c. 宽度小于padding防负数", &tiny, 20, 20);
@@ -186,7 +186,7 @@ void test_view_fit_height(void) {
             .sizing_rule_vertical = SIZING_RULE_FIT,
             .axis = AXIS_VERTICAL,
             .padding = { .top = 5, .bottom = 5 },
-            .get_min_height = mock_min_h_50 // 覆盖内容最小高度为 50
+            .view_class = &(ViewClass){.get_min_height = mock_min_h_50} // 覆盖内容最小高度为 50
         };
         View item1 = { .sizing_rule_vertical = SIZING_RULE_FIXED, .height = 120 };
         View item2 = { .sizing_rule_vertical = SIZING_RULE_FIXED, .height = 180 };

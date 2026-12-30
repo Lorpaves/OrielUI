@@ -1,11 +1,7 @@
 #include "Foundation/math.h"
-#include "View.h"
+#include "ViewInternal.h"
 #include <float.h>
 #include <math.h>
-
-static bool layout_subviews(View *view, LayoutStep step) {
-	return view->layout_subviews && view->layout_subviews(view, step);
-}
 
 // 与 NSStackView 相同，隐藏的和盖在上面的子视图不占位置。
 static View *skip_hidden(View *view) {
@@ -21,123 +17,9 @@ static View *next_shown(const View *view) {
 	return skip_hidden(view->next_sibling);
 }
 
-// 可滚动的方向上不压缩子视图，自身则可以被压缩到 min_width / min_height。
-static bool scrolls_horizontally(const View *view) {
-	return view->scrolling && view->scrolling->scrolls(view, AXIS_HORIZONTAL);
-}
-
-static bool scrolls_vertically(const View *view) {
-	return view->scrolling && view->scrolling->scrolls(view, AXIS_VERTICAL);
-}
-
-// 正在进行 view_layout_if_needed，没有标记的视图沿用上次的结果。
-static bool reuses_layout;
-
-void view_set_needs_layout(View *view) {
-	for (; view; view = view->parent) view->layout.valid = false;
-}
-
-static bool is_clean(const View *view) {
-	return reuses_layout && view->layout.valid;
-}
-
-// 宽度与上次相同，子视图的宽度和换行都不会改变。
-static bool keeps_width(const View *view) {
-	return is_clean(view) && view->width == view->layout.width;
-}
-
-static bool keeps_size(const View *view) {
-	return keeps_width(view) && view->height == view->layout.height;
-}
-
-// 恢复为适合内容的大小，由父视图重新分配。固定的大小以视图中的值为准。
-static void restore_fit_width(View *view) {
-	if (view->sizing_rule_horizontal == SIZING_RULE_FIXED) view->actual_min_width = view->width;
-	else view->width = view->layout.fit_width;
-}
-
-static void restore_fit_height(View *view) {
-	if (view->sizing_rule_vertical == SIZING_RULE_FIXED) view->actual_min_height = view->layout.fit_height = view->height;
-	else view->height = view->layout.fit_height;
-}
-
-void view_fit_width(View *view) {
-	if (is_clean(view)) {
-		restore_fit_width(view);
-		return;
-	}
-	view->layout.valid = false;
-	layout_subviews(view, LAYOUT_PREPARE);
-	View *current = first_shown(view);
-	while (current != NULL) {
-		view_fit_width(current);
-		current = next_shown(current);
-	}
-	if (view->sizing_rule_horizontal == SIZING_RULE_FIXED) {
-		view->actual_min_width = view->width;
-		return;
-	}
-
-
-	float content_width = 0;
-	float content_min_width = 0; 
-
-	View *subview= first_shown(view);
-	int child_count;
-	Size view_size = view->fitting_size ? view->fitting_size(view, FLT_MAX, FLT_MAX) : (Size){-1, -1};
-	if (view_size.width >= 0) {
-		content_width += view_size.width;
-		content_min_width += view_size.width;
-	} else if (subview) {
-		switch (view->axis) {
-			case AXIS_HORIZONTAL: 
-				child_count = 0;
-				while (subview) {
-					content_width += subview->width;
-					content_min_width += subview->actual_min_width;
-					child_count += 1;
-					subview = next_shown(subview);
-				}
-				float spacing_width =  ((float)(child_count - 1) * view->spacing);
-				content_width += spacing_width;
-				content_min_width += spacing_width;
-				break;
-			case AXIS_VERTICAL:
-				while (subview) {
-					content_width = maxf(subview->width, content_width);
-					content_min_width = maxf(subview->actual_min_width, content_min_width);
-					subview = next_shown(subview);
-				}
-				break;
-		}
-	} 
-	
-	// if it's a label, it needs to have a min width.
-	// NEW: to expand view's capbility, I add this min width function to each view.
-	if (view->get_min_width) {
-		float own = view->get_min_width(view);
-		if (own >= 0) content_min_width = own;
-	}
-	if (scrolls_horizontally(view)) content_min_width = 0;
-	float padding_horizontal = view->padding.left + view->padding.right;
-	content_width += padding_horizontal;
-	content_min_width += padding_horizontal;
-	view->actual_min_width = maxf(view->min_width, content_min_width);
-	view->width = maxf(view->actual_min_width, content_width);
-	if (view->max_width> 0) {
-		view->width = minf(view->width, view->max_width);
-		view->actual_min_width = minf(view->max_width, view->actual_min_width);
-	}
-	view->layout.fit_width = view->width;
-}
-
-void view_grow_shrink_width(View *view) {
-	if (view == NULL || keeps_width(view)) { return; }
-	// 自己没有标记，但是宽度改变了，从适合内容的宽度重新分配。
-	for (View *child = is_clean(view) ? first_shown(view) : NULL; child; child = next_shown(child))
-		restore_fit_width(child);
-
-	if (!layout_subviews(view, LAYOUT_WIDTH)) switch (view->axis) {
+// MARK: ---按 axis 排列---
+static void arrange_widths(View *view, bool overflows) {
+	switch (view->axis) {
 		case AXIS_HORIZONTAL:
 			{
 				// 1. get current view's available width 
@@ -207,7 +89,7 @@ void view_grow_shrink_width(View *view) {
 				// shrink subviews
 				// why?
 				// 	- if subview current width is geater than it's parent container, we need shrink it...
-				while (!scrolls_horizontally(view) && available_width < -0.01f) {
+				while (!overflows && available_width < -0.01f) {
 					View* subv = first_shown(view);
 					// find max width and second max width 
 					float max_subv_width = 0;
@@ -267,7 +149,7 @@ void view_grow_shrink_width(View *view) {
 						} else {
 							subv->width = maxf(subv->actual_min_width, available_width);
 						}
-					} else if (!scrolls_horizontally(view) && subv->width > available_width) {
+					} else if (!overflows && subv->width > available_width) {
 						subv->width = maxf(subv->actual_min_width, available_width);
 					}
 					subv = next_shown(subv);
@@ -275,108 +157,10 @@ void view_grow_shrink_width(View *view) {
 			}
 			break;
 	}
-
-	View *subv = first_shown(view);
-	while (subv) {
-		view_grow_shrink_width(subv);
-		subv = next_shown(subv);
-	}
 }
 
-static void measure_height(View *view);
-
-void view_fit_height(View *view) {
-	if (view == NULL) { return; }
-	if (keeps_width(view)) {
-		restore_fit_height(view);
-		return;
-	}
-	measure_height(view);
-	view->layout.fit_height = view->height;
-}
-
-static void measure_height(View *view) {
-	// from bottom to top;
-	View *subv =  first_shown(view);
-	while (subv) {
-		view_fit_height(subv);
-		subv = next_shown(subv);
-	}
-	
-	if (view->sizing_rule_vertical == SIZING_RULE_FIXED) {
-		// 固定高度跳过测量，但文字仍需按内容宽度分行。
-		if (view->wraps_content && view->fitting_size)
-			view->fitting_size(view, maxf(0, view->width - view->padding.left - view->padding.right), view->height);
-		view->actual_min_height = view->height;
-		return;
-	} 
-	// calculate view's content height and min content height
-	float content_height = 0;
-	float content_min_height = 0;
-	Size fitting_size = {-1, -1};
-	if (view->fitting_size) fitting_size = view->fitting_size(view, maxf(0, view->width - view->padding.left - view->padding.right), FLT_MAX);
-	if (fitting_size.height >= 0) {
-			content_height = fitting_size.height;
-			content_min_height = fitting_size.height;
-	} else {
-		switch (view->axis) {
-			case AXIS_HORIZONTAL:
-				// horizontal layout 
-				{
-					View *current = first_shown(view);
-					while (current) {
-						content_height = maxf(current->height, content_height);
-						content_min_height = maxf(current->actual_min_height, content_min_height);
-						current = next_shown(current);
-					}
-					break;
-				}
-			case AXIS_VERTICAL:
-				// vertical layout
-				{
-					View *current = first_shown(view);
-					int child_count = 0;
-					while (current) {
-						content_height += current->height;
-						content_min_height += current->actual_min_height;
-						current = next_shown(current);
-						child_count += 1;
-					}
-					if (child_count > 0) {
-						float extra_height = (float)(child_count - 1) * view->spacing;
-						content_height += extra_height;
-						content_min_height += extra_height;
-					}
-					break;
-				}
-		}
-	}
-	if (view->get_min_height) {
-		float own = view->get_min_height(view);
-		if (own >= 0) content_min_height = own;
-	}
-	if (scrolls_vertically(view)) content_min_height = 0;
-	content_height += (view->padding.top + view->padding.bottom);
-	content_min_height += (view->padding.top + view->padding.bottom);
-
-	view->actual_min_height= maxf(content_min_height, view->min_height);
-	view->height = maxf(content_height, view->actual_min_height);
-
-	if (view->max_height > 0) {
-		view->height = minf(view->height, view->max_height);
-		view->actual_min_height = minf(view->max_height, view->actual_min_height);
-	}
-}
-
-void view_grow_shrink_height(View *view) {
-	if (keeps_size(view)) { return; }
-	// 只有高度改变时，子视图还没有恢复为适合内容的高度。
-	for (View *child = keeps_width(view) ? first_shown(view) : NULL; child; child = next_shown(child))
-		restore_fit_height(child);
-
-	// 1. find subview to grow 
-	
-	if (!layout_subviews(view, LAYOUT_HEIGHT)) switch (view->axis) {
+static void arrange_heights(View *view, bool overflows) {
+	switch (view->axis) {
 		case AXIS_HORIZONTAL:
 			{
 				View *subv = first_shown(view);
@@ -399,7 +183,7 @@ void view_grow_shrink_height(View *view) {
 
 				subv = first_shown(view);
 				while (subv) {
-					if (!scrolls_vertically(view) && subv->height > available_height) {
+					if (!overflows && subv->height > available_height) {
 						subv->height = maxf(available_height, subv->actual_min_height);
 						if (subv->max_height > 0) {
 							subv->height = minf(subv->max_height, subv->height);
@@ -474,7 +258,7 @@ void view_grow_shrink_height(View *view) {
 				}
 				// ::SHRINK::
 
-				while (!scrolls_vertically(view) && available_height < -0.01f) {
+				while (!overflows && available_height < -0.01f) {
 					// 2. find max height and second max height to shrink
 					subv = first_shown(view);
 					int max_count = 0;
@@ -512,29 +296,17 @@ void view_grow_shrink_height(View *view) {
 				break;
 			}
 	}
-	View *subv = first_shown(view);
-	while (subv) {
-		view_grow_shrink_height(subv);
-		subv = next_shown(subv);
-	}
 }
 
-// 对齐时可以分配的空间。可滚动的方向上内容超出时从起点开始排列，否则开头的部分无法滚动到。
-static float get_free_space(float available, float used, bool scrollable) {
-	return scrollable ? maxf(0, available - used) : available - used;
+// 对齐时可以分配的空间。内容可以超出时从起点开始排列，否则开头的部分无法滚动到。
+static float get_free_space(float available, float used, bool overflows) {
+	return overflows ? maxf(0, available - used) : available - used;
 }
 
-void view_align_view(View *view) {
-	if (view == NULL) { return; }
-	if (view->parent == NULL) {
-		view->x = 0; 
-		view->y = 0;
-	}
-	if (keeps_size(view) && view->x == view->layout.x && view->y == view->layout.y) { return; }
+static Size arrange_positions(View *view, bool overflows_x, bool overflows_y) {
 	float total_width = view->padding.left + view->padding.right;
 	float total_height = view->padding.top + view->padding.bottom;
-	bool arranged = layout_subviews(view, LAYOUT_POSITION);
-	if (first_shown(view) && !arranged) {
+	if (first_shown(view)) {
 		float padding_left = view->padding.left;
 		float padding_top = view->padding.top;
 		float x = view->x + padding_left;
@@ -558,13 +330,13 @@ void view_align_view(View *view) {
 					}
 					
 					subvs_width += (float)maxf(child_count - 1, 0) * view->spacing;
-					x += get_free_space(content_width, subvs_width, scrolls_horizontally(view)) * view->alignment_x;
+					x += get_free_space(content_width, subvs_width, overflows_x) * view->alignment_x;
 					
 					subv = first_shown(view);
 					float max_height = 0;
 					while (subv) {
 						subv->x += x;
-						subv->y += get_free_space(content_height, subv->height, scrolls_vertically(view)) * view->alignment_y;
+						subv->y += get_free_space(content_height, subv->height, overflows_y) * view->alignment_y;
 						max_height = maxf(max_height, subv->height);
 						subv = next_shown(subv);
 					}
@@ -589,11 +361,11 @@ void view_align_view(View *view) {
 						subv = next_shown(subv);
 					}
 					subvs_height += (float)maxf(0, child_count - 1) * view->spacing;
-					y += get_free_space(content_height, subvs_height, scrolls_vertically(view)) * view->alignment_y;
+					y += get_free_space(content_height, subvs_height, overflows_y) * view->alignment_y;
 					subv = first_shown(view);
 					float max_width = 0;
 					while (subv) {
-						subv->x += get_free_space(content_width, subv->width, scrolls_horizontally(view)) * view->alignment_x;
+						subv->x += get_free_space(content_width, subv->width, overflows_x) * view->alignment_x;
 						subv->y += y;
 						max_width = maxf(max_width, subv->width);
 						subv = next_shown(subv);
@@ -603,9 +375,242 @@ void view_align_view(View *view) {
 					break; 
 				}
 		}
+	}
+	return (Size){total_width, total_height};
+}
+
+Size view_default_layout_subviews(View *view, LayoutStep step, bool overflows_x, bool overflows_y) {
+	if (step == LAYOUT_WIDTH) arrange_widths(view, overflows_x);
+	if (step == LAYOUT_HEIGHT) arrange_heights(view, overflows_y);
+	return step == LAYOUT_POSITION ? arrange_positions(view, overflows_x, overflows_y) : (Size){0};
+}
+
+// MARK: ---布局---
+static void layout_subviews(View *view, LayoutStep step) {
+	const ViewClass *view_class = view_get_class(view);
+	if (!view_class->layout_subviews || !view_class->layout_subviews(view, step)) view_default_layout_subviews(view, step, false, false);
+}
+
+// 正在进行 view_layout_if_needed，没有标记的视图沿用上次的结果。
+static bool reuses_layout;
+
+void view_set_needs_layout(View *view) {
+	for (; view; view = view->parent) view->internal.layout.valid = false;
+}
+
+static bool is_clean(const View *view) {
+	return reuses_layout && view->internal.layout.valid;
+}
+
+// 宽度与上次相同，子视图的宽度和换行都不会改变。
+static bool keeps_width(const View *view) {
+	return is_clean(view) && view->width == view->internal.layout.width;
+}
+
+static bool keeps_size(const View *view) {
+	return keeps_width(view) && view->height == view->internal.layout.height;
+}
+
+// 恢复为适合内容的大小，由父视图重新分配。固定的大小以视图中的值为准。
+static void restore_fit_width(View *view) {
+	if (view->sizing_rule_horizontal == SIZING_RULE_FIXED) view->actual_min_width = view->width;
+	else view->width = view->internal.layout.fit_width;
+}
+
+static void restore_fit_height(View *view) {
+	if (view->sizing_rule_vertical == SIZING_RULE_FIXED) view->actual_min_height = view->internal.layout.fit_height = view->height;
+	else view->height = view->internal.layout.fit_height;
+}
+
+void view_fit_width(View *view) {
+	if (is_clean(view)) {
+		restore_fit_width(view);
+		return;
+	}
+	view->internal.layout.valid = false;
+	layout_subviews(view, LAYOUT_PREPARE);
+	View *current = first_shown(view);
+	while (current != NULL) {
+		view_fit_width(current);
+		current = next_shown(current);
+	}
+	if (view->sizing_rule_horizontal == SIZING_RULE_FIXED) {
+		view->actual_min_width = view->width;
+		return;
+	}
+
+
+	float content_width = 0;
+	float content_min_width = 0; 
+
+	View *subview= first_shown(view);
+	int child_count;
+	const ViewClass *view_class = view_get_class(view);
+	Size view_size = view_class->fitting_size ? view_class->fitting_size(view, FLT_MAX, FLT_MAX) : (Size){-1, -1};
+	if (view_size.width >= 0) {
+		content_width += view_size.width;
+		content_min_width += view_size.width;
+	} else if (subview) {
+		switch (view->axis) {
+			case AXIS_HORIZONTAL: 
+				child_count = 0;
+				while (subview) {
+					content_width += subview->width;
+					content_min_width += subview->actual_min_width;
+					child_count += 1;
+					subview = next_shown(subview);
+				}
+				float spacing_width =  ((float)(child_count - 1) * view->spacing);
+				content_width += spacing_width;
+				content_min_width += spacing_width;
+				break;
+			case AXIS_VERTICAL:
+				while (subview) {
+					content_width = maxf(subview->width, content_width);
+					content_min_width = maxf(subview->actual_min_width, content_min_width);
+					subview = next_shown(subview);
+				}
+				break;
+		}
 	} 
-	if (view->scrolling && !arranged) view->scrolling->set_content(view, total_width, total_height);
-	LayoutCache *layout = &view->layout;
+	
+	// if it's a label, it needs to have a min width.
+	// NEW: to expand view's capbility, I add this min width function to each view.
+	if (view_class->get_min_width) {
+		float own = view_class->get_min_width(view);
+		if (own >= 0) content_min_width = own;
+	}
+	float padding_horizontal = view->padding.left + view->padding.right;
+	content_width += padding_horizontal;
+	content_min_width += padding_horizontal;
+	view->actual_min_width = maxf(view->min_width, content_min_width);
+	view->width = maxf(view->actual_min_width, content_width);
+	if (view->max_width> 0) {
+		view->width = minf(view->width, view->max_width);
+		view->actual_min_width = minf(view->max_width, view->actual_min_width);
+	}
+	view->internal.layout.fit_width = view->width;
+}
+
+void view_grow_shrink_width(View *view) {
+	if (view == NULL || keeps_width(view)) { return; }
+	// 自己没有标记，但是宽度改变了，从适合内容的宽度重新分配。
+	for (View *child = is_clean(view) ? first_shown(view) : NULL; child; child = next_shown(child))
+		restore_fit_width(child);
+
+	layout_subviews(view, LAYOUT_WIDTH);
+	View *subv = first_shown(view);
+	while (subv) {
+		view_grow_shrink_width(subv);
+		subv = next_shown(subv);
+	}
+}
+
+static void measure_height(View *view);
+
+void view_fit_height(View *view) {
+	if (view == NULL) { return; }
+	if (keeps_width(view)) {
+		restore_fit_height(view);
+		return;
+	}
+	measure_height(view);
+	view->internal.layout.fit_height = view->height;
+}
+
+static void measure_height(View *view) {
+	// from bottom to top;
+	View *subv =  first_shown(view);
+	while (subv) {
+		view_fit_height(subv);
+		subv = next_shown(subv);
+	}
+	
+	if (view->sizing_rule_vertical == SIZING_RULE_FIXED) {
+		view->actual_min_height = view->height; // 固定高度跳过测量，需要按宽度换行的内容在 LAYOUT_HEIGHT 中处理
+		return;
+	} 
+	// calculate view's content height and min content height
+	float content_height = 0;
+	float content_min_height = 0;
+	const ViewClass *view_class = view_get_class(view);
+	Size fitting_size = {-1, -1};
+	if (view_class->fitting_size) fitting_size = view_class->fitting_size(view, maxf(0, view->width - view->padding.left - view->padding.right), FLT_MAX);
+	if (fitting_size.height >= 0) {
+			content_height = fitting_size.height;
+			content_min_height = fitting_size.height;
+	} else {
+		switch (view->axis) {
+			case AXIS_HORIZONTAL:
+				// horizontal layout 
+				{
+					View *current = first_shown(view);
+					while (current) {
+						content_height = maxf(current->height, content_height);
+						content_min_height = maxf(current->actual_min_height, content_min_height);
+						current = next_shown(current);
+					}
+					break;
+				}
+			case AXIS_VERTICAL:
+				// vertical layout
+				{
+					View *current = first_shown(view);
+					int child_count = 0;
+					while (current) {
+						content_height += current->height;
+						content_min_height += current->actual_min_height;
+						current = next_shown(current);
+						child_count += 1;
+					}
+					if (child_count > 0) {
+						float extra_height = (float)(child_count - 1) * view->spacing;
+						content_height += extra_height;
+						content_min_height += extra_height;
+					}
+					break;
+				}
+		}
+	}
+	if (view_class->get_min_height) {
+		float own = view_class->get_min_height(view);
+		if (own >= 0) content_min_height = own;
+	}
+	content_height += (view->padding.top + view->padding.bottom);
+	content_min_height += (view->padding.top + view->padding.bottom);
+
+	view->actual_min_height= maxf(content_min_height, view->min_height);
+	view->height = maxf(content_height, view->actual_min_height);
+
+	if (view->max_height > 0) {
+		view->height = minf(view->height, view->max_height);
+		view->actual_min_height = minf(view->max_height, view->actual_min_height);
+	}
+}
+
+void view_grow_shrink_height(View *view) {
+	if (keeps_size(view)) { return; }
+	// 只有高度改变时，子视图还没有恢复为适合内容的高度。
+	for (View *child = keeps_width(view) ? first_shown(view) : NULL; child; child = next_shown(child))
+		restore_fit_height(child);
+
+	layout_subviews(view, LAYOUT_HEIGHT);
+	View *subv = first_shown(view);
+	while (subv) {
+		view_grow_shrink_height(subv);
+		subv = next_shown(subv);
+	}
+}
+
+void view_align_view(View *view) {
+	if (view == NULL) { return; }
+	if (view->parent == NULL) {
+		view->x = 0; 
+		view->y = 0;
+	}
+	if (keeps_size(view) && view->x == view->internal.layout.x && view->y == view->internal.layout.y) { return; }
+	layout_subviews(view, LAYOUT_POSITION);
+	LayoutCache *layout = &view->internal.layout;
 	layout->x = view->x;
 	layout->y = view->y;
 	layout->width = view->width;
@@ -657,9 +662,9 @@ void view_layout_in(View *view, SDL_FRect frame) {
 bool view_layout_if_needed(View *root) {
 	if (!root) return false;
 	// 最外层的大小一般跟随窗口，直接修改时也能发现。
-	const LayoutCache *layout = &root->layout;
+	const LayoutCache *layout = &root->internal.layout;
 	if (layout->valid && root->width == layout->width && root->height == layout->height) return false;
-	root->layout.valid = false;
+	root->internal.layout.valid = false;
 	reuses_layout = true;
 	view_layout(root);
 	reuses_layout = false;

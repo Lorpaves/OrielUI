@@ -85,7 +85,7 @@ static void SDLCALL animatable(View *view, AnimatableList *list) {
 // 绘制时更新 current 出现的比例，不需要的画面立即释放。
 static float update_fade(Image *image) {
 	ImageFade *fade = &image->fade;
-	if (!image->base.animator) { // 没有动画时不会调用 animatable
+	if (!animation_has_state(&image->base)) { // 没有动画时不会调用 animatable
 		reset_fade(fade);
 		return 1;
 	}
@@ -248,21 +248,19 @@ bool image_init(Image *image, const char *path) {
 	return image_init_scaled(image, path, 0);
 }
 
+static const ViewClass image_class = {
+	.fitting_size = fitting_size, .get_min_width = no_min_size, .get_min_height = no_min_size,
+	.draw_content = image_draw, .draws_single_layer = true, .get_drawn_bounds = get_drawn_bounds,
+	.update = image_update, .animatable = animatable, .deinit = deinit_view
+};
+
 bool image_init_scaled(Image *image, const char *path, int max_size) {
 	*image = (Image){0};
 	view_init(&image->base);
-	image->base.get_drawn_bounds = get_drawn_bounds;
-	image->base.draws_single_layer = true;
+	image->base.view_class = &image_class;
 	image->tint_color = COLOR_TEXT;
 	image->base.alignment_x = image->base.alignment_y = 0.5f;
 	image->base.clip_to_bounds = true; // 图片不盖住边框，并跟随圆角
-	image->base.fitting_size = fitting_size;
-	image->base.get_min_width = no_min_size;
-	image->base.get_min_height = no_min_size;
-	image->base.draw_content = image_draw;
-	image->base.update = image_update;
-	image->base.animatable = animatable;
-	image->base.deinit = deinit_view;
 	if (!path) return true;
 	LoadedImage loaded;
 	if (!image_load_file(path, max_size, &loaded)) return false;

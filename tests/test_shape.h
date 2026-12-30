@@ -190,18 +190,18 @@ static void test_shape(void) {
 	// 在裁剪范围以外绘制，不需要 GPU 也会生成蒙版。改变颜色和位置时重复使用。
 	Renderer r = {0};
 	ViewDrawContext ctx = {.renderer = &r, .scale = 2, .opacity = 1, .clip = {-100, -100, 1, 1}, .limit = {-100, -100, 1, 1}};
-	bool ok = shape.base.draw_content(&shape.base, &ctx);
+	bool ok = shape.base.view_class->draw_content(&shape.base, &ctx);
 	const SDL_Surface *fill = shape.fill_mask.mask.surface, *stroke = shape.stroke_mask.mask.surface;
 	assert(ok && fill && stroke && fill->w == 64 && fill->h == 32 && shape.fill_mask.mask.rect.x == 64 && shape.fill_mask.mask.rect.y == 16);
 	shape.fill_color = (SDL_Color){0, 255, 0, 255};
 	shape.base.x += 37.3f;
-	ok = shape.base.draw_content(&shape.base, &ctx);
+	ok = shape.base.view_class->draw_content(&shape.base, &ctx);
 	assert(ok && shape.fill_mask.mask.surface == fill && shape.stroke_mask.mask.surface == stroke);
 	shape.stroke.trim_end = 0.5f;
-	ok = shape.base.draw_content(&shape.base, &ctx);
+	ok = shape.base.view_class->draw_content(&shape.base, &ctx);
 	assert(ok && shape.fill_mask.mask.surface == fill && shape.stroke_mask.key.style.trim_end == 0.5f);
 	path_line_to(path, 0, 0);
-	ok = shape.base.draw_content(&shape.base, &ctx);
+	ok = shape.base.view_class->draw_content(&shape.base, &ctx);
 	assert(ok && shape.fill_mask.mask.rect.x == 48);
 	renderer_deinit(&r);
 	view_destroy(&root);
@@ -306,8 +306,8 @@ static void test_shape_animation(void) {
 	shape_init(&shape, NULL);
 	image_init(&image, NULL);
 	image.tinted = true;
-	shape.base.draw_content = record_shape;
-	image.base.draw_content = record_tint;
+	override_class(&shape.base)->draw_content = record_shape;
+	override_class(&image.base)->draw_content = record_tint;
 	View *views[] = {&shape.base, &image.base};
 	for (int i = 0; i < 2; i++) {
 		views[i]->sizing_rule_horizontal = views[i]->sizing_rule_vertical = SIZING_RULE_FIXED;
@@ -328,7 +328,7 @@ static void test_shape_animation(void) {
 	assert(is_close(shown_trim, 0.5f, 1e-3f) && is_close(shown_width, 3, 1e-3f));
 	assert(is_color(shown_color, 140, 83, 162, 255) && is_color(shown_tint, 140, 83, 162, 255));
 	stage_draw(&stage, 2.1);
-	assert(shown_trim == 1 && shown_tint.b == 255 && !shape.base.animator);
+	assert(shown_trim == 1 && shown_tint.b == 255 && !shape.base.internal.animator);
 	stage_destroy(&stage);
 	printf("PASS: %s\n", __func__);
 }
@@ -339,7 +339,7 @@ static void test_shape_gradient_animation(void) {
 	stage_init(&stage);
 	Shape shape;
 	shape_init(&shape, NULL);
-	shape.base.draw_content = record_shape;
+	override_class(&shape.base)->draw_content = record_shape;
 	shape.base.sizing_rule_horizontal = shape.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	shape.base.width = shape.base.height = 20;
 	view_add_subview(&stage.root, &shape.base);

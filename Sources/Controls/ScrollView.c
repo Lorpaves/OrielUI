@@ -22,6 +22,7 @@
 #define MOMENTUM_TIME 0.325f     // 按惯性会继续移动 velocity 的多少倍
 #define WHEEL_REST 0.12          // 滚轮停止多久后，停到指定的位置
 #define WHEEL_VELOCITY 1000.0f
+
 // MARK: ---Axis---
 static double get_max(const ScrollAxis *axis) {
 	return SDL_max(0.0, axis->content - (double)axis->viewport);
@@ -143,7 +144,7 @@ static SDL_FPoint get_current(const ScrollView *scroll) {
 // 位置被直接改变（跳转、拖动、滚轮）时，立即显示。
 static void reset_samples(ScrollView *scroll) {
 	scroll->sample_count = 0;
-	scroll->shown = get_current(scroll);
+	scroll->base.bounds_origin = get_current(scroll);
 }
 
 static void add_sample(ScrollView *scroll, double time) {
@@ -210,7 +211,7 @@ static void show_bars(ScrollView *scroll, double time) {
 
 static void settle(ScrollView *scroll, bool vertical, float velocity, double time);
 
-static bool SDLCALL scroll_view_update(View *view, Uint64 now, Uint64 *next) {
+static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
 	double time = (double)now / SDL_NS_PER_SECOND;
 	// 静止时不会更新，恢复后的第一帧按正常的间隔计算，动画才不会一开始就跳一大步。
@@ -229,8 +230,8 @@ static bool SDLCALL scroll_view_update(View *view, Uint64 now, Uint64 *next) {
 	bool moved = update_axis(&scroll->x, shown_time, elapsed);
 	moved |= update_axis(&scroll->y, shown_time, elapsed);
 	SDL_FPoint offset = sample_offset(scroll, shown_time);
-	moved |= offset.x != scroll->shown.x || offset.y != scroll->shown.y;
-	scroll->shown = offset;
+	moved |= offset.x != scroll->base.bounds_origin.x || offset.y != scroll->base.bounds_origin.y;
+	scroll->base.bounds_origin = offset;
 
 	const ScrollAxis *x = &scroll->x, *y = &scroll->y;
 	bool active = x->snapping || y->snapping || x->animating || y->animating || x->force != 0 || y->force != 0 ||
@@ -257,9 +258,6 @@ static bool SDLCALL scroll_view_update(View *view, Uint64 now, Uint64 *next) {
 	return moved || faded;
 }
 
-static const ViewScrolling scrolling;
-static bool SDLCALL draw_bars(const View *view, ViewDrawContext *ctx);
-
 void scroll_view_init(ScrollView *scroll) {
 	scroll_gesture_init();
 	*scroll = (ScrollView){
@@ -267,14 +265,11 @@ void scroll_view_init(ScrollView *scroll) {
 		.bar_color = color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145}), .latency = 0.008
 	};
 	view_init(&scroll->base);
-	scroll->base.scrolling = &scrolling;
+	scroll->base.view_class = &scroll_view_class;
 	scroll->base.responder = &scroll_view_responder;
-	scroll->base.draw_above = draw_bars;
-	scroll->base.get_drawn_bounds = view_draws_nearby;
 	scroll->base.clip_to_bounds = true;
 	scroll->base.axis = AXIS_VERTICAL;
 	scroll->base.sizing_rule_horizontal = scroll->base.sizing_rule_vertical = SIZING_RULE_GROW;
-	scroll->base.update = scroll_view_update;
 }
 
 ScrollView *scroll_view_create(void) {
@@ -303,12 +298,12 @@ void scroll_view_set_content(ScrollView *scroll, float width, float height) {
 void scroll_view_shift(ScrollView *scroll, double dy) {
 	scroll->y.position += dy;
 	scroll->y.target += dy;
-	scroll->shown.y += (float)dy;
+	scroll->base.bounds_origin.y += (float)dy;
 	for (int i = 0; i < scroll->sample_count; i++) scroll->samples[i].offset.y += (float)dy;
 }
 
 SDL_FPoint scroll_view_get_offset(const ScrollView *scroll) {
-	return scroll->shown;
+	return scroll->base.bounds_origin;
 }
 
 static void jump_to(ScrollAxis *axis, double position) {
@@ -355,66 +350,49 @@ SDL_FPoint scroll_view_reveal(ScrollView *scroll, SDL_FRect rect) {
 }
 
 // MARK: ---Gesture---
-static ScrollView *as_scroll_view(View *view) {
-	return view->scrolling == &scrolling ? TO_VIEW(view, ScrollView) : NULL;
-}
-
-typedef struct Target {
-	ScrollView *scroll;
-	bool vertical;
-	float delta;
-} Target;
-
-typedef struct Targets {
-	Target movable;   // 最内层还能继续滚动的
-	Target innermost; // 最内层内容超出的，都到头时由它回弹
-} Targets;
-
-// 从最外层到 view，依次换算 point 和 delta，并记录经过的 ScrollView，里面的优先。结果使用 view 的子视图的坐标。
-static void visit(View *view, const View *root, SDL_FPoint *point, SDL_FPoint *delta, Targets *targets) {
-	if (view != root && view->parent) visit(view->parent, root, point, delta, targets);
-	SDL_FPoint shift = view->shift;
-	*point = view_to_local(view, (SDL_FPoint){point->x - shift.x, point->y - shift.y});
-	*delta = view_to_local_delta(view, *delta);
-	if (view->floating && view->responder) *targets = (Targets){0}; // 菜单打开时，下面的视图不滚动
-	ScrollView *scroll = as_scroll_view(view);
-	if (!scroll) return;
-	Target target = {.scroll = scroll, .vertical = SDL_fabsf(delta->y) >= SDL_fabsf(delta->x)};
-	target.delta = target.vertical ? delta->y : delta->x;
-	const ScrollAxis *axis = target.vertical ? &scroll->y : &scroll->x;
-	bool enabled = target.vertical ? scroll->vertical : scroll->horizontal;
-	if (enabled && get_max(axis) > 0) {
-		targets->innermost = target;
-		if (can_scroll(axis, enabled, target.delta)) targets->movable = target;
-	}
-	SDL_FPoint offset = scroll_view_get_offset(scroll);
-	*point = (SDL_FPoint){point->x + offset.x, point->y + offset.y};
-}
-
-// 与 NSView 相同，由指针所在的视图和它的外层视图响应滚动。
-static void find_target(View *root, SDL_FPoint point, SDL_FPoint delta, Targets *targets) {
-	View *hit = view_hit_test(root, point);
-	if (hit) visit(hit, root, &point, &delta, targets);
-}
-
 // 把窗口中的位移换算到 view 内部，依次经过每一层祖先的旋转和缩放。
 static SDL_FPoint get_local_delta(const View *view, SDL_FPoint delta) {
 	if (view->parent) delta = get_local_delta(view->parent, delta);
 	return view_to_local_delta(view, delta);
 }
 
-static ScrollView *find_tracking(View *view) {
-	ScrollView *scroll = as_scroll_view(view);
-	if (scroll && scroll->tracking) return scroll;
-	ScrollView *found = NULL;
-	for (View *child = view->first_child; child && !found; child = child->next_sibling) found = find_tracking(child);
-	return found;
+// 一次滚动只沿一个方向。
+typedef struct Movement {
+	bool vertical;
+	float delta;
+} Movement;
+
+static Movement get_movement(const ScrollView *scroll, const ScrollGesture *gesture) {
+	SDL_FPoint delta = get_local_delta(&scroll->base, (SDL_FPoint){gesture->dx, gesture->dy});
+	bool vertical = SDL_fabsf(delta.y) >= SDL_fabsf(delta.x);
+	return (Movement){vertical, vertical ? delta.y : delta.x};
+}
+
+// 这个方向上内容超出了可见区域。
+static bool has_overflow(const ScrollView *scroll, bool vertical) {
+	return vertical ? scroll->vertical && get_max(&scroll->y) > 0 : scroll->horizontal && get_max(&scroll->x) > 0;
+}
+
+static bool can_move(const ScrollView *scroll, Movement movement) {
+	return movement.vertical ? can_scroll(&scroll->y, scroll->vertical, movement.delta) : can_scroll(&scroll->x, scroll->horizontal, movement.delta);
+}
+
+// 外层有还能继续滚动的 ScrollView，自己到头后交给它。
+static bool can_outer_move(const ScrollView *scroll, const ScrollGesture *gesture) {
+	const View *view = &scroll->base;
+	while (view->parent && !(view->floating && view->responder)) { // 菜单打开时，下面的视图不滚动
+		view = view->parent;
+		if (!view_is_kind_of(view, &scroll_view_class)) continue;
+		const ScrollView *outer = TO_VIEW(view, ScrollView);
+		if (can_move(outer, get_movement(outer, gesture))) return true;
+	}
+	return false;
 }
 
 static void begin_gesture(ScrollView *scroll, double time) {
 	// 显示的位置比实际稍早，从显示的位置停住，按住正在滚动的内容时不会跳动。
 	ScrollAxis *axes[] = {&scroll->x, &scroll->y};
-	const float shown[] = {scroll->shown.x, scroll->shown.y};
+	const float shown[] = {scroll->base.bounds_origin.x, scroll->base.bounds_origin.y};
 	for (int i = 0; i < 2; i++) {
 		axes[i]->position = clamp_position(axes[i], shown[i]);
 		axes[i]->stretch = shown[i] - axes[i]->position;
@@ -452,74 +430,69 @@ static void release(ScrollView *scroll, double time) {
 	}
 }
 
-static bool handle_wheel(View *root, const ScrollGesture *gesture) {
-	Targets targets = {0};
-	find_target(root, (SDL_FPoint){gesture->x, gesture->y}, (SDL_FPoint){gesture->dx, gesture->dy}, &targets);
-	Target target = targets.movable; // 与 NSScrollView 一致，普通滚轮立即移动，到头不回弹
-	if (!target.scroll) return false;
-	ScrollAxis *axis = target.vertical ? &target.scroll->y : &target.scroll->x;
-	if (target.scroll->target_offset) {
-		if (!target.scroll->wheel_time) axis->start = axis->animating ? axis->target : axis->position;
-		target.scroll->wheel_time = gesture->time;
-		target.scroll->wheel_direction = target.delta;
-		target.scroll->tracking_vertical = target.vertical;
+// 与 NSScrollView 一致，普通滚轮立即移动，到头不回弹。
+static bool handle_wheel(ScrollView *scroll, const ScrollGesture *gesture) {
+	Movement movement = get_movement(scroll, gesture);
+	if (!can_move(scroll, movement)) return false;
+	ScrollAxis *axis = movement.vertical ? &scroll->y : &scroll->x;
+	if (scroll->target_offset) {
+		if (!scroll->wheel_time) axis->start = axis->animating ? axis->target : axis->position;
+		scroll->wheel_time = gesture->time;
+		scroll->wheel_direction = movement.delta;
+		scroll->tracking_vertical = movement.vertical;
 	}
-	jump_to(axis, (axis->animating ? axis->target : axis->position) + target.delta);
-	reset_samples(target.scroll);
-	show_bars(target.scroll, gesture->time);
+	jump_to(axis, (axis->animating ? axis->target : axis->position) + movement.delta);
+	reset_samples(scroll);
+	show_bars(scroll, gesture->time);
 	return true;
 }
 
-bool scroll_view_handle_gesture(View *root, const ScrollGesture *gesture) {
-	SDL_FPoint moved = {gesture->dx, gesture->dy};
-	bool still = moved.x == 0 && moved.y == 0;
-	if (gesture->phase == SCROLL_PHASE_WHEEL) return !still && handle_wheel(root, gesture);
+// 手指放上时停住正在进行的惯性和回弹，返回是否继续由它响应。
+static bool interrupt(ScrollView *scroll, double time) {
+	scroll->tracking = false;
+	// 继续滑向指定的位置，否则会停在中途。之后再次滚动它时才会接手。
+	if (scroll->x.glide_rate > 0 || scroll->y.glide_rate > 0) return false;
+	begin_gesture(scroll, time);
+	// 仍有拉伸时继续由它响应，否则会停在超出边缘的位置。
+	scroll->tracking = scroll->x.force != 0 || scroll->y.force != 0;
+	return scroll->tracking;
+}
 
-	ScrollView *scroll = find_tracking(root);
-	if (gesture->phase == SCROLL_PHASE_BEGAN) {
-		// 手指放上时停住正在进行的惯性和回弹。滚动哪一个视图要等开始移动、知道方向后再决定。
-		if (scroll && (scroll->x.glide_rate > 0 || scroll->y.glide_rate > 0)) {
-			scroll->tracking = false; // 继续滑向指定的位置，否则会停在中途。之后再次滚动它时才会接手
-			scroll = NULL;
-		} else if (scroll) {
-			begin_gesture(scroll, gesture->time);
-			scroll->tracking = false;
-			// 仍有拉伸时继续由它响应，否则会停在超出边缘的位置。
-			if (scroll->x.force != 0 || scroll->y.force != 0) scroll->tracking = true;
-			else scroll = NULL;
+static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
+	ScrollView *scroll = TO_VIEW(view, ScrollView);
+	ScrollPhase phase = gesture->phase;
+	if (phase == SCROLL_PHASE_WHEEL) return handle_wheel(scroll, gesture);
+	if (phase == SCROLL_PHASE_CANCELLED) return scroll->tracking && interrupt(scroll, gesture->time);
+	if (scroll->tracking && phase == SCROLL_PHASE_BEGAN) interrupt(scroll, gesture->time);
+	if (!scroll->tracking) {
+		if (phase != SCROLL_PHASE_BEGAN && phase != SCROLL_PHASE_CHANGED) return false;
+		Movement movement = get_movement(scroll, gesture);
+		if (!has_overflow(scroll, movement.vertical)) return false;
+		if (gesture->dx == 0 && gesture->dy == 0) { // 只是把手指放上，先显示滚动条
+			show_bars(scroll, gesture->time);
+			return true;
 		}
-	}
-	if (!scroll && (gesture->phase == SCROLL_PHASE_BEGAN || gesture->phase == SCROLL_PHASE_CHANGED)) {
-		Targets targets = {0};
-		find_target(root, (SDL_FPoint){gesture->x, gesture->y}, moved, &targets);
-		if (still) {
-			// 只是把手指放上，先显示滚动条。
-			if (targets.innermost.scroll) show_bars(targets.innermost.scroll, gesture->time);
-			return targets.innermost.scroll != NULL;
-		}
-		Target target = targets.movable.scroll ? targets.movable : targets.innermost;
-		scroll = target.scroll;
-		if (!scroll) return false;
+		// 自己和外层都到头时，由最里面的回弹。
+		if (!can_move(scroll, movement) && can_outer_move(scroll, gesture)) return false;
 		begin_gesture(scroll, gesture->time);
 		scroll->tracking = true;
-		scroll->tracking_vertical = target.vertical;
+		scroll->tracking_vertical = movement.vertical;
 	}
-	if (!scroll) return false;
 
-	if (gesture->phase == SCROLL_PHASE_ENDED) {
-		bool vertical = scroll->tracking_vertical, rested = gesture->time - scroll->event_time > EVENT_TIMEOUT; // 停住之后才松手
-		const ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
+	bool vertical = scroll->tracking_vertical;
+	ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
+	if (phase == SCROLL_PHASE_ENDED) {
+		bool rested = gesture->time - scroll->event_time > EVENT_TIMEOUT; // 停住之后才松手
 		scroll->event_time = gesture->time; // 惯性的速度从松手时算起
 		add_sample(scroll, gesture->time);
 		if (scroll->target_offset && axis->force == 0) settle(scroll, vertical, rested ? 0 : axis->velocity, gesture->time);
 		else release(scroll, gesture->time);
 		return true;
 	}
-	bool momentum = gesture->phase == SCROLL_PHASE_MOMENTUM || gesture->phase == SCROLL_PHASE_MOMENTUM_ENDED;
+	bool momentum = phase == SCROLL_PHASE_MOMENTUM || phase == SCROLL_PHASE_MOMENTUM_ENDED;
 	if (!momentum || !scroll->ignore_momentum) {
-		ScrollAxis *axis = scroll->tracking_vertical ? &scroll->y : &scroll->x;
-		SDL_FPoint local = get_local_delta(&scroll->base, moved);
-		float delta = scroll->tracking_vertical ? local.y : local.x;
+		SDL_FPoint local = get_local_delta(view, (SDL_FPoint){gesture->dx, gesture->dy});
+		float delta = vertical ? local.y : local.x;
 		double elapsed = gesture->time - scroll->event_time;
 		if (delta != 0) axis->velocity = elapsed > 0 && elapsed < 0.1 ? delta / (float)elapsed : 0;
 		scroll->event_time = gesture->time;
@@ -527,7 +500,7 @@ bool scroll_view_handle_gesture(View *root, const ScrollGesture *gesture) {
 		add_sample(scroll, gesture->time);
 		show_bars(scroll, gesture->time);
 	}
-	if (gesture->phase == SCROLL_PHASE_MOMENTUM_ENDED) scroll->tracking = false;
+	if (phase == SCROLL_PHASE_MOMENTUM_ENDED) scroll->tracking = false;
 	return true;
 }
 
@@ -546,7 +519,7 @@ void scroll_view_get_bar(const ScrollView *scroll, bool vertical, float *start, 
 	*start = *length = 0;
 	if (!enabled || max <= 0 || track < BAR_MIN_LENGTH) return;
 	// 超出边缘时滑块随之变短。
-	float shown = vertical ? scroll->shown.y : scroll->shown.x, position = (float)clamp_position(axis, (double)shown);
+	float shown = vertical ? scroll->base.bounds_origin.y : scroll->base.bounds_origin.x, position = (float)clamp_position(axis, (double)shown);
 	*length = SDL_max(BAR_MIN_LENGTH, track * axis->viewport / ((float)axis->content + SDL_fabsf(shown - position)));
 	*start = BAR_INSET + (track - *length) * position / max;
 }
@@ -672,31 +645,31 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 
 const ViewResponder scroll_view_responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
-	.hover = hover, .hit_test = hit_test
+	.hover = hover, .scroll_wheel = scroll_wheel, .hit_test = hit_test
 };
 
-// MARK: ---View---
-static bool SDLCALL scrolls(const View *view, Direction axis) {
-	const ScrollView *scroll = TO_VIEW(view, ScrollView);
-	return axis == AXIS_HORIZONTAL ? scroll->horizontal : scroll->vertical;
+// MARK: ---Class---
+// 可滚动的方向上不压缩子视图，自己则可以缩小到 min_width、min_height。
+static float SDLCALL get_min_width(View *view) {
+	return TO_VIEW(view, ScrollView)->horizontal ? 0 : -1;
 }
 
-static SDL_FPoint SDLCALL get_offset(const View *view) {
-	return scroll_view_get_offset(TO_VIEW(view, ScrollView));
+static float SDLCALL get_min_height(View *view) {
+	return TO_VIEW(view, ScrollView)->vertical ? 0 : -1;
 }
 
-static void SDLCALL set_content(View *view, float width, float height) {
-	scroll_view_set_content(TO_VIEW(view, ScrollView), width, height);
+static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
+	ScrollView *scroll = TO_VIEW(view, ScrollView);
+	Size content = view_default_layout_subviews(view, step, scroll->horizontal, scroll->vertical);
+	if (step == LAYOUT_POSITION) scroll_view_set_content(scroll, content.width, content.height);
+	return true;
 }
 
-static SDL_FPoint SDLCALL reveal(View *view, SDL_FRect rect) {
+static SDL_FPoint SDLCALL scroll_rect_to_visible(View *view, SDL_FRect rect) {
 	return scroll_view_reveal(TO_VIEW(view, ScrollView), rect);
 }
 
-static bool SDLCALL handle_gesture(View *root, const ScrollGesture *gesture) {
-	return scroll_view_handle_gesture(root, gesture);
-}
-
-static const ViewScrolling scrolling = {
-	.scrolls = scrolls, .get_offset = get_offset, .set_content = set_content, .reveal = reveal, .handle_gesture = handle_gesture
+const ViewClass scroll_view_class = {
+	.get_min_width = get_min_width, .get_min_height = get_min_height, .layout_subviews = layout_subviews,
+	.draw_above = draw_bars, .get_drawn_bounds = view_draws_nearby, .update = update, .scroll_rect_to_visible = scroll_rect_to_visible
 };

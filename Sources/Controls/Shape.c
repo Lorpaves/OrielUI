@@ -94,19 +94,18 @@ static void SDLCALL deinit_view(View *view) {
 	shape_deinit(TO_VIEW(view, Shape));
 }
 
+static const ViewClass shape_class = {
+	.fitting_size = fitting_size, .get_min_width = no_min_size, .get_min_height = no_min_size,
+	.draw_content = draw_content, .get_drawn_bounds = get_drawn_bounds, .animatable = animatable, .deinit = deinit_view
+};
+
 void shape_init(Shape *shape, Path *path) {
 	SDL_zerop(shape);
 	view_init(&shape->base);
+	shape->base.view_class = &shape_class;
 	shape->path = path;
 	shape->fill_color = COLOR_TEXT;
 	shape->stroke = (StrokeStyle){.width = 1, .trim_end = 1};
-	shape->base.get_drawn_bounds = get_drawn_bounds;
-	shape->base.fitting_size = fitting_size;
-	shape->base.get_min_width = no_min_size;
-	shape->base.get_min_height = no_min_size;
-	shape->base.draw_content = draw_content;
-	shape->base.animatable = animatable;
-	shape->base.deinit = deinit_view;
 }
 
 Shape *shape_create(Path *path) {

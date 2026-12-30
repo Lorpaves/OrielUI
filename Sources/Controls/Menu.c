@@ -192,14 +192,15 @@ static void add_label(MenuRow *row, Label *label, char *text) {
 	view_add_subview(&row->base, &label->base);
 }
 
+static const ViewClass row_class = {.layout_subviews = layout_row, .deinit = deinit_row};
+
 static MenuRow *create_row(MenuItem *item) {
 	static Path *check, *dash, *chevron;
 	MenuRow *row = calloc(1, sizeof *row);
 	if (!row) return NULL;
 	view_init(&row->base);
 	row->base.allocated = true;
-	row->base.deinit = deinit_row;
-	row->base.layout_subviews = layout_row;
+	row->base.view_class = &row_class;
 	row->base.corner_radius = (CornerRadii){ROW_RADIUS, ROW_RADIUS, ROW_RADIUS, ROW_RADIUS};
 	row->item = item;
 	if (item->is_separator) {
@@ -306,15 +307,25 @@ static View *SDLCALL hit_test_panel(View *view, SDL_FPoint point) {
 
 static const ViewResponder panel_responder = {.hit_test = hit_test_panel};
 
+static const ViewClass clip_class = {.layout_subviews = layout_clip};
+
+static const ViewClass *get_scroll_class(void) {
+	static ViewClass view_class;
+	if (view_class.superclass) return &view_class;
+	view_class = view_class_inherit(&scroll_view_class);
+	view_class.layout_subviews = layout_rows;
+	return &view_class;
+}
+
 static void init_scroll(MenuPanel *panel) {
 	static Path *chevrons[2];
 	static const char *const data[] = {"M1.6 8.2L6 3.8L10.4 8.2", "M1.6 3.8L6 8.2L10.4 3.8"};
 	view_init(&panel->clip);
 	panel->clip.clip_to_bounds = true;
-	panel->clip.layout_subviews = layout_clip;
+	panel->clip.view_class = &clip_class;
 	scroll_view_init(&panel->scroll); // 与 NSMenu 相同，没有滚动条，也不回弹
 	panel->scroll.bounces = panel->scroll.shows_bars = false;
-	panel->scroll.base.layout_subviews = layout_rows;
+	panel->scroll.base.view_class = get_scroll_class();
 	view_attach_subview(&panel->base, &panel->clip);
 	view_attach_subview(&panel->clip, &panel->scroll.base);
 	for (int i = 0; i < 2; i++) {
@@ -339,9 +350,11 @@ static bool SDLCALL layout_window(View *view, LayoutStep step) {
 
 static void layout_now(MenuWindow *window) {
 	const View *root = window->root;
-	SDL_FPoint offset = root->scrolling ? root->scrolling->get_offset(root) : (SDL_FPoint){0};
-	view_layout_in(&window->base, (SDL_FRect){root->x + offset.x, root->y + offset.y, root->width, root->height});
+	SDL_FPoint origin = root->bounds_origin;
+	view_layout_in(&window->base, (SDL_FRect){root->x + origin.x, root->y + origin.y, root->width, root->height});
 }
+
+static const ViewClass panel_class = {.layout_subviews = layout_panel, .deinit = deinit_panel};
 
 static MenuPanel *create_panel(Menu *menu) {
 	if (menu->needs_update) menu->needs_update(menu);
@@ -351,8 +364,7 @@ static MenuPanel *create_panel(Menu *menu) {
 	for (MenuItem *item = menu->first_item; item; item = item->next) count++;
 	view_init(&panel->base);
 	panel->base.allocated = true;
-	panel->base.deinit = deinit_panel;
-	panel->base.layout_subviews = layout_panel;
+	panel->base.view_class = &panel_class;
 	panel->base.corner_radius = (CornerRadii){CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS};
 	panel->base.background = background_material(material_get_dynamic(MATERIAL_MENU));
 	panel->base.border = (Border){.width = 0.5f, .color = color_create_dynamic((SDL_Color){0, 0, 0, 40}, (SDL_Color){255, 255, 255, 45})};
@@ -728,6 +740,10 @@ static void SDLCALL deinit_window(View *view) {
 	current = NULL;
 }
 
+static const ViewClass window_class = {
+	.layout_subviews = layout_window, .prepare_draw = prepare_draw, .update = update, .deinit = deinit_window
+};
+
 // MARK: ---Public---
 // point 为最外层视图中的位置。menu 为 NULL 时关闭正在显示的菜单。
 static void SDLCALL present(Menu *menu, View *view, SDL_FPoint point) {
@@ -751,11 +767,8 @@ static void SDLCALL present(Menu *menu, View *view, SDL_FPoint point) {
 	base->allocated = true;
 	base->floating = true;
 	base->appearance = view_is_dark(view) ? APPEARANCE_DARK : APPEARANCE_LIGHT;
-	base->layout_subviews = layout_window;
+	base->view_class = &window_class;
 	base->responder = &window_responder;
-	base->update = update;
-	base->prepare_draw = prepare_draw;
-	base->deinit = deinit_window;
 	menu->is_open = true;
 	place_panel(window, panel, point.x, point.y, point.x);
 	view_attach_subview(base, &panel->base);

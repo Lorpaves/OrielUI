@@ -76,7 +76,7 @@ void animation_on_complete(void (SDLCALL *on_complete)(void *userdata), void *us
 // 开始 seconds 秒后完成的比例，0 为起点，1 为终点，回弹时会超过 1。
 float animation_get_progress(Animation animation, double seconds);
 
-// 自定义视图在 View 的 animatable 中登记自己的数值和颜色，它们就会和背景色一样带动画。
+// 自定义视图在 ViewClass 的 animatable 中登记自己的数值和颜色，它们就会和背景色一样带动画。
 // 每次登记的个数和顺序需要相同。
 typedef struct AnimatableList AnimatableList;
 void animatable_add_number(AnimatableList *list, float *value);
@@ -102,6 +102,7 @@ bool animation_update(View *view, Uint64 now, Uint64 *next);
 bool animation_run_completions(void);
 // 动画途中 view 显示的样子，没有动画时返回 view。只包括位置、大小、旋转和缩放，保存在 shown。
 const View *animation_get_shown(const View *view, View *shown);
+bool animation_has_state(const View *view); // 正在使用动画。没有时不会调用 animatable
 bool animation_is_active(const View *view); // 自己正在变化，或者有子视图正在消失
 bool animation_is_resizing(const View *view);
 float animation_get_extra_width(const View *view); // 绘制时，现在的宽度比最终的宽度多出多少

@@ -702,14 +702,15 @@ static EffectDemo *create_effects(View *root) {
 	demo->mixes.alignment_y = 0.5f;
 	view_add_subview(&demo->column, &demo->mixes);
 	init_block(&demo->inks, 104, 96, 16, (SDL_Color){255, 255, 255, 255});
-	demo->inks.layout_subviews = layout_inks;
+	static const ViewClass inks_class = {.layout_subviews = layout_inks}, inverted_class = {.layout_subviews = layout_inverted};
+	demo->inks.view_class = &inks_class;
 	view_add_subview(&demo->mixes, &demo->inks);
 	for (int i = 0; i < 3; i++) {
 		init_block(&demo->ink[i], 48, 48, 24, (SDL_Color){0});
 		view_add_subview(&demo->inks, &demo->ink[i]);
 	}
 	init_block(&demo->inverted, 160, 96, 16, (SDL_Color){0, 90, 200, 255});
-	demo->inverted.layout_subviews = layout_inverted;
+	demo->inverted.view_class = &inverted_class;
 	view_add_subview(&demo->mixes, &demo->inverted);
 	label_init(&demo->invert_name, "差值反色");
 	label_set_font(&demo->invert_name, 30, FONT_WEIGHT_BOLD);
@@ -925,7 +926,8 @@ static void create_liquid(GlassDemo *demo) {
 	demo_glass = demo;
 	View *page = &demo->liquid_page;
 	view_init(page);
-	page->layout_subviews = layout_liquid;
+	static const ViewClass liquid_class = {.layout_subviews = layout_liquid};
+	page->view_class = &liquid_class;
 	page->responder = &passes_blank;
 	page->transition = 0;
 	view_add_subview(&demo->stage, page);
@@ -980,9 +982,10 @@ static GlassDemo *create_glass(View *root, bool *layout_dirty) {
 	if (!demo) return NULL;
 	demo->layout_dirty = layout_dirty;
 	root->alignment_x = root->alignment_y = 0;
-	root->layout_subviews = layout_overlapped;
+	static const ViewClass overlapped_class = {.layout_subviews = layout_overlapped};
+	root->view_class = &overlapped_class;
 	view_init(&demo->stage);
-	demo->stage.layout_subviews = layout_overlapped;
+	demo->stage.view_class = &overlapped_class;
 	view_add_subview(root, &demo->stage);
 
 	scroll_view_init(&demo->scroll);

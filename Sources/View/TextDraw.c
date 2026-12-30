@@ -358,7 +358,7 @@ typedef struct LineArea {
 
 static bool is_changing_weight(const TextBlock *block, const View *view) {
 	// 直到动画走完才换成静止的画法。提前切换时，位置还差一点，取整后会跳动一下。
-	return view->animator && SDL_fabsf(block->shown_weight - font_get_weight(block->font)) > 0.01f;
+	return animation_has_state(view) && SDL_fabsf(block->shown_weight - font_get_weight(block->font)) > 0.01f;
 }
 
 // 粗细变化的途中，依次创建 steps 和 ends 两种文字。
@@ -643,7 +643,7 @@ static bool SDLCALL draw_scaled(const View *box, ViewDrawContext *ctx) {
 
 float text_block_get_scale(const TextBlock *block, const View *view) {
 	float size = block->font ? TTF_GetFontSize(block->font) : 0;
-	float ratio = view->animator && size > 0 ? block->shown_size / size : 1;
+	float ratio = animation_has_state(view) && size > 0 ? block->shown_size / size : 1;
 	return SDL_fabsf(ratio - 1) < 1e-3f ? 1 : ratio;
 }
 
@@ -670,6 +670,7 @@ bool text_block_draw(const TextBlock *block, const View *view, ViewDrawContext *
 	box->alignment_x = view->alignment_x;
 	box->alignment_y = view->alignment_y;
 	box->scale_x = box->scale_y = ratio;
-	box->draw_content = draw_scaled;
+	static const ViewClass scaled_class = {.draw_content = draw_scaled};
+	box->view_class = &scaled_class;
 	return view_draw_tree(box, ctx);
 }

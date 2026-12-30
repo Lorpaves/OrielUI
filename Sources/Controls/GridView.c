@@ -348,6 +348,15 @@ static bool SDLCALL layout_scroller(View *view, LayoutStep step) {
 
 static bool SDLCALL draw_scroller(const View *view, ViewDrawContext *ctx);
 
+static const ViewClass *get_scroller_class(void) {
+	static ViewClass view_class;
+	if (view_class.superclass) return &view_class;
+	view_class = view_class_inherit(&scroll_view_class);
+	view_class.layout_subviews = layout_scroller;
+	view_class.draw_content = draw_scroller;
+	return &view_class;
+}
+
 static GridScroller *create_scroller(GridView *grid) {
 	GridScroller **grown = SDL_realloc(grid->scrollers, (size_t)(grid->scroller_count + 1) * sizeof *grown);
 	if (!grown) return NULL;
@@ -358,8 +367,7 @@ static GridScroller *create_scroller(GridView *grid) {
 	View *view = &scroller->base;
 	view->allocated = true;
 	view->clip_to_bounds = false; // 只由网格裁剪，上下的阴影和选中的边框才会完整
-	view->layout_subviews = layout_scroller;
-	view->draw_content = draw_scroller;
+	view->view_class = get_scroller_class();
 	view->transition = TRANSITION_NONE;
 	scroller->scroll.horizontal = true;
 	scroller->scroll.vertical = false;
@@ -400,6 +408,7 @@ static void release_scroller(GridView *grid, GridScroller *scroller) {
 	state->scroller = NULL;
 	scroller->section = -1;
 	scroller->scroll.tracking = false;
+	view_cancel_scroll(&scroller->base);
 	scroller->scroll.wheel_time = 0;
 	scroller->base.omitted = true;
 }
@@ -1378,6 +1387,18 @@ static void SDLCALL deinit_view(View *view) {
 	grid->loaded = false;
 }
 
+static const ViewClass *get_class(void) {
+	static ViewClass view_class;
+	if (view_class.superclass) return &view_class;
+	view_class = view_class_inherit(&scroll_view_class);
+	view_class.fitting_size = fitting_size;
+	view_class.layout_subviews = layout_subviews;
+	view_class.prepare_draw = prepare_draw;
+	view_class.draw_content = draw_content;
+	view_class.deinit = deinit_view;
+	return &view_class;
+}
+
 static const ViewResponder *get_responder(void) {
 	static ViewResponder responder;
 	responder = scroll_view_responder;
@@ -1396,15 +1417,11 @@ void grid_view_init(GridView *grid) {
 	};
 	scroll_view_init(&grid->scroll);
 	View *base = &grid->base;
+	base->view_class = get_class();
 	base->responder = get_responder();
 	base->focus_rule = FOCUS_ALWAYS;
 	base->shows_focus_ring = false; // 选中的项已经表示了焦点
-	base->draw_content = draw_content;
 	base->leaves_below = true; // 不会盖住停住的标题
-	base->prepare_draw = prepare_draw;
-	base->layout_subviews = layout_subviews;
-	base->fitting_size = fitting_size;
-	base->deinit = deinit_view;
 }
 
 GridView *grid_view_create(void) {

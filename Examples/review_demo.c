@@ -62,6 +62,8 @@ static bool SDLCALL layout_placed(View *view, LayoutStep step) {
 	return true;
 }
 
+static const ViewClass placed_class = {.layout_subviews = layout_placed};
+
 static void place(ReviewDemo *review, View *parent, View *view, float x, float y) {
 	SDL_assert(review->placed_count < MAX_PLACED);
 	review->placed[review->placed_count].view = view;
@@ -288,7 +290,7 @@ static void create_merge(ReviewDemo *review) {
 	glass_effect_container_view_init(&review->container);
 	View *group = &review->container.base;
 	set_size(group, STAGE_WIDTH, 380);
-	group->layout_subviews = layout_placed;
+	group->view_class = &placed_class;
 	place(review, &review->stage, group, 0, 0);
 	review->spacing = 24;
 	glass_effect_container_view_set_spacing(&review->container, 24);
@@ -1177,7 +1179,7 @@ ReviewDemo *review_create(View *root, const char *name, bool *layout_dirty) {
 	}
 	view_init(&review->stage);
 	set_size(&review->stage, STAGE_WIDTH, STAGE_HEIGHT);
-	review->stage.layout_subviews = layout_placed;
+	review->stage.view_class = &placed_class;
 	view_add_subview(column, &review->stage);
 	view_init(footer);
 	footer->axis = AXIS_HORIZONTAL;

@@ -28,7 +28,7 @@ static void test_incremental_layout(void) {
 		view_add_subview(&root, &rows[i]);
 		for (int j = 0; j < 2; j++) {
 			view_init(&cells[i][j]);
-			cells[i][j].fitting_size = count_measure;
+			override_class(&cells[i][j])->fitting_size = count_measure;
 			view_add_subview(&rows[i], &cells[i][j]);
 		}
 	}
@@ -101,7 +101,7 @@ static char *const random_texts[] = {"短", "Hello world", "中文和 English �
 
 // 树中只有 Label 和普通的 View。
 static bool is_label(const View *view) {
-	return view->fitting_size != NULL;
+	return view->view_class != NULL;
 }
 
 static View *add_random_view(RandomTree *tree) {

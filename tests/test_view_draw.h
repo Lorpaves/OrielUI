@@ -16,11 +16,22 @@
 #include "Controls/TextField.h"
 #include "Text/TextLayout.h"
 #include "View/View.h"
+#include "View/ViewInternal.h"
 #include <SDL3_image/SDL_image.h>
 #include <assert.h>
 #include <float.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+// 复制 view 现在的 ViewClass，返回后可以替换其中的方法，只影响这一个视图。
+static ViewClass *override_class(View *view) {
+	static ViewClass classes[64];
+	static int count;
+	ViewClass *copy = &classes[count++ % 64];
+	*copy = *view_get_class(view);
+	view->view_class = copy;
+	return copy;
+}
 
 // 各平台的默认字体不同，只有 macOS 上的文字大小可以与系统控件的实测值比较。
 #ifdef SDL_PLATFORM_APPLE
@@ -61,13 +72,13 @@ static void test_view_draw_content(void) {
 	View parent, child;
 	view_init(&parent);
 	view_init(&child);
-	assert(parent.draw_content && child.draw_content == parent.draw_content);
+	assert(!parent.view_class && !view_get_class(&parent)->draw_content);
 	View *plain = view_create();
-	assert(plain && plain->draw_content == parent.draw_content);
-	free(plain);
+	assert(plain && !plain->view_class);
+	view_destroy(plain);
 	parent.width = parent.height = 40;
 	parent.background = background_color((SDL_Color){0, 0, 255, 255});
-	parent.draw_content = draw_marker;
+	override_class(&parent)->draw_content = draw_marker;
 	child.width = child.height = 20;
 	child.background = background_color((SDL_Color){0, 255, 0, 255});
 	view_add_subview(&parent, &child);
@@ -78,12 +89,12 @@ static void test_view_draw_content(void) {
 	assert(r.list.command_count == 1 && r.list.commands[0].count == 3);
 
 	// 子节点绘制失败，不能提交已经收集的父节点或兄弟节点。
-	child.draw_content = reject_draw;
+	override_class(&child)->draw_content = reject_draw;
 	ok = view_prepare_draw(&parent, &r);
 	assert(!ok && !r.view_count && !r.list.command_count);
 
 	// 没有可见背景时，仍然调用内容回调。
-	child.draw_content = NULL;
+	child.view_class = NULL;
 	parent.background.color.a = 0;
 	ok = view_prepare_draw(&parent, &r);
 	assert(ok && r.view_count == 2 && r.views[0].color[0] == 1);
@@ -334,12 +345,12 @@ static void test_view_opacity(void) {
 	assert(ok && !r.list.group_count && r.views[1].opacity == 0.125f);
 
 	// 自定义内容可能自行叠加，按一组处理。
-	card.draw_content = draw_marker;
+	override_class(&card)->draw_content = draw_marker;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.list.group_count && r.views[2].opacity == 1);
 
 	// 组内的圆角裁剪从头开始，外层的遮罩只在叠加时使用一次。
-	card.draw_content = NULL;
+	card.view_class = NULL;
 	card.shadow.opacity = 1;
 	root.clip_to_bounds = card.clip_to_bounds = true;
 	root.corner_radius.top_left = card.corner_radius.top_left = 8;
@@ -377,7 +388,7 @@ static bool is_close(float actual, float expected, float tolerance) {
 }
 
 static bool send_gesture(View *root, ScrollPhase phase, float y, float dy, double time) {
-	return scroll_view_handle_gesture(root, &(ScrollGesture){.phase = phase, .x = 10, .y = y, .dy = dy, .time = time});
+	return view_send_scroll(root, &(ScrollGesture){.phase = phase, .x = 10, .y = y, .dy = dy, .time = time});
 }
 
 static void test_scroll_layout(void) {
@@ -718,19 +729,19 @@ static void test_scroll_transform(void) {
 
 	// 放大 2 倍后占据 (50, 50) 到 (250, 250)，内容仍然紧跟手指，移动一半的距离。
 	ScrollGesture wheel = {.phase = SCROLL_PHASE_WHEEL, .x = 60, .y = 60, .dy = 40, .time = 1};
-	assert(!scroll_view_handle_gesture(&root, &wheel));
+	assert(!view_send_scroll(&root, &wheel));
 	scroll.base.scale_x = scroll.base.scale_y = 2;
-	assert(scroll_view_handle_gesture(&root, &wheel) && scroll.y.position == 20);
+	assert(view_send_scroll(&root, &wheel) && scroll.y.position == 20);
 
 	// 顺时针转 90 度后，内容的下方朝左，需要向左滚动。
 	scroll.base.scale_x = scroll.base.scale_y = 1;
 	scroll.base.rotation = 90;
 	scroll_view_scroll_to(&scroll, 0, 100);
 	wheel = (ScrollGesture){.phase = SCROLL_PHASE_WHEEL, .x = 150, .y = 150, .dx = -30, .time = 2};
-	assert(scroll_view_handle_gesture(&root, &wheel) && is_close(scroll.y.position, 130, 0.001f));
+	assert(view_send_scroll(&root, &wheel) && is_close(scroll.y.position, 130, 0.001f));
 	wheel.dx = 0;
 	wheel.dy = 30;
-	assert(!scroll_view_handle_gesture(&root, &wheel)); // 横向没有内容可以滚动
+	assert(!view_send_scroll(&root, &wheel)); // 横向没有内容可以滚动
 
 	// 右侧的滚动条转到了下方。
 	scroll_view_scroll_to(&scroll, 0, 0);
@@ -869,7 +880,7 @@ static void test_view_tree(void) {
 	assert(!a.first_child && !a.last_child && has_children(&b, (View *[]){z, y, x}, 3));
 
 	// 释放整棵树：每个视图只释放一次，create 创建的连同内存一起释放（由 ASan 检查）。
-	for (int i = 0; i < 3; i++) items[i].deinit = count_deinit;
+	for (int i = 0; i < 3; i++) override_class(&items[i])->deinit = count_deinit;
 	view_add_subview(&a, &b);
 	view_add_subview(y, &label_create("Label")->base);
 	view_add_subview(y, &button_create("Button")->base);
@@ -1755,7 +1766,7 @@ static void test_markdown(void) {
 }
 
 static void wrap_attributed(AttributedLabel *label, float width) {
-	label->base.fitting_size(&label->base, width, FLT_MAX);
+	label->base.view_class->fitting_size(&label->base, width, FLT_MAX);
 }
 
 static void test_attributed_label(void) {
@@ -1997,7 +2008,7 @@ static void test_attachment_sizing(void) {
 	assert(wide.width == 200 && inner.line_nums > 1 && wide.height == inner.base.height && label.lines[1].ascent == wide.height);
 	assert(label.base.height == label.text_height && inner.base.x == wide.x && inner.base.y == wide.y);
 	// 不能缩小的附件决定 Label 的最小宽度，可以缩小的只到里面最长的词。
-	assert(label.base.get_min_width(&label.base) < 40);
+	assert(label.base.view_class->get_min_width(&label.base) < 40);
 	view_remove_subview(&wide, &inner.base);
 
 	// 省略的部分不显示，也不响应点击和键盘，展开后恢复。

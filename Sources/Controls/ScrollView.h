@@ -58,7 +58,6 @@ struct ScrollView {
 	struct { double time; SDL_FPoint offset; } samples[SCROLL_SAMPLE_COUNT];
 	int sample_count;
 	double latency;   // 显示的时刻比现在早多少秒，自动调整到刚好够用
-	SDL_FPoint shown; // 当前显示的位置
 	float bar_alpha;
 	double bar_hide_time;   // 此后开始淡出
 	double wheel_time;      // 滚轮最近一次转动的时间，之后需要停到 target_offset。没有时为 0
@@ -68,7 +67,8 @@ struct ScrollView {
 ScrollView *scroll_view_create(void);
 void scroll_view_init(ScrollView *scroll);
 
-// 滚动条的响应。在 ScrollView 的基础上实现新的控件时，复制它再添加自己的方法。
+// 在 ScrollView 的基础上实现新的控件时，复制它们再添加自己的方法，见 view_class_inherit。
+extern const ViewClass scroll_view_class;
 extern const ViewResponder scroll_view_responder;
 
 // 立即滚动到指定位置，超出内容范围时停在边缘。返回位置是否有变化。
@@ -78,14 +78,11 @@ bool scroll_view_scroll_to(ScrollView *scroll, float x, float y);
 // 返回滚动结束后的位置。
 SDL_FPoint scroll_view_reveal(ScrollView *scroll, SDL_FRect rect);
 
-// 处理 root 中所有 ScrollView 的滚轮和触控板手势，由 view_handle_event 调用。返回 true 时需要重新 view_draw。
-bool scroll_view_handle_gesture(View *root, const ScrollGesture *gesture);
-
-// 设置内容的大小。自己排列子视图时（如 TableView）在 LAYOUT_POSITION 中调用，其他时候由布局调用。
+// 设置内容的大小。自己排列子视图时（如 TableView）在 LAYOUT_POSITION 中调用，其他时候由 ScrollView 自己调用。
 void scroll_view_set_content(ScrollView *scroll, float width, float height);
 // 内容在可见区域上方增加或减少了 dy，同步移动位置，让看到的内容不动。不会打断正在进行的滚动，之后需要重新设置内容的大小。
 void scroll_view_shift(ScrollView *scroll, double dy);
-SDL_FPoint scroll_view_get_offset(const ScrollView *scroll); // 当前显示的位置，包含回弹
+SDL_FPoint scroll_view_get_offset(const ScrollView *scroll); // 当前显示的位置，包含回弹，保存在 base.bounds_origin 中
 
 // 滚动条滑块的起点和长度，相对于视图边缘。内容没有超出时长度为 0。
 void scroll_view_get_bar(const ScrollView *scroll, bool vertical, float *start, float *length);

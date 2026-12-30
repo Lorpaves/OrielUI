@@ -7,7 +7,8 @@ typedef enum ScrollPhase {
 	SCROLL_PHASE_CHANGED,
 	SCROLL_PHASE_ENDED, // 手指离开
 	SCROLL_PHASE_MOMENTUM, // 离开后的惯性滚动
-	SCROLL_PHASE_MOMENTUM_ENDED
+	SCROLL_PHASE_MOMENTUM_ENDED,
+	SCROLL_PHASE_CANCELLED // 开始了新的手势，发送给响应上一次手势的视图，不会再有剩余的惯性
 } ScrollPhase;
 
 typedef struct ScrollGesture {

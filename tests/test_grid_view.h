@@ -374,7 +374,7 @@ static const GridItem grid_fill = {.width = GRID_FRACTIONAL_WIDTH(1), .height = 
 static const GridGroup grid_card = {.width = GRID_FRACTIONAL_WIDTH(0.6f), .height = GRID_ABSOLUTE(80), .axis = AXIS_HORIZONTAL, .subitems = {&grid_fill}};
 
 static bool scroll_grid(GridStage *stage, ScrollPhase phase, float x, float y, float dx, float dy, double time) {
-	return scroll_view_handle_gesture(&stage->grid.base, &(ScrollGesture){.phase = phase, .x = x, .y = y, .dx = dx, .dy = dy, .time = time});
+	return view_send_scroll(&stage->grid.base, &(ScrollGesture){.phase = phase, .x = x, .y = y, .dx = dx, .dy = dy, .time = time});
 }
 
 // 用手指横向滑动 dx 后松手，返回停下的位置。
@@ -579,7 +579,7 @@ static void test_grid_animation(void) {
 	grid_stage_init(&stage, &two_rows, 30);
 	GridView *grid = &stage.grid;
 	View *base = &grid->base;
-	Uint64 now = SDL_GetTicksNS(), next;
+	Uint64 now = SDL_GetTicksNS() + 1, next; // 0 表示动画还没有开始
 	grid_stage_draw(&stage);
 	animation_begin(base, ANIMATION_LINEAR(1));
 	stage.counts[0] = 28;
@@ -654,7 +654,7 @@ static void test_grid_random(void) {
 		{.group = &grid_row, .has_background = true}
 	};
 	static float heights[512];
-	Uint64 seed = 11, now = SDL_GetTicksNS(), next;
+	Uint64 seed = 11, now = SDL_GetTicksNS() + 1, next;
 	for (int i = 0; i < 512; i++) heights[i] = (float)(10 + SDL_rand_r(&seed, 50));
 	for (int animated = 0; animated < 2; animated++) {
 		GridStage stage;

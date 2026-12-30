@@ -21,6 +21,7 @@
 // 以下方法和手势的回调里都可以增删视图，也可以销毁 view 自己。画面有变化时调用 view_set_needs_display。
 typedef struct View View;
 typedef struct Menu Menu;
+typedef struct ScrollGesture ScrollGesture;
 
 // MARK: ---触摸---
 // 从按下到松开的过程，与 UITouch 相同，包括鼠标左键和触屏。鼠标没有按下时的移动见 hover。
@@ -58,6 +59,11 @@ typedef struct ViewResponder {
 	void (SDLCALL *hover)(View *view, SDL_FPoint location, bool inside);
 	SDL_SystemCursor (SDLCALL *cursor_for_location)(View *view, SDL_FPoint location); // 指针的形状，没有设置时使用 view 的 cursor
 
+	// 滚轮和触控板，与 scrollWheel: 相同，从指针下面的视图开始，有滚动的内容时返回 true。gesture 见 Platform/ScrollGesture.h。
+	// 触控板的手势由第一个响应移动的视图一直响应到惯性结束。之后开始新的手势时，先发送 SCROLL_PHASE_CANCELLED，
+	// 返回 true 时仍由它响应，返回 false 时重新从指针下面的视图开始。
+	bool (SDLCALL *scroll_wheel)(View *view, const ScrollGesture *gesture);
+
 	// 按键。相当于 pressesBegan:，从第一响应者开始。
 	bool (SDLCALL *press_began)(View *view, const KeyPress *press);
 	// 快捷键，与 NSView 的 performKeyEquivalent: 相同，不需要是第一响应者。按键没有视图处理时，依次询问窗口中的每个视图。
@@ -80,6 +86,9 @@ typedef struct ViewResponder {
 	// 与 menuForEvent: 相同，在 location 处点右键时弹出的菜单，代替 view 的 menu。返回 NULL 时使用外层的。
 	Menu *(SDLCALL *menu_for_location)(View *view, SDL_FPoint location);
 } ViewResponder;
+
+// view 不再响应正在进行的触控板手势，也不会收到剩余的惯性，用于把它移作他用的时候。
+void view_cancel_scroll(View *view);
 
 // 画面有变化，需要重新绘制，与 setNeedsDisplay 相同。view_handle_event 和 view_update 会因此返回 true。
 void view_set_needs_display(View *view);

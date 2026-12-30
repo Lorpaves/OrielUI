@@ -132,7 +132,7 @@ static void test_view_fit_width(void) {
 				View row  = { .sizing_rule_horizontal = SIZING_RULE_FIT, .axis = AXIS_HORIZONTAL, .spacing = 8 };
 				View icon = { .sizing_rule_horizontal = SIZING_RULE_FIXED, .width = 24 };
 				// leaf: fitting_size 返回 120，min_width 设为 40（模拟类似文本：首选120，最小40）
-				View leaf = { .sizing_rule_horizontal = SIZING_RULE_FIT, .fitting_size = mock_fitting_120, .min_width = 40 };
+				View leaf = { .sizing_rule_horizontal = SIZING_RULE_FIT, .view_class = &(ViewClass){.fitting_size = mock_fitting_120}, .min_width = 40 };
 
 				test_add_child(&row, &icon);
 				test_add_child(&row, &leaf);

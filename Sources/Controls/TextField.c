@@ -780,7 +780,7 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	text.base.y = top + (line_height - text.text_height) / 2;
 	text.base.width = (text.line_nums ? text.lines[0].width : 0) + 8; // 放得下全部内容，不会收紧字距
 	text.base.height = text.text_height;
-	if (!text.base.draw_content(&text.base, &inner)) return false;
+	if (!text.base.view_class->draw_content(&text.base, &inner)) return false;
 
 	if (layout && field->mark_length) {
 		float bottom = text.base.y + text.lines[0].ascent + 2;
@@ -841,6 +841,11 @@ static const ViewResponder responder = {
 	.can_become_first_responder = can_become_first_responder, .first_responder_changed = first_responder_changed, .menu_for_location = menu_for_location
 };
 
+static const ViewClass text_field_class = {
+	.fitting_size = fitting_size, .get_min_width = get_min_width,
+	.draw_content = draw_content, .get_drawn_bounds = view_draws_nearby, .update = update, .deinit = deinit_view
+};
+
 bool text_field_init(TextField *field, const char *text) {
 	*field = (TextField){
 		.enabled = true, .placeholder_color = COLOR_PLACEHOLDER_TEXT,
@@ -848,19 +853,14 @@ bool text_field_init(TextField *field, const char *text) {
 	};
 	View *base = &field->base;
 	view_init(base);
+	base->view_class = &text_field_class;
 	base->responder = &responder;
-	base->get_drawn_bounds = view_draws_nearby;
 	base->sizing_rule_horizontal = SIZING_RULE_GROW;
 	base->padding = (EdgeInset){.top = PADDING_Y, .bottom = PADDING_Y, .left = PADDING_X, .right = PADDING_X};
 	base->min_height = MIN_HEIGHT;
 	base->corner_radius = (CornerRadii){CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS};
 	base->background = background_color(color_create_dynamic((SDL_Color){255, 255, 255, 250}, (SDL_Color){22, 22, 22, 217}));
 	base->focus_rule = FOCUS_ALWAYS;
-	base->fitting_size = fitting_size;
-	base->get_min_width = get_min_width;
-	base->draw_content = draw_content;
-	base->update = update;
-	base->deinit = deinit_view;
 	label_init(&field->label, NULL);
 	label_set_font(&field->label, FONT_SIZE, FONT_WEIGHT_REGULAR);
 	field->label.text_color = COLOR_LABEL;

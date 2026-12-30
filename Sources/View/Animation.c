@@ -215,7 +215,7 @@ static void apply_background(View *view, const AnimatableList *list) {
 
 static void list_fields(View *view, AnimatableList *list) {
 	list->count = list->size = list->gradient_count = 0;
-	list->animator = view->animator;
+	list->animator = view->internal.animator;
 	list->dark = view_is_dark(view);
 	add_field(list, (AnimatableField){.number = &view->x, .layout = true});
 	add_field(list, (AnimatableField){.number = &view->y, .layout = true});
@@ -245,7 +245,8 @@ static void list_fields(View *view, AnimatableList *list) {
 	animatable_add_number(list, &view->inner_shadow.offset_x);
 	animatable_add_number(list, &view->inner_shadow.offset_y);
 	animatable_add_color(list, &view->inner_shadow.color);
-	if (view->animatable) view->animatable(view, list);
+	const ViewClass *view_class = view_get_class(view);
+	if (view_class->animatable) view_class->animatable(view, list);
 }
 
 // 与 SwiftUI 相同，颜色在 Oklab 中混合，中间不会发灰。透明的颜色不影响色相。
@@ -402,7 +403,7 @@ struct ViewAnimator {
 };
 
 static ViewAnimator *get_animator(View *view, int size) {
-	ViewAnimator *animator = view->animator;
+	ViewAnimator *animator = view->internal.animator;
 	if (animator && animator->size == size) return animator;
 	if (animator) animation_deinit(view); // 登记的内容变了，无法对应
 	animator = SDL_calloc(1, sizeof *animator + (size_t)size * 3 * sizeof(float));
@@ -410,7 +411,7 @@ static ViewAnimator *get_animator(View *view, int size) {
 	animator->size = size;
 	animator->residual = animator->saved + size;
 	animator->target = animator->residual + size;
-	return view->animator = animator;
+	return view->internal.animator = animator;
 }
 
 static void load_last_gradient(const ViewAnimator *animator, int index, GradientField *field) {
@@ -602,7 +603,7 @@ static void compare_fields(View *view, Animation inherited, Transaction *transac
 	if (view->animation.type) inherited = view->animation;
 	AnimatableList list;
 	list_fields(view, &list);
-	ViewAnimator *animator = view->animator && view->animator->size == list.size ? view->animator : NULL;
+	ViewAnimator *animator = view->internal.animator && view->internal.animator->size == list.size ? view->internal.animator : NULL;
 	bool tracked = animator && animator->tracked;
 	if (!tracked && transaction) {
 		// 开始之后才添加的视图，由最外层的一个播放出现的动画。
@@ -658,7 +659,7 @@ static void record_tree(View *view) {
 }
 
 static void mark_displayed(View *view) {
-	view->displayed = true;
+	view->internal.displayed = true;
 	for (View *child = view->first_child; child; child = child->next_sibling) mark_displayed(child);
 }
 
@@ -668,7 +669,7 @@ void animation_start_from(View *view) {
 }
 
 void animation_shift_start(View *view, float dy) {
-	ViewAnimator *animator = view->animator;
+	ViewAnimator *animator = view->internal.animator;
 	if (!animator || !animator->tracked) return;
 	animator->target[FIELD_Y] += dy;
 	animator->origin_y += dy;
@@ -723,17 +724,17 @@ static void get_hidden_offset(const View *view, bool leaving, float *offset) {
 }
 
 View *animation_first_leaving(const View *view) {
-	return view->animator ? view->animator->first_leaving : NULL;
+	return view->internal.animator ? view->internal.animator->first_leaving : NULL;
 }
 
 bool animation_is_leaving(const View *view) {
-	return view->animator && view->animator->leaving_from;
+	return view->internal.animator && view->internal.animator->leaving_from;
 }
 
 static void untrack(View *view) {
-	if (view->animator) {
-		clear_pending(view->animator, true);
-		view->animator->tracked = false;
+	if (view->internal.animator) {
+		clear_pending(view->internal.animator, true);
+		view->internal.animator->tracked = false;
 	}
 	for (View *child = view->first_child; child; child = child->next_sibling) untrack(child);
 }
@@ -754,9 +755,9 @@ static Transaction *get_transaction(const View *parent) {
 }
 
 bool animation_leave(View *parent, View *view, bool destroys) {
-	ViewAnimator *animator = view->animator, *owner = parent->animator;
+	ViewAnimator *animator = view->internal.animator, *owner = parent->internal.animator;
 	// 没有显示过的视图直接移除。
-	if (!animator || !owner || !animator->tracked || !view->displayed || !view->transition || view->width <= 0 || view->height <= 0) return false;
+	if (!animator || !owner || !animator->tracked || !view->internal.displayed || !view->transition || view->width <= 0 || view->height <= 0) return false;
 	Transaction *transaction = get_transaction(parent);
 	if (!transaction) return false;
 	float offset[MAX_FLOATS] = {0};
@@ -778,9 +779,9 @@ bool animation_leave(View *parent, View *view, bool destroys) {
 }
 
 static void stop_leaving(View *view) {
-	ViewAnimator *animator = view->animator;
+	ViewAnimator *animator = view->internal.animator;
 	if (view->prev_sibling) view->prev_sibling->next_sibling = view->next_sibling;
-	else animator->leaving_from->animator->first_leaving = view->next_sibling;
+	else animator->leaving_from->internal.animator->first_leaving = view->next_sibling;
 	if (view->next_sibling) view->next_sibling->prev_sibling = view->prev_sibling;
 	view->prev_sibling = view->next_sibling = NULL;
 	animator->leaving_from = NULL;
@@ -789,7 +790,7 @@ static void stop_leaving(View *view) {
 
 void animation_return(View *view, View *parent) {
 	if (!animation_is_leaving(view)) return;
-	ViewAnimator *animator = view->animator;
+	ViewAnimator *animator = view->internal.animator;
 	stop_leaving(view);
 	float offset[MAX_FLOATS];
 	SDL_memcpy(offset, animator->residual, (size_t)animator->size * sizeof *offset);
@@ -807,12 +808,12 @@ void animation_deinit(View *view) {
 	for (Transaction *transaction = state.current; transaction; transaction = transaction->next) {
 		if (transaction->root == view) transaction->root = NULL;
 	}
-	ViewAnimator *animator = view->animator;
+	ViewAnimator *animator = view->internal.animator;
 	if (!animator) return;
 	if (animator->leaving_from) stop_leaving(view);
 	while (animator->first_leaving) {
 		View *child = animator->first_leaving;
-		bool destroys = child->animator->destroys;
+		bool destroys = child->internal.animator->destroys;
 		stop_leaving(child);
 		if (destroys) view_destroy(child);
 		else animation_reset(child);
@@ -820,12 +821,12 @@ void animation_deinit(View *view) {
 	clear_layers(animator, false);
 	clear_pending(animator, false);
 	SDL_free(animator);
-	view->animator = NULL;
+	view->internal.animator = NULL;
 }
 
 void animation_reset(View *view) {
 	animation_deinit(view);
-	view->displayed = false;
+	view->internal.displayed = false;
 	for (View *child = view->first_child; child; child = child->next_sibling) animation_reset(child);
 }
 
@@ -839,16 +840,16 @@ static bool commit_tree(View *view, Animation inherited, bool resized, bool pare
 	}
 	AnimatableList list;
 	list_fields(view, &list);
-	ViewAnimator *animator = view->animator && view->animator->size == list.size ? view->animator : NULL;
+	ViewAnimator *animator = view->internal.animator && view->internal.animator->size == list.size ? view->internal.animator : NULL;
 	if (!animator && inherited.type) animator = get_animator(view, list.size);
-	bool active = false, displayed = view->displayed;
+	bool active = false, displayed = view->internal.displayed;
 	view_update_displayed(view);
 	if (animator) {
 		float offset[MAX_FLOATS] = {0};
 		Animation animation = inherited.type && !resized ? inherited : ANIMATION_NONE;
 		if (!displayed) {
 			animation = animator->inserted ? ANIMATION_NONE : outer;
-			if (parent_displayed && view->displayed) get_hidden_offset(view, false, offset);
+			if (parent_displayed && view->internal.displayed) get_hidden_offset(view, false, offset);
 		} else if (animator->tracked) {
 			float x = view->x, y = view->y;
 			bool moved = animator->parent != view->parent; // 换了父视图，从窗口中的同一位置开始
@@ -883,7 +884,7 @@ static bool commit_tree(View *view, Animation inherited, bool resized, bool pare
 	// 没有动画的视图不占用内存。
 	if (animator && !animator->layers && !animator->tracked && !animator->first_leaving) {
 		SDL_free(animator);
-		view->animator = NULL;
+		view->internal.animator = NULL;
 	}
 	return active;
 }
@@ -891,7 +892,7 @@ static bool commit_tree(View *view, Animation inherited, bool resized, bool pare
 bool animation_commit(View *root, bool animated) {
 	state.animated = animated;
 	if (!state.animated) return state.completed != NULL; // displayed 由 view_prepare_draw 设置
-	const ViewAnimator *animator = root->animator;
+	const ViewAnimator *animator = root->internal.animator;
 	// 调整窗口大小时，设置了 animation 的视图直接跟随。
 	bool resized = animator && animator->tracked &&
 		(animator->target[FIELD_WIDTH] != root->width || animator->target[FIELD_HEIGHT] != root->height);
@@ -913,13 +914,13 @@ static float get_shown_value(const ViewAnimator *animator, int index, float valu
 }
 
 static SDL_FPoint get_leaving_shift(const View *view, float parent_x, float parent_y) {
-	const ViewAnimator *animator = view->animator;
+	const ViewAnimator *animator = view->internal.animator;
 	// 父视图移动后，跟随它一起移动。
 	return (SDL_FPoint){parent_x - animator->leaving_x, parent_y - animator->leaving_y};
 }
 
 static void present_view(View *view, SDL_FPoint shift) {
-	ViewAnimator *animator = view->animator;
+	ViewAnimator *animator = view->internal.animator;
 	SDL_FPoint origin = {view->x, view->y};
 	if (animator) {
 		AnimatableList list;
@@ -992,7 +993,7 @@ void animation_present(View *root) {
 }
 
 static void restore_view(View *view) {
-	ViewAnimator *animator = view->animator;
+	ViewAnimator *animator = view->internal.animator;
 	if (animator) {
 		if (animator->presented) {
 			AnimatableList list;
@@ -1018,11 +1019,11 @@ void animation_restore(View *root) {
 }
 
 SDL_FPoint animation_get_shift(const View *view) {
-	return view->animator && view->animator->presented ? view->animator->shift : (SDL_FPoint){0};
+	return view->internal.animator && view->internal.animator->presented ? view->internal.animator->shift : (SDL_FPoint){0};
 }
 
 const Gradient *animation_get_gradients(const View *view, const Gradient *gradient, float weights[GRADIENT_TYPE_COUNT]) {
-	const ViewAnimator *animator = view->animator;
+	const ViewAnimator *animator = view->internal.animator;
 	for (int i = 0; i < GRADIENT_TYPE_COUNT; i++) weights[i] = gradient && (int)gradient->type == i;
 	for (int i = 0; animator && gradient && i < MAX_GRADIENTS; i++) {
 		const GradientState *state = &animator->gradients[i];
@@ -1033,22 +1034,26 @@ const Gradient *animation_get_gradients(const View *view, const Gradient *gradie
 	return NULL;
 }
 
+bool animation_has_state(const View *view) {
+	return view->internal.animator != NULL;
+}
+
 bool animation_is_active(const View *view) {
-	return view->animator && (view->animator->layers || view->animator->first_leaving);
+	return view->internal.animator && (view->internal.animator->layers || view->internal.animator->first_leaving);
 }
 
 float animation_get_extra_width(const View *view) {
-	const ViewAnimator *animator = view->animator;
+	const ViewAnimator *animator = view->internal.animator;
 	return animator && animator->presented ? view->width - animator->saved[FIELD_WIDTH] : 0;
 }
 
 bool animation_is_resizing(const View *view) {
-	const ViewAnimator *animator = view->animator;
+	const ViewAnimator *animator = view->internal.animator;
 	return animator && (animator->residual[FIELD_WIDTH] != 0 || animator->residual[FIELD_HEIGHT] != 0);
 }
 
 const View *animation_get_shown(const View *view, View *shown) {
-	const ViewAnimator *animator = view->animator;
+	const ViewAnimator *animator = view->internal.animator;
 	if (!animator || !animator->layers || animator->presented) return view;
 	*shown = *view;
 	shown->x = get_shown_value(animator, FIELD_X, view->x);
@@ -1064,7 +1069,7 @@ const View *animation_get_shown(const View *view, View *shown) {
 // MARK: ---Update---
 bool animation_update(View *view, Uint64 now, Uint64 *next) {
 	state.now = now;
-	ViewAnimator *animator = view->animator;
+	ViewAnimator *animator = view->internal.animator;
 	if (!animator) return false;
 	bool changed = false;
 	for (Layer *layer = animator->layers; layer; layer = layer->next) {
@@ -1081,14 +1086,14 @@ bool animation_update(View *view, Uint64 now, Uint64 *next) {
 	// 移除动画播放完毕。
 	for (View *child = animator->first_leaving, *following; child; child = following) {
 		following = child->next_sibling;
-		Layer *layer = child->animator->layers;
+		Layer *layer = child->internal.animator->layers;
 		while (layer && !layer->leaving) layer = layer->next;
 		const Transaction *transaction = layer ? layer->transaction : NULL;
 		if (transaction && (!transaction->start ||
 		    !sample_animation(&transaction->animation, transaction->length, get_elapsed(transaction)).finished)) continue;
-		bool destroys = child->animator->destroys;
+		bool destroys = child->internal.animator->destroys;
 		stop_leaving(child);
-		clear_layers(child->animator, true);
+		clear_layers(child->internal.animator, true);
 		if (destroys) view_destroy(child);
 		else animation_reset(child);
 		changed = true;

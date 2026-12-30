@@ -875,6 +875,18 @@ static void SDLCALL deinit_view(View *view) {
 	table->loaded = false;
 }
 
+static const ViewClass *get_class(void) {
+	static ViewClass view_class;
+	if (view_class.superclass) return &view_class;
+	view_class = view_class_inherit(&scroll_view_class);
+	view_class.fitting_size = fitting_size;
+	view_class.layout_subviews = layout_subviews;
+	view_class.prepare_draw = prepare_draw;
+	view_class.draw_content = draw_content;
+	view_class.deinit = deinit_view;
+	return &view_class;
+}
+
 static const ViewResponder *get_responder(void) {
 	static ViewResponder responder;
 	responder = scroll_view_responder;
@@ -893,15 +905,11 @@ void table_view_init(TableView *table) {
 	};
 	scroll_view_init(&table->scroll);
 	View *base = &table->base;
+	base->view_class = get_class();
 	base->responder = get_responder();
 	base->focus_rule = FOCUS_ALWAYS;
 	base->shows_focus_ring = false; // 选中的行已经表示了焦点
-	base->draw_content = draw_content;
 	base->leaves_below = true; // 不会盖住停在顶部的标题
-	base->prepare_draw = prepare_draw;
-	base->layout_subviews = layout_subviews;
-	base->fitting_size = fitting_size;
-	base->deinit = deinit_view;
 }
 
 TableView *table_view_create(void) {

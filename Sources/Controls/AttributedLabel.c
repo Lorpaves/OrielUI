@@ -168,6 +168,9 @@ static void place_attachments(AttributedLabel *label) {
 static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 	AttributedLabel *label = TO_VIEW(view, AttributedLabel);
 	if (step == LAYOUT_PREPARE) update_subviews(label);
+	// 高度固定时不会按最终的宽度测量，在这里换行，附件的大小已经确定。
+	if (step == LAYOUT_HEIGHT && view->sizing_rule_vertical == SIZING_RULE_FIXED)
+		layout_lines(label, SDL_max(0, get_content_size(view).width));
 	if (!next_attachment(label, view->first_child)) return false;
 	if (step == LAYOUT_WIDTH) size_attachments(label);
 	if (step == LAYOUT_POSITION) place_attachments(label);
@@ -332,22 +335,20 @@ bool attributed_label_set_font(AttributedLabel *label, float size, FontWeight we
 	return true;
 }
 
+static const ViewClass attributed_label_class = {
+	.fitting_size = fitting_size, .get_min_width = get_min_width, .layout_subviews = layout_subviews,
+	.draw_content = draw, .get_drawn_bounds = view_draws_nearby, .animatable = animatable, .deinit = deinit_view
+};
+
 void attributed_label_init(AttributedLabel *label, AttributedText *text) {
 	*label = (AttributedLabel){.text = text, .text_color = COLOR_TEXT, .link_color = COLOR_LINK};
 	View *base = &label->base;
 	view_init(base);
+	base->view_class = &attributed_label_class;
+	base->responder = &responder;
 	attributed_label_set_font(label, 16, FONT_WEIGHT_REGULAR);
-	base->wraps_content = true;
-	base->get_drawn_bounds = view_draws_nearby;
 	base->sizing_rule_horizontal = SIZING_RULE_FIT;
 	base->sizing_rule_vertical = SIZING_RULE_FIT;
-	base->fitting_size = fitting_size;
-	base->get_min_width = get_min_width;
-	base->layout_subviews = layout_subviews;
-	base->draw_content = draw;
-	base->responder = &responder;
-	base->animatable = animatable;
-	base->deinit = deinit_view;
 }
 
 AttributedLabel *attributed_label_create(AttributedText *text) {

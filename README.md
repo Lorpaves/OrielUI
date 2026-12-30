@@ -32,7 +32,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 下面的需要上面的信息时，由上面的提供函数：
 
-- `View` 不知道有哪些控件。控件在 `*_init` 中设置 `draw_content`、`responder`、`scrolling` 等，说明自己的特点。
+- `View` 不知道有哪些控件。每种控件写一份 `ViewClass`（怎样排列、绘制）和一份 `ViewResponder`（怎样响应事件），由同一种控件共用，相当于 `NSView` 的子类重写的方法。
 - `TextLayout` 不知道附件中的视图是什么，大小由 `AttributedLabel` 传入的函数提供。
 
 ## 每个文件的用途
@@ -61,9 +61,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | 文件 | 用途 |
 | --- | --- |
 | `View` | 视图的属性、父子关系、旋转和缩放 |
+| `ViewClass.h` | 一种视图怎样计算大小、排列子视图、绘制和更新，由同一种控件共用一份 |
 | `ViewLayout` | 计算大小和位置 |
 | `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。第一响应者、按键、文字和 Tab 切换 |
-| `ViewEvent` | 把鼠标的按下、移动、松开和悬停交给对应的视图，识别手势 |
+| `ViewEvent` | 把鼠标的按下、移动、松开、悬停和滚动交给对应的视图，识别手势 |
 | `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪，以及跳过屏幕以外的视图 |
 | `ViewInternal.h` | 只供以上几个文件和 `Animation` 使用 |
 | `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同 |
@@ -122,7 +123,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 ## 添加新的功能
 
-- **控件**：放在 `Controls/`，第一个成员为 `View base`，并添加到 `CView.h`。不需要修改 `View/`，自己的特点用 `View.h` 中的函数说明，响应点击和按键的方法写成一份 `ViewResponder`。
+- **控件**：放在 `Controls/`，第一个成员为 `View base`，并添加到 `CView.h`。不需要修改 `View/`，怎样排列和绘制写成一份 `ViewClass`，怎样响应点击、按键和滚动写成一份 `ViewResponder`。在已有控件的基础上修改时使用 `view_class_inherit`。
 - **需要系统接口**：在 `Platform/` 添加，三个系统都要有实现。
 - **源文件**：添加到 `CMakeLists.txt`。
 - **测试**：放在 `tests/`，在 `tests/tests.h` 中调用。

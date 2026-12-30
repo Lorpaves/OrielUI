@@ -172,6 +172,11 @@ void button_set_bezel_style(Button *button, BezelStyle style) {
 	update_glass(button);
 }
 
+static const ViewClass button_class = {
+	.prepare_draw = prepare_draw, .draw_content = button_draw, .get_opacity = get_opacity, .get_drawn_bounds = view_draws_nearby,
+	.update = button_update, .animatable = animatable, .deinit = deinit_view
+};
+
 void button_init(Button *button, char *title) {
 	// 窗口没有激活时，第一次点击直接作用于按钮，而不只是激活窗口。应用自己的设置优先。
 	SDL_SetHintWithPriority(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1", SDL_HINT_DEFAULT);
@@ -179,19 +184,13 @@ void button_init(Button *button, char *title) {
 	*button = (Button){.enabled = true, .pressed_color = COLOR_QUATERNARY_LABEL, .glass.tint_amount = GLASS_TINT_SYSTEM};
 	View *base = &button->base;
 	view_init(base);
-	base->get_opacity = get_opacity;
+	base->view_class = &button_class;
 	base->responder = &responder;
-	base->get_drawn_bounds = view_draws_nearby;
 	base->axis = AXIS_HORIZONTAL;
 	base->alignment_x = base->alignment_y = 0.5f;
 	base->padding = (EdgeInset){.top = PADDING_Y, .bottom = PADDING_Y, .left = PADDING_X, .right = PADDING_X};
 	base->min_height = MIN_HEIGHT;
-	base->draw_content = button_draw;
-	base->update = button_update;
-	base->prepare_draw = prepare_draw;
-	base->animatable = animatable;
 	base->focus_rule = FOCUS_SYSTEM;
-	base->deinit = deinit_view;
 
 	label_init(&button->label, title);
 	label_set_font(&button->label, FONT_SIZE, FONT_WEIGHT_REGULAR);

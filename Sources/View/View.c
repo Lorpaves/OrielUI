@@ -3,12 +3,25 @@
 #include "ViewInternal.h"
 #include <stdlib.h>
 
-// 普通 View 没有额外内容。背景、边框和阴影已经由 view_draw_tree 处理。
-bool SDLCALL view_draw_default_content(const View *view, ViewDrawContext *ctx) {
-	(void)view;
-	(void)ctx;
-	return true;
+// MARK: ---Class---
+const ViewClass *view_get_class(const View *view) {
+	static const ViewClass plain = {0};
+	return view->view_class ? view->view_class : &plain;
 }
+
+ViewClass view_class_inherit(const ViewClass *superclass) {
+	ViewClass result = *superclass;
+	result.superclass = superclass;
+	return result;
+}
+
+bool view_is_kind_of(const View *view, const ViewClass *view_class) {
+	const ViewClass *current = view->view_class;
+	while (current && current != view_class) current = current->superclass;
+	return current != NULL;
+}
+
+// MARK: ---LifeCycle---
 
 View *view_create(void) {
 	View *view = calloc(1, sizeof(View));
@@ -24,8 +37,7 @@ void view_init(View *view) {
 		.opacity = 1.0f,
 		.scale_x = 1.0f, .scale_y = 1.0f,
 		.shows_focus_ring = true, .user_interaction_enabled = true,
-		.transition = TRANSITION_OPACITY,
-		.draw_content = view_draw_default_content
+		.transition = TRANSITION_OPACITY
 	};
 }
 
@@ -132,12 +144,12 @@ void view_destroy(View *view) {
 	while (view->first_child) { view_destroy(view->first_child); }
 	view_forget_events(view);
 	animation_deinit(view);
-	if (view->clip_cache) {
-		path_cache_clear(view->clip_cache);
-		SDL_free(view->clip_cache);
-		view->clip_cache = NULL;
+	if (view->internal.clip_cache) {
+		path_cache_clear(view->internal.clip_cache);
+		SDL_free(view->internal.clip_cache);
+		view->internal.clip_cache = NULL;
 	}
-	if (view->deinit) { view->deinit(view); }
+	if (view_get_class(view)->deinit) { view_get_class(view)->deinit(view); }
 	if (view->allocated) { free(view); }
 }
 
@@ -250,6 +262,21 @@ SDL_FPoint view_to_local(const View *view, SDL_FPoint point) {
 	return (SDL_FPoint){center.x + delta.x + view->x - v->x, center.y + delta.y + view->y - v->y};
 }
 
+// MARK: ---Scroll---
+// 由内到外滚动每一层。没有考虑中间的旋转和缩放。
+void view_scroll_rect_to_visible(const View *view, SDL_FRect rect) {
+	for (View *parent = view->parent; parent; parent = parent->parent) {
+		const ViewClass *view_class = view_get_class(parent);
+		if (!view_class->scroll_rect_to_visible) continue;
+		SDL_FPoint origin = view_class->scroll_rect_to_visible(parent, rect);
+		rect.x -= origin.x;
+		rect.y -= origin.y;
+		// 比可见区域大的部分会被裁剪，外层只需要露出剩下的。
+		SDL_FRect bounds = {parent->x, parent->y, parent->width, parent->height}, visible;
+		if (SDL_GetRectIntersectionFloat(&rect, &bounds, &visible)) rect = visible;
+	}
+}
+
 // MARK: ---Window---
 float view_get_window_unit(SDL_Window *window) {
 	float scale = window ? SDL_GetWindowDisplayScale(window) : 0, density = window ? SDL_GetWindowPixelDensity(window) : 0;
@@ -283,10 +310,10 @@ bool view_is_hidden(const View *view) {
 
 View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point) {
 	if (!view_contains(view, point)) return NULL;
-	SDL_FPoint offset = view->scrolling ? view->scrolling->get_offset(view) : (SDL_FPoint){0};
+	SDL_FPoint origin = view->bounds_origin;
 	// 后添加的子视图显示在上面，优先响应。
 	for (View *child = view->last_child; child; child = child->prev_sibling) {
-		View *hit = view_hit_test(child, (SDL_FPoint){point.x + offset.x, point.y + offset.y});
+		View *hit = view_hit_test(child, (SDL_FPoint){point.x + origin.x, point.y + origin.y});
 		if (hit) return hit;
 	}
 	return view;
@@ -297,10 +324,9 @@ SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point) {
 		SDL_FPoint center = {view->x + view->width / 2, view->y + view->height / 2};
 		SDL_FPoint delta = view_to_parent_delta(view, (SDL_FPoint){point.x - center.x, point.y - center.y}), shift = view->shift;
 		point = (SDL_FPoint){center.x + delta.x + shift.x, center.y + delta.y + shift.y};
-		if (!view->parent || !view->parent->scrolling) continue;
-		SDL_FPoint offset = view->parent->scrolling->get_offset(view->parent);
-		point.x -= offset.x;
-		point.y -= offset.y;
+		if (!view->parent) continue;
+		point.x -= view->parent->bounds_origin.x;
+		point.y -= view->parent->bounds_origin.y;
 	}
 	return point;
 }
@@ -308,8 +334,8 @@ SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point) {
 SDL_FPoint view_convert_from_root(const View *view, SDL_FPoint point) {
 	if (view->parent) {
 		point = view_convert_from_root(view->parent, point);
-		SDL_FPoint offset = view->parent->scrolling ? view->parent->scrolling->get_offset(view->parent) : (SDL_FPoint){0}, shift = view->shift;
-		point = (SDL_FPoint){point.x + offset.x - shift.x, point.y + offset.y - shift.y};
+		SDL_FPoint origin = view->parent->bounds_origin, shift = view->shift;
+		point = (SDL_FPoint){point.x + origin.x - shift.x, point.y + origin.y - shift.y};
 	}
 	return view_to_local(view, point);
 }
@@ -324,6 +350,6 @@ View *view_hit_test(View *view, SDL_FPoint point) {
 
 void view_update_displayed(View *view) {
 	const View *parent = view->parent;
-	bool covered = parent && !parent->displayed && !parent->omitted; // 外层是隐藏的
-	view->displayed = !view->omitted && !view->hidden && !covered;
+	bool covered = parent && !parent->internal.displayed && !parent->omitted; // 外层是隐藏的
+	view->internal.displayed = !view->omitted && !view->hidden && !covered;
 }

@@ -242,7 +242,7 @@ static float get_menu_row_y(const View *root, int level, int index) {
 static bool scroll_menu(View *root, float x, float y, float dy) {
 	static double time = 5000;
 	time += 1;
-	return scroll_view_handle_gesture(root, &(ScrollGesture){.phase = SCROLL_PHASE_WHEEL, .x = x, .y = y, .dy = dy, .time = time});
+	return view_send_scroll(root, &(ScrollGesture){.phase = SCROLL_PHASE_WHEEL, .x = x, .y = y, .dy = dy, .time = time});
 }
 
 // 比窗口高时可以滚动，上下显示箭头。

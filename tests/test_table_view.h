@@ -83,7 +83,7 @@ static void move_axis_by(ScrollView *scroll, float delta) {
 	time += 0.001;
 	scroll->tracking = false;
 	ScrollGesture gesture = {.phase = SCROLL_PHASE_WHEEL, .x = scroll->base.x + 10, .y = scroll->base.y + 10, .dy = delta, .time = time};
-	scroll_view_handle_gesture(&scroll->base, &gesture);
+	view_send_scroll(&scroll->base, &gesture);
 }
 
 static void test_table_reuse(void) {
@@ -232,7 +232,7 @@ static void test_table_reload(void) {
 
 // 有文字时不能在没有 GPU 的情况下绘制，只准备看得见的行。
 static void prepare_only(View *view) {
-	view->prepare_draw(view);
+	view->view_class->prepare_draw(view);
 }
 
 static Button *stage_button;
@@ -408,10 +408,11 @@ static float SDLCALL no_min_width(View *view) {
 	return 0;
 }
 
+static const ViewClass wrapping_class = {.fitting_size = wrap_area, .get_min_width = no_min_width};
+
 static View *SDLCALL wrapping_cell(TableView *table, int row) {
 	View *cell = stage_cell(table, row);
-	cell->fitting_size = wrap_area;
-	cell->get_min_width = no_min_width;
+	cell->view_class = &wrapping_class;
 	return cell;
 }
 
@@ -472,8 +473,7 @@ static void test_table_automatic_height(void) {
 	for (int i = 0; i < COUNT; i++) {
 		view_init(&rows[i]);
 		set_row_color(&rows[i], i);
-		rows[i].fitting_size = wrap_area;
-		rows[i].get_min_width = no_min_width;
+		rows[i].view_class = &wrapping_class;
 		rows[i].sizing_rule_horizontal = SIZING_RULE_GROW;
 		view_add_subview(&scroll.base, &rows[i]);
 	}
@@ -816,7 +816,7 @@ static void test_table_headers(void) {
 	}
 	// 拉过顶部时，标题跟着一起移动。
 	scroll_view_scroll_to(&table->scroll, 0, 0);
-	table->scroll.y.stretch = table->scroll.shown.y = -15;
+	table->scroll.y.stretch = table->base.bounds_origin.y = -15;
 	table_stage_draw(&stage);
 	assert(table->floating == -1 && row_is_at(r, 0, 15, 1));
 

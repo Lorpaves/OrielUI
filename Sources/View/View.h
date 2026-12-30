@@ -7,6 +7,7 @@
 #include "Graphics/BlendMode.h"
 #include "Responder.h"
 #include "Graphics/SystemColor.h"
+#include "ViewClass.h"
 #include <stddef.h>
 
 // 控件和 View 之间的转换：AS_VIEW(button) 得到其中的 View，TO_VIEW(view, Button) 反过来。
@@ -29,7 +30,7 @@ typedef struct Renderer Renderer;
 typedef struct Path Path;
 
 // 同一棵树的所有节点共用本次绘制的资源和屏幕缩放比例。
-typedef struct ViewDrawContext {
+struct ViewDrawContext {
 	Renderer *renderer;
 	float scale;
 	float opacity;  // 祖先透明度的乘积。进入 draw_content 时已包含当前节点
@@ -42,7 +43,7 @@ typedef struct ViewDrawContext {
 	Uint32 mask;    // 圆角裁剪，指向 RenderList.clips，0 表示没有
 	// 现在的坐标怎样换算到窗口中的物理像素，依次为 x、y 方向的单位向量和原点。旋转和缩放过的视图中，毛玻璃按它取景。
 	SDL_FPoint to_window[3];
-} ViewDrawContext;
+};
 
 typedef enum SizingRule {
 	SIZING_RULE_FIT,
@@ -58,10 +59,6 @@ typedef enum Axis {
 	AXIS_VERTICAL,
 	AXIS_HORIZONTAL
 } Direction ;
-
-typedef struct Size {
-	float width, height;
-} Size ;
 
 typedef struct Shadow {
 	SDL_Color color;
@@ -89,14 +86,6 @@ typedef enum Appearance {
 	APPEARANCE_DARK
 } Appearance;
 
-// 布局的步骤，按这个顺序进行。
-typedef enum LayoutStep {
-	LAYOUT_PREPARE, // 布局开始，可以增删子视图
-	LAYOUT_WIDTH,   // 自己的宽度已经确定，分配子视图的宽度
-	LAYOUT_HEIGHT,  // 自己的高度已经确定，分配子视图的高度
-	LAYOUT_POSITION // 设置子视图的 x 和 y
-} LayoutStep;
-
 // 上次布局的结果，由 View 管理。
 typedef struct LayoutCache {
 	bool valid;                  // 自己和子视图之后都没有标记过，结果仍然有效
@@ -104,28 +93,26 @@ typedef struct LayoutCache {
 	float fit_width, fit_height; // 适合内容的大小，父视图分配空间之前
 } LayoutCache;
 
-typedef struct ScrollGesture ScrollGesture;
-
-// 能滚动子视图的视图（如 ScrollView）提供的功能。布局和事件通过它滚动，不需要知道是哪一种视图。
-typedef struct ViewScrolling {
-	// 能否沿 axis 滚动。能滚动的方向上不压缩子视图，自己则可以缩小到 min_width、min_height。
-	bool (SDLCALL *scrolls)(const View *view, Direction axis);
-	SDL_FPoint (SDLCALL *get_offset)(const View *view); // 子视图向左上移动的距离
-	// 布局后告知内容的大小。layout_subviews 返回 true 时不调用，由视图自己决定。
-	void (SDLCALL *set_content)(View *view, float width, float height);
-	// 滚动到能看见 rect 为止，返回滚动结束后的位置。rect 与子视图的 x、y 使用同一坐标。
-	SDL_FPoint (SDLCALL *reveal)(View *view, SDL_FRect rect);
-	// 处理整棵树的滚轮和触控板手势，返回 true 时需要重新绘制。
-	bool (SDLCALL *handle_gesture)(View *root, const ScrollGesture *gesture);
-} ViewScrolling;
+// 由 View 管理的状态，应用和控件不要使用。
+typedef struct ViewInternal {
+	ViewAnimator *animator;       // 正在进行的动画，见 Animation.c
+	struct PathCache *clip_cache; // clip_path 的形状，见 ViewDraw.c
+	LayoutCache layout;
+	SDL_FRect drawn_bounds;       // 最近一次绘制时，自己连同子视图画出的范围，用来跳过屏幕以外的部分
+	bool displayed;               // 已经绘制过。第一次显示时位置和大小直接到位，不带动画
+	bool hover_pending;           // 见 ViewEvent.c
+} ViewInternal;
 
 typedef struct View {
-  View *parent;
+	View *parent;
 	View *first_child;
 	View *last_child;
 	View *prev_sibling;
 	View *next_sibling;
 
+	const ViewClass *view_class; // 怎样排列、绘制和更新，由控件设置，可以由多个视图共用。省略时为普通的视图，见 ViewClass.h
+
+	// MARK: ---布局---
 	float x, y;
 	float width, height;
 	float min_width, max_width;
@@ -137,93 +124,66 @@ typedef struct View {
 	float alignment_y;
 	SizingRule sizing_rule_horizontal, sizing_rule_vertical;
 	enum Axis axis;
-
-	// 外观，包括全部子视图。动态颜色（见 SystemColor.h）、动态材质和液态玻璃随它变化，系统切换后立即重新绘制。
-	// 颜色都写死为浅色的程序，把最外层的视图设为 APPEARANCE_LIGHT。
-	Appearance appearance;
-	Background background; // 纯色、渐变、毛玻璃或液态玻璃，见 Background.h
-	CornerRadii corner_radius; // 左上、右上、左下、右下，传给 Metal 时按顺时针排列
 	// 与 NSView 的 hidden 相同，包括全部子视图：不显示，不响应点击和键盘，排列子视图时也不占位置（与 NSStackView 相同）。
 	// 改变后需要 view_set_needs_layout。不能带动画，需要淡出时先改变 opacity，在 animation_on_complete 中隐藏。
 	bool hidden;
 	// 不参与父视图的排列，占满父视图，里面的位置由自己的 layout_subviews 决定，相当于 NSStackView 中不在 arrangedSubviews 的子视图。
 	// 添加到最外层时，最先收到按键。用于菜单等盖在上面的内容。
 	bool floating;
+	// 全部子视图向左上移动的距离，与 NSView 的 bounds.origin 相同，ScrollView 用它滚动。
+	// 只影响显示和点击的位置，不影响布局。改变时直接到位，之后调用 view_set_needs_display。
+	SDL_FPoint bounds_origin;
+
+	// MARK: ---外观---
+	// 包括全部子视图。动态颜色（见 SystemColor.h）、动态材质和液态玻璃随它变化，系统切换后立即重新绘制。
+	// 颜色都写死为浅色的程序，把最外层的视图设为 APPEARANCE_LIGHT。
+	Appearance appearance;
+	Background background; // 纯色、渐变、毛玻璃或液态玻璃，见 Background.h
+	CornerRadii corner_radius; // 左上、右上、左下、右下，传给 Metal 时按顺时针排列
+	Border border;
+	Shadow shadow;
+	// 内阴影，画在背景上面、边框以内，让视图看起来凹下去，与 SwiftUI 的 .shadow(.inner(…)) 相同。
+	// offset_y 为正时上边更深。按圆角矩形计算，不使用 follows_content。
+	Shadow inner_shadow;
 	float opacity;          // 当前节点及全部子视图作为整体的透明度，view_init 默认设为 1。为 0 时仍然响应点击和键盘
+	// 与后面的画面混合，包括全部子视图和阴影，与 SwiftUI 的 blendMode 相同。只包括同一个窗口中的内容。
+	// 每一个都需要单独取出后面的画面，不要在列表的每一行中使用。改变时直接切换，没有动画。
+	BlendMode blend_mode;
 	bool clip_to_bounds;    // 将内容和子视图裁剪到边框以内（含圆角），默认 false
 	// 按任意形状裁剪整个视图，包括背景、边框和子视图，也不响应形状以外的点击。阴影按裁剪后的形状。
 	// 借用，可以由多个视图共用。clip_view_box 和 clip_even_odd 与 Shape 的 view_box 和 even_odd 相同。
 	const Path *clip_path;
 	SDL_FRect clip_view_box;
 	bool clip_even_odd;
-	struct PathCache *clip_cache; // 由 ViewDraw.c 管理
 	// 以中心为原点旋转和缩放，包括全部子视图。只影响显示，不影响布局。
 	float rotation;         // 顺时针角度
 	float scale_x, scale_y; // view_init 默认设为 1，负数为镜像
+
+	// MARK: ---动画---
 	// 设置后，自己和子视图的每次变化都带动画，不需要 animation_begin。窗口大小改变时直接跟随。
 	Animation animation;
 	Uint32 transition;      // 在动画中添加和移除时的效果，ViewTransition 的组合，默认淡入淡出
 	bool leaves_below;      // 正在消失的子视图画在其他子视图下面，默认画在最上面
-	ViewAnimator *animator; // 正在进行的动画，由 Animation.c 管理
-	bool displayed;         // 已经绘制过。第一次显示时位置和大小直接到位，不带动画
-	LayoutCache layout;
-	SDL_FRect drawn_bounds; // 最近一次绘制时，自己连同子视图画出的范围，用来跳过屏幕以外的部分
-	Shadow shadow;
-	// 内阴影，画在背景上面、边框以内，让视图看起来凹下去，与 SwiftUI 的 .shadow(.inner(…)) 相同。
-	// offset_y 为正时上边更深。按圆角矩形计算，不使用 follows_content。
-	Shadow inner_shadow;
-	// 与后面的画面混合，包括全部子视图和阴影，与 SwiftUI 的 blendMode 相同。只包括同一个窗口中的内容。
-	// 每一个都需要单独取出后面的画面，不要在列表的每一行中使用。改变时直接切换，没有动画。
-	BlendMode blend_mode;
-	Border border;
 
-	// 事件，见 Responder.h。
-	const ViewResponder *responder;   // 响应事件的方法，由控件设置，可以由多个视图共用
+	// MARK: ---事件---
+	const ViewResponder *responder;   // 响应事件的方法，由控件设置，可以由多个视图共用，见 Responder.h
 	GestureRecognizer *gestures;      // 用 view_add_tap_gesture 等添加
 	bool user_interaction_enabled;    // 与 UIView 相同，关闭后自己和子视图都不响应点击，由下面的视图响应。view_init 默认开启
 	FocusRule focus_rule;             // 能否成为第一响应者，默认不能
-	bool is_first_responder;          // 只读，正在接收键盘，用 view_become_first_responder 修改
 	bool shows_focus_ring;            // 为第一响应者时在边缘外显示焦点框，view_init 默认开启
 	Menu *menu;                       // 在自己或子视图上点右键时弹出，macOS 上包括按住 Control 点击。用 menu_create 创建，借用
 	SDL_SystemCursor cursor;          // 指针在上面时的形状，如 SDL_SYSTEM_CURSOR_POINTER。里面的视图优先
+	bool is_first_responder;          // 只读，正在接收键盘，用 view_become_first_responder 修改
 	bool hovered;                     // 只读，指针在自己或子视图上
-	bool hover_pending;               // 由 ViewEvent.c 管理
 
-	// 以下由自己安排子视图的父视图填写，如列表和富文本，移除时恢复为默认值。
+	// MARK: ---由父视图填写---
+	// 自己安排子视图的父视图使用，如列表和富文本，移除时恢复为默认值。
 	bool omitted;        // 现在不显示，如列表中等待重复使用的行。需要隐藏时使用上面的 hidden
 	bool follows_parent; // 位置改变时直接到位，自己的 x 和 y 不带动画
 	SDL_FPoint shift;    // 显示的位置与布局的位置相差多少，如停在列表顶部的标题
 
-	// 内容的大小。返回负数时按子视图计算，与没有设置时相同。get_min_width 和 get_min_height 也一样。
-	Size (SDLCALL *fitting_size)(View* view, float width, float height);
-	float (SDLCALL *get_min_width)(View *view);
-	float (SDLCALL *get_min_height)(View *view);
-	// 自己决定子视图的大小和位置，返回 true 时不再按 axis 排列。之前子视图已经算好了适合内容的大小。
-	// ScrollView 返回 true 时，在 LAYOUT_POSITION 中用 scroll_view_set_content 设置内容的大小。
-	bool (SDLCALL *layout_subviews)(View *view, LayoutStep step);
-	// 每次绘制之前调用，可以增删子视图，但需要自己用 view_attach_subview 和 view_layout_in 完成布局。
-	void (SDLCALL *prepare_draw)(View *view);
-	// 只绘制节点自己的内容。背景、边框、阴影和子视图由 View 统一处理。
-	// 设置了 clip_to_bounds 时，整个视图在屏幕以外就不会调用。
-	bool (SDLCALL *draw_content)(const View *view, ViewDrawContext *ctx);
-	// 随时间变化的内容（如动图）在这里更新，now 为纳秒。画面有变化时返回 true。
-	// 之后还需要更新时，用 view_request_update 把时间记到 next，否则主循环会一直休眠到有输入为止。
-	bool (SDLCALL *update)(View *view, Uint64 now, Uint64 *next);
-	void (SDLCALL *animatable)(View *view, AnimatableList *list); // 登记自己的数值和颜色，让它们也能带动画
-
-	// 以下由控件按需要设置，都可以省略。View 不知道有哪些控件，只通过它们了解控件的特点。
-	const ViewScrolling *scrolling; // 能滚动子视图时设置
-	bool wraps_content;             // 内容会按宽度换行，高度固定时也要调用 fitting_size
-	bool draws_single_layer;        // draw_content 画出的内容互相不重叠，半透明时不必先合成
-	float (SDLCALL *get_opacity)(const View *view); // 显示时再乘上的透明度，如禁用的按钮
-	bool (SDLCALL *draw_above)(const View *view, ViewDrawContext *ctx); // 画在子视图上面的内容，如滚动条
-	// draw_content 画出的范围，用来跳过屏幕以外的视图。bounds 已经填写为视图和它的四周，超出时再扩大。
-	// 返回 false 表示在屏幕以外也要绘制。没有设置时，只有设置了 clip_to_bounds 才会跳过。
-	bool (SDLCALL *get_drawn_bounds)(const View *view, SDL_FRect *bounds);
-
-	void (SDLCALL *deinit)(View *view); // 释放内容，不包括子视图和 view 本身
 	bool allocated; // 由 *_create 创建，view_destroy 会释放它的内存
-
+	ViewInternal internal;
 } View;
 
 // MARK: ---LifeCycle---
@@ -262,6 +222,9 @@ void view_set_needs_layout(View *view);
 bool view_layout_if_needed(View *root);
 // 查找漏掉的标记，用于调试：在 view_layout_if_needed 之后调用，重新布局整棵树，返回一个结果不同的视图，没有时返回 NULL。
 View *view_find_stale_layout(View *root);
+// 没有设置 layout_subviews 时的做法，相当于 [super layout]：按 axis 依次排列子视图。返回内容的大小，包括 padding，只在 LAYOUT_POSITION 时有效。
+// overflows_x 和 overflows_y 为 true 时，这个方向上不压缩子视图，内容可以比自己大，用于滚动。
+Size view_default_layout_subviews(View *view, LayoutStep step, bool overflows_x, bool overflows_y);
 // 按指定的位置和大小布局 view 和它的子视图，不影响父视图。高度小于 0 时使用适合内容的高度。
 void view_layout_in(View *view, SDL_FRect frame);
 // 与 view_add_subview 和 view_remove_subview 相同，但不标记布局，也没有动画，由调用者自己布局。
@@ -278,6 +241,9 @@ SDL_FPoint view_to_local_delta(const View *view, SDL_FPoint delta);
 // view 中的位置换算到最外层的视图，也就是窗口中的位置，以及反过来。包括滚动、旋转和缩放，与 convertPoint:toView: 相同。
 SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point);
 SDL_FPoint view_convert_from_root(const View *view, SDL_FPoint point);
+
+// 滚动外层的视图，让 view 中的 rect 显示出来，与 scrollRectToVisible: 相同。rect 与 view 的 x、y 使用同一坐标。
+void view_scroll_rect_to_visible(const View *view, SDL_FRect rect);
 
 // MARK: ---Window---
 // 1 个逻辑单位等于多少窗口坐标。macOS 和 Wayland 的窗口坐标就是逻辑坐标，总是 1。

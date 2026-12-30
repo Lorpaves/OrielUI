@@ -3,8 +3,7 @@
 
 // View.c、ViewLayout.c、ViewEvent.c、ViewDraw.c、Responder.c 和 Animation.c 共用的部分，其他文件不要使用。
 
-// 普通 View 的 draw_content，什么也不画。
-bool SDLCALL view_draw_default_content(const View *view, ViewDrawContext *ctx);
+const ViewClass *view_get_class(const View *view); // 没有设置 view_class 时，返回没有任何方法的，不会是 NULL
 
 bool view_has_transform(const View *view);
 void view_get_rotation(const View *view, float *cosine, float *sine);
@@ -28,6 +27,7 @@ View *view_find_modal(const View *root);
 // 由 view_handle_event 调用。
 void view_send_key(View *root, const SDL_KeyboardEvent *key);
 void view_send_text(View *root, const char *text);
+bool view_send_scroll(View *root, const ScrollGesture *gesture); // 返回是否有视图响应
 void view_send_marked_text(View *root, const char *text, int start, int length);
 bool view_draw_focus_ring(const View *view, ViewDrawContext *ctx);
 

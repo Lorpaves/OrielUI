@@ -32,7 +32,7 @@ float label_get_min_width(Label *label) {
 	return layout ? text_layout_get_min_width(layout) : 0;
 }
 
-static Size fitting_size(View *view, float width, float height) {
+static Size SDLCALL fitting_size(View *view, float width, float height) {
 	(void)height;
 	Label *label = TO_VIEW(view, Label);
 	if (width != FLT_MAX) return layout_lines(label, width);
@@ -40,19 +40,19 @@ static Size fitting_size(View *view, float width, float height) {
 	return (Size){.width = layout ? text_layout_get_natural_width(layout) : 0};
 }
 
+// 高度固定时不会按最终的宽度测量，在这里换行。
+static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
+	if (step == LAYOUT_HEIGHT && view->sizing_rule_vertical == SIZING_RULE_FIXED)
+		layout_lines(TO_VIEW(view, Label), SDL_max(0, view->width - view->padding.left - view->padding.right));
+	return false;
+}
+
 void label_wrap_lines(Label *label, float width) {
 	if (label) label->base.height = layout_lines(label, width).height;
 }
 
-static float view_get_min_width(View* view) {
-	if (view == NULL) {
-		return 0;
-	}
-	Label *label = TO_VIEW(view, Label);
-	if (label) {
-		return label_get_min_width(label);
-	}
-	return 0;
+static float SDLCALL get_min_width(View *view) {
+	return label_get_min_width(TO_VIEW(view, Label));
 }
 
 // MARK: ---Draw---
@@ -87,7 +87,7 @@ Label *label_create(char *text) {
 	label->base.allocated = true;
 	return label;
 }
-static void deinit_view(View *view) {
+static void SDLCALL deinit_view(View *view) {
 	label_deinit(TO_VIEW(view, Label));
 }
 
@@ -108,17 +108,17 @@ bool label_set_font(Label *label, float size, FontWeight weight) {
 	return true;
 }
 
+static const ViewClass label_class = {
+	.fitting_size = fitting_size, .get_min_width = get_min_width, .layout_subviews = layout_subviews,
+	.draw_content = label_draw, .draws_single_layer = true, .get_drawn_bounds = view_draws_nearby,
+	.animatable = animatable, .deinit = deinit_view
+};
+
 void label_init(Label *label, char *text) {
 	*label = (Label){.text = text, .text_color = COLOR_TEXT};
 	view_init(&label->base);
+	label->base.view_class = &label_class;
 	label_set_font(label, 16.0f, FONT_WEIGHT_REGULAR);
-	label->base.deinit = deinit_view;
-	label->base.draw_content = label_draw;
-	label->base.animatable = animatable;
-	label->base.get_min_width = view_get_min_width;
-	label->base.get_drawn_bounds = view_draws_nearby;
-	label->base.wraps_content = label->base.draws_single_layer = true;
 	label->base.sizing_rule_horizontal = SIZING_RULE_FIT;
 	label->base.sizing_rule_vertical = SIZING_RULE_FIT;
-	label->base.fitting_size = fitting_size;
 }

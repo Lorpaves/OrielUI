@@ -60,7 +60,7 @@ static void test_content_shadow(void) {
 	// 自己在屏幕上方看不见，但阴影看得见，仍然要绘制。再往上时不需要。
 	box.y = child.y = -45;
 	ok = view_prepare_draw(&root, &r);
-	assert(ok && r.view_count == 1 && box.drawn_bounds.y + box.drawn_bounds.h > 25);
+	assert(ok && r.view_count == 1 && box.internal.drawn_bounds.y + box.internal.drawn_bounds.h > 25);
 	// 外层的组包含阴影，否则会被截掉。
 	box.y = child.y = 10;
 	root.opacity = 0.5f;
@@ -152,7 +152,7 @@ static void test_conic_animation(void) {
 	stage_init(&stage);
 	Label label;
 	label_init(&label, "渐变");
-	label.base.draw_content = record_text;
+	override_class(&label.base)->draw_content = record_text;
 	view_add_subview(&stage.root, &label.base);
 	const SDL_Color red = {255, 0, 0, 255}, blue = {0, 0, 255, 255};
 	Gradient gradients[2];
@@ -271,7 +271,7 @@ static void test_overlay_events(void) {
 	View root, box, panel;
 	view_init(&root);
 	init_box(&root, 200, 200);
-	root.layout_subviews = layout_stacked;
+	override_class(&root)->layout_subviews = layout_stacked;
 	ScrollView scroll;
 	scroll_view_init(&scroll);
 	Button button;
@@ -295,19 +295,19 @@ static void test_overlay_events(void) {
 	clipped_clicks = 0;
 	click_at(&root, 50, 50);
 	assert(box.width == 200 && view_hit_test(&root, blank) == &box && view_hit_test(&root, popup) == &panel);
-	assert(!clipped_clicks && !scroll_view_handle_gesture(&root, &outside));
+	assert(!clipped_clicks && !view_send_scroll(&root, &outside));
 
 	static const ViewResponder passes_blank = {.hit_test = hit_only_subviews};
 	box.responder = &passes_blank;
 	assert(view_hit_test(&root, blank) == &button.base && view_hit_test(&root, popup) == &panel && !view_hit_test(&root, (SDL_FPoint){300, 50}));
 	click_at(&root, 50, 50);
-	assert(clipped_clicks == 1 && scroll_view_handle_gesture(&root, &outside) && scroll.y.position == 20);
+	assert(clipped_clicks == 1 && view_send_scroll(&root, &outside) && scroll.y.position == 20);
 	click_at(&root, 180, 180);
-	assert(clipped_clicks == 1 && !scroll_view_handle_gesture(&root, &inside));
+	assert(clipped_clicks == 1 && !view_send_scroll(&root, &inside));
 
 	box.user_interaction_enabled = false;
 	click_at(&root, 180, 180);
-	assert(clipped_clicks == 2 && scroll_view_handle_gesture(&root, &inside) && scroll.y.position == 40);
+	assert(clipped_clicks == 2 && view_send_scroll(&root, &inside) && scroll.y.position == 40);
 	view_destroy(&root);
 	printf("PASS: %s\n", __func__);
 }
@@ -335,7 +335,7 @@ static void test_hidden(void) {
 		init_box(&boxes[i], 50, 20);
 		view_add_subview(&stack, &boxes[i]);
 	}
-	boxes[1].update = count_update;
+	override_class(&boxes[1])->update = count_update;
 	view_layout(&root);
 	assert(stack.height == 80 && boxes[2].y == 60);
 	boxes[1].hidden = true;

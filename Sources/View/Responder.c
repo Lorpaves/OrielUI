@@ -37,25 +37,12 @@ static bool assign(View *view, const View *target) {
 	return changed;
 }
 
-// 由内到外滚动每一层。没有考虑中间的旋转和缩放。
-static void reveal(const View *view) {
-	SDL_FRect rect = {view->x, view->y, view->width, view->height};
-	for (View *parent = view->parent; parent; parent = parent->parent) {
-		if (!parent->scrolling) continue;
-		SDL_FPoint position = parent->scrolling->reveal(parent, rect);
-		rect.x -= position.x;
-		rect.y -= position.y;
-		// 比可见区域大的部分会被裁剪，外层只需要露出剩下的。
-		SDL_FRect bounds = {parent->x, parent->y, parent->width, parent->height}, visible;
-		if (SDL_GetRectIntersectionFloat(&rect, &bounds, &visible)) rect = visible;
-	}
-}
-
 bool view_become_first_responder(View *view) {
 	if (!view) return false;
 	View *root = view;
 	while (root->parent) root = root->parent;
-	if (assign(root, view) && !view_is_tracking_touch()) reveal(view); // 点击时不滚动，点击的位置才不会移动
+	SDL_FRect frame = {view->x, view->y, view->width, view->height};
+	if (assign(root, view) && !view_is_tracking_touch()) view_scroll_rect_to_visible(view, frame); // 点击时不滚动，点击的位置才不会移动
 	return view->is_first_responder;
 }
 

@@ -84,9 +84,9 @@ static void stage_init(AnimationStage *stage) {
 	stage->root.height = 600;
 	stage->box.sizing_rule_horizontal = stage->box.sizing_rule_vertical = SIZING_RULE_FIXED;
 	stage->box.width = stage->box.height = 100;
+	override_class(&stage->box)->draw_content = record_shown;
 	stage->inner = stage->box;
 	stage->inner.width = stage->inner.height = 20;
-	stage->box.draw_content = stage->inner.draw_content = record_shown;
 	view_add_subview(&stage->root, &stage->box);
 	view_add_subview(&stage->box, &stage->inner);
 }
@@ -113,7 +113,7 @@ static void test_animation_values(void) {
 	stage_init(&stage);
 	View *box = &stage.box;
 	box->background = background_color((SDL_Color){255, 0, 0, 255});
-	assert(!stage_draw(&stage, 0) && !box->animator);
+	assert(!stage_draw(&stage, 0) && !box->internal.animator);
 
 	// 视图中的值立即改变，显示的值逐渐变化。
 	animation_begin(&stage.inner, ANIMATION_LINEAR(1));
@@ -130,7 +130,7 @@ static void test_animation_values(void) {
 	box->rotation = 190;
 	stage_draw(&stage, 1.5);
 	assert(is_close(stage.shown_box.rotation, 145, 0.01f) && is_close(stage.shown_box.opacity, 0.75f, 1e-3f));
-	assert(!stage_draw(&stage, 2.1) && stage.shown_box.opacity == 0.5f && !box->animator); // 结束后释放
+	assert(!stage_draw(&stage, 2.1) && stage.shown_box.opacity == 0.5f && !box->internal.animator); // 结束后释放
 
 	// 透明的颜色不影响色相。
 	box->background = background_color((SDL_Color){255, 0, 0, 0});
@@ -243,7 +243,7 @@ static void test_animation_retarget(void) {
 	stage_draw(&stage, 4.556);
 	assert(is_close(stage.shown_box.rotation, 76.8f, 3));
 	stage_draw(&stage, 7);
-	assert(stage.shown_box.rotation == 0 && !box->animator);
+	assert(stage.shown_box.rotation == 0 && !box->internal.animator);
 
 	// 一直重复的动画，由下一次修改结束。
 	Animation forever = ANIMATION_LINEAR(1);
@@ -282,7 +282,7 @@ static void test_animation_transition(void) {
 	View *root = &stage.root, *box = &stage.box;
 	root->alignment_x = root->alignment_y = 0;
 	view_remove_subview(root, box);
-	assert(!box->parent && !root->animator); // 没有动画时立即移除
+	assert(!box->parent && !root->internal.animator); // 没有动画时立即移除
 	stage_draw(&stage, 0);
 
 	// 出现：只有最外层的一个淡入，子视图随它一起出现。
@@ -416,7 +416,7 @@ static void test_animation_gradient(void) {
 	assert(is_close(shown->stops[1].position, 0.6f, 1e-3f) && is_close(shown->stops[2].position, 0.9f, 1e-3f));
 	for (int i = 0; i < GRADIENT_MAX_STOPS; i++) assert(is_color(shown->stops[i].color, 140, 83, 162, 255));
 	assert(box->background.gradient == &three);
-	assert(!stage_draw(&stage, 2.1) && shown->stop_count == 3 && !box->animator);
+	assert(!stage_draw(&stage, 2.1) && shown->stop_count == 3 && !box->internal.animator);
 
 	// 渐变变为纯色，方向保持不变。途中改回来，从当前的颜色开始。
 	animation_begin(box, ANIMATION_LINEAR(1));
@@ -523,7 +523,7 @@ static void test_animation_font_size(void) {
 	stage_init(&stage);
 	Label label;
 	label_init(&label, "Hello");
-	label.base.draw_content = record_font_size;
+	override_class(&label.base)->draw_content = record_font_size;
 	view_insert_subview_left(&stage.root, &label.base, &stage.box);
 	stage.root.axis = AXIS_HORIZONTAL;
 	stage_draw(&stage, 0);
@@ -537,7 +537,7 @@ static void test_animation_font_size(void) {
 	stage_draw(&stage, 1.5);
 	assert(is_close(shown_font_size, 24, 0.01f) && is_close(stage.shown_box.x, (small + label.base.width) / 2, 0.01f));
 	stage_draw(&stage, 2.1);
-	assert(!label.base.animator);
+	assert(!label.base.internal.animator);
 
 	// 同时有其他动画时，字号仍与自己的大小同步，文字不会偏离。
 	float large = label.base.width;
@@ -611,10 +611,10 @@ static void test_animation_attachment(void) {
 	AttributedLabel label;
 	View item = stage.inner;
 	item.parent = item.prev_sibling = item.next_sibling = NULL;
-	item.draw_content = record_attachment;
+	override_class(&item)->draw_content = record_attachment;
 	attributed_label_init(&label, NULL);
-	draw_label = label.base.draw_content;
-	label.base.draw_content = draw_label_without_gpu;
+	draw_label = label.base.view_class->draw_content;
+	override_class(&label.base)->draw_content = draw_label_without_gpu;
 	label.base.sizing_rule_horizontal = SIZING_RULE_FIXED;
 	label.base.width = 100;
 	label.base.alignment_x = 0.5f;
@@ -647,7 +647,7 @@ static void test_animation_attachment(void) {
 	view_handle_event(&stage.root, &press);
 	assert(button.pressed);
 	stage_draw(&stage, 2.1);
-	assert(shown_attachment_x == 120 && shown_attachment_width == 60 && item.shift.x == 0 && !item.animator);
+	assert(shown_attachment_x == 120 && shown_attachment_width == 60 && item.shift.x == 0 && !item.internal.animator);
 
 	// 换行后直接到新的位置，与文字一致。
 	animation_begin(&label.base, ANIMATION_LINEAR(1));
@@ -666,7 +666,7 @@ static void test_animation_attachment(void) {
 	shown_attachment_x = -1;
 	stage_draw(&stage, 5);
 	stage_draw(&stage, 5);
-	assert(ok && item.omitted && !item.displayed && shown_attachment_x == -1);
+	assert(ok && item.omitted && !item.internal.displayed && shown_attachment_x == -1);
 	animation_begin(&label.base, ANIMATION_LINEAR(1));
 	label.max_lines = 0;
 	animation_end();
@@ -744,7 +744,7 @@ static void test_animation_image(void) {
 	}
 	assert(finished && !fade->old_count && surfaces[0]->refcount == 1 && surfaces[1]->refcount == 1);
 	stage_draw(&stage, 10);
-	assert(!image.base.animator && !fade->tracked && surfaces[2]->refcount == 2);
+	assert(!image.base.internal.animator && !fade->tracked && surfaces[2]->refcount == 2);
 
 	// 没有动画时直接替换。动图播放到下一帧不算切换。
 	SDL_DestroySurface(image.surface);

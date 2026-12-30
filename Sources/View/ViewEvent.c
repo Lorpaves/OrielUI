@@ -37,6 +37,7 @@ static struct {
 static struct { const View *root, *target; SDL_FPoint location; bool held; } pointer; // 只用来比较
 static const View *guarded;
 static const View *window_root; // 正在处理事件的最外层的视图，回调中销毁后为 NULL
+static View *scrolling_view;    // 正在响应触控板手势的视图，直到惯性结束
 
 void view_guard(View *view) {
 	guarded = view;
@@ -55,6 +56,7 @@ void view_forget_events(View *view) {
 	if (current.owner == view) current.owner = NULL;
 	if (guarded == view) guarded = NULL;
 	if (window_root == view) window_root = NULL;
+	view_cancel_scroll(view);
 	while (view->gestures) view_remove_gesture(view, view->gestures);
 }
 
@@ -230,12 +232,12 @@ static View *find_hovered(View *root, View **target) {
 static bool mark_hovered(View *view, const View *target) {
 	bool over = view == target;
 	for (View *child = view->first_child; child; child = child->next_sibling) over |= mark_hovered(child, target);
-	view->hover_pending = over;
+	view->internal.hover_pending = over;
 	return over;
 }
 
 static View *find_hover_change(View *view, bool hovered) {
-	if (view->hovered != view->hover_pending && view->hover_pending == hovered) return view;
+	if (view->hovered != view->internal.hover_pending && view->internal.hover_pending == hovered) return view;
 	View *found = NULL;
 	for (View *child = view->first_child; child && !found; child = child->next_sibling) found = find_hover_change(child, hovered);
 	return found;
@@ -337,17 +339,52 @@ static void handle_right_button(View *root, Touch *touch, bool pressed) {
 	open_menu(root, touch->location);
 }
 
+// MARK: ---滚动---
+void view_cancel_scroll(View *view) {
+	if (scrolling_view == view) scrolling_view = NULL;
+}
+
+// 返回 view 是否响应。回调中可能销毁 view，之后用 view_is_guarded 判断是否仍然存在。
+static bool send_gesture(View *view, const ScrollGesture *gesture) {
+	view_guard(view);
+	return view->responder && view->responder->scroll_wheel && view->responder->scroll_wheel(view, gesture);
+}
+
+bool view_send_scroll(View *root, const ScrollGesture *gesture) {
+	ScrollPhase phase = gesture->phase;
+	bool moved = gesture->dx != 0 || gesture->dy != 0, wheel = phase == SCROLL_PHASE_WHEEL;
+	if (wheel && !moved) return false;
+	if (scrolling_view && phase == SCROLL_PHASE_BEGAN) {
+		ScrollGesture cancelled = *gesture;
+		cancelled.phase = SCROLL_PHASE_CANCELLED;
+		cancelled.dx = cancelled.dy = 0;
+		if (!send_gesture(scrolling_view, &cancelled)) scrolling_view = NULL;
+	}
+	if (scrolling_view && !wheel && is_inside(scrolling_view, root)) {
+		View *view = scrolling_view;
+		if (phase == SCROLL_PHASE_MOMENTUM_ENDED) scrolling_view = NULL;
+		if (send_gesture(view, gesture)) return true;
+		scrolling_view = NULL;
+	}
+	if (!wheel && phase != SCROLL_PHASE_BEGAN && phase != SCROLL_PHASE_CHANGED) return false;
+
+	// 与 NSView 相同，从指针下面的视图开始，不处理时交给外层。
+	for (View *view = view_hit_test(root, (SDL_FPoint){gesture->x, gesture->y}); view; view = view->parent) {
+		if (send_gesture(view, gesture)) {
+			// 只是把手指放上时还不知道方向，开始移动后再决定由谁响应。
+			if (!wheel && moved && view_is_guarded()) scrolling_view = view;
+			return true;
+		}
+		if (!view_is_guarded()) return true; // 回调中已经销毁
+		if (view->floating && view->responder) return false; // 菜单打开时，下面的视图不滚动
+	}
+	return false;
+}
+
 // MARK: ---分发---
 static bool has_glass(const View *view) {
 	bool found = view->background.type == BACKGROUND_GLASS;
 	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = has_glass(child);
-	return found;
-}
-
-// 手势由第一个能滚动的视图处理，它会在整棵树中找到应该滚动的那一个。
-static const ViewScrolling *find_scrolling(const View *view) {
-	const ViewScrolling *found = view->scrolling;
-	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = find_scrolling(child);
 	return found;
 }
 
@@ -391,8 +428,7 @@ static bool handle_event(View *root, const SDL_Event *event) {
 	if (scroll_gesture_from_event(event, &gesture)) {
 		gesture.x /= unit;
 		gesture.y /= unit;
-		const ViewScrolling *scrolling = find_scrolling(root);
-		return scrolling && scrolling->handle_gesture(root, &gesture);
+		return view_send_scroll(root, &gesture);
 	}
 	switch (event->type) {
 		case SDL_EVENT_KEY_DOWN: view_send_key(root, &event->key); break;

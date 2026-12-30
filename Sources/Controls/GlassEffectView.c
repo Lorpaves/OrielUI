@@ -38,14 +38,15 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 
 static const ViewResponder responder = {.touch_began = touch_began, .touch_ended = touch_ended, .touch_cancelled = touch_ended};
 
+static const ViewClass glass_class = {.prepare_draw = prepare_draw, .animatable = animatable};
+
 void glass_effect_view_init(GlassEffectView *glass) {
 	*glass = (GlassEffectView){0};
 	view_init(&glass->base);
 	glass->effect.tint_amount = GLASS_TINT_SYSTEM;
 	glass->base.background = background_glass(&glass->shown);
-	glass->base.prepare_draw = prepare_draw;
+	glass->base.view_class = &glass_class;
 	glass->base.responder = &responder;
-	glass->base.animatable = animatable;
 }
 
 GlassEffectView *glass_effect_view_create(void) {
