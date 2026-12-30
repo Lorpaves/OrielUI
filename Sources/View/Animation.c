@@ -91,7 +91,7 @@ float animation_get_progress(Animation animation, double seconds) {
 // MARK: ---Field---
 // 一个渐变占用的 float：先是每种类型的比例、每种类型的起点和终点、每个颜色的位置，再是每个颜色。
 enum { GRADIENT_POINTS = GRADIENT_TYPE_COUNT, GRADIENT_GEOMETRY = GRADIENT_POINTS + GRADIENT_TYPE_COUNT * 4 + GRADIENT_MAX_STOPS, GRADIENT_FLOATS = GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS * 4 };
-enum { MAX_GRADIENTS = 3 }; // 背景，以及视图自己登记的 2 个
+enum { MAX_GRADIENTS = 4 }; // 背景和 mask_gradient，以及视图自己登记的 2 个
 enum { MAX_FIELDS = 48 + MAX_GRADIENTS * (GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS), MAX_FLOATS = 108 + MAX_GRADIENTS * GRADIENT_FLOATS };
 
 typedef struct AnimatableField {
@@ -120,6 +120,7 @@ struct AnimatableList {
 	const ViewAnimator *animator;
 	GradientField gradients[MAX_GRADIENTS]; // fields 指向其中的数值，所以 AnimatableList 不能复制
 	int gradient_count;
+	bool masks; // 最后一个渐变为 mask_gradient
 	// 视图的背景拆成颜色和渐变，变化之后再写回去。不是这种背景时，颜色为透明，渐变为 NULL。
 	SDL_Color background_color;
 	const Gradient *background_gradient;
@@ -152,6 +153,7 @@ static void add_positive(AnimatableList *list, float *value) {
 }
 
 static void load_last_gradient(const ViewAnimator *animator, int index, GradientField *field);
+static bool uses_mask(const View *view); // 是否需要登记 mask_gradient
 
 // 整理成固定的 GRADIENT_MAX_STOPS 个颜色，不够时重复最后一个，颜色个数不同的渐变也能互相变化。
 // 纯色相当于每个颜色都相同的渐变，方向沿用之前的，变化时只有颜色改变。
@@ -247,6 +249,9 @@ static void list_fields(View *view, AnimatableList *list) {
 	animatable_add_color(list, &view->inner_shadow.color);
 	const ViewClass *view_class = view_get_class(view);
 	if (view_class->animatable) view_class->animatable(view, list);
+	// 很少使用，所以放在最后，没有用过的视图不需要处理。没有遮罩时相当于全部不透明。
+	list->masks = uses_mask(view);
+	if (list->masks) animatable_add_gradient(list, &view->mask_gradient, (SDL_Color){0, 0, 0, 255});
 }
 
 // 与 SwiftUI 相同，颜色在 Oklab 中混合，中间不会发灰。透明的颜色不影响色相。
@@ -385,6 +390,7 @@ struct ViewAnimator {
 	bool tracked;         // target 有效，与现在的值比较就能知道哪些改变了
 	bool inserted;        // 刚刚添加
 	bool presented;       // 视图中的值暂时换成了显示的值
+	bool masks;           // 使用过 mask_gradient，见 track_mask
 	const View *parent;   // 记录 target 时的父视图
 	float origin_x, origin_y; // 记录 target 时在窗口中的位置
 	float leaving_x, leaving_y; // 移除时父视图的位置
@@ -402,16 +408,26 @@ struct ViewAnimator {
 	float saved[];   // 显示期间保存视图中的值
 };
 
-static ViewAnimator *get_animator(View *view, int size) {
-	ViewAnimator *animator = view->internal.animator;
-	if (animator && animator->size == size) return animator;
-	if (animator) animation_deinit(view); // 登记的内容变了，无法对应
-	animator = SDL_calloc(1, sizeof *animator + (size_t)size * 3 * sizeof(float));
+static ViewAnimator *create_animator(const AnimatableList *list) {
+	size_t size = (size_t)list->size;
+	ViewAnimator *animator = SDL_calloc(1, sizeof *animator + size * 3 * sizeof(float));
 	if (!animator) return NULL;
-	animator->size = size;
+	animator->size = list->size;
+	animator->masks = list->masks;
 	animator->residual = animator->saved + size;
 	animator->target = animator->residual + size;
-	return view->internal.animator = animator;
+	return animator;
+}
+
+static ViewAnimator *get_animator(View *view, const AnimatableList *list) {
+	ViewAnimator *animator = view->internal.animator;
+	if (animator && animator->size == list->size) return animator;
+	if (animator) animation_deinit(view); // 登记的内容变了，无法对应
+	return view->internal.animator = create_animator(list);
+}
+
+static bool uses_mask(const View *view) {
+	return view->internal.animator ? view->internal.animator->masks : view->mask_gradient != NULL;
 }
 
 static void load_last_gradient(const ViewAnimator *animator, int index, GradientField *field) {
@@ -577,13 +593,61 @@ static void adjust_gradients(const ViewAnimator *animator, const AnimatableList 
 	}
 }
 
+static void record_gradient(GradientState *state, const GradientField *field) {
+	state->gradient = field->gradient;
+	state->exists = field->exists;
+	SDL_memcpy(state->points, field->points, sizeof state->points);
+}
+
 static void record_gradients(ViewAnimator *animator, const AnimatableList *list) {
-	for (int i = 0; i < list->gradient_count; i++) {
-		GradientState *state = &animator->gradients[i];
-		state->gradient = list->gradients[i].gradient;
-		state->exists = list->gradients[i].exists;
-		SDL_memcpy(state->points, list->gradients[i].points, sizeof state->points);
+	for (int i = 0; i < list->gradient_count; i++) record_gradient(&animator->gradients[i], &list->gradients[i]);
+}
+
+// 第一次设置 mask_gradient 时，在末尾加上它占用的部分，这样才能从没有遮罩开始变化。正在进行的动画不受影响。
+static void track_mask(View *view) {
+	ViewAnimator *old = view->internal.animator;
+	const Gradient *mask = view->mask_gradient;
+	if (!mask || !old || old->masks) return;
+	AnimatableList list;
+	float before[MAX_FLOATS];
+	old->masks = true;
+	view->mask_gradient = NULL;
+	list_fields(view, &list);
+	encode_fields(&list, before);
+	view->mask_gradient = mask;
+	size_t size = (size_t)old->size, added = (size_t)list.size - size;
+	if (list.size != old->size + GRADIENT_FLOATS) return; // 其他登记的内容也变了，会重新创建
+	ViewAnimator *animator = create_animator(&list);
+	if (!animator) {
+		old->masks = false;
+		return;
 	}
+	float *residual = animator->residual, *target = animator->target;
+	*animator = *old;
+	animator->size = list.size;
+	animator->residual = SDL_memcpy(residual, old->residual, size * sizeof *residual);
+	animator->target = SDL_memcpy(target, old->target, size * sizeof *target);
+	SDL_memcpy(target + size, before + size, added * sizeof *target);
+	record_gradient(&animator->gradients[list.gradient_count - 1], &list.gradients[list.gradient_count - 1]);
+	for (Layer **link = &animator->layers; *link; link = &(*link)->next) {
+		Layer *layer = *link, *grown = SDL_calloc(1, sizeof *grown + (size_t)list.size * 2 * sizeof(float));
+		if (!grown) { // 内存不足，立即到位
+			while (*link) {
+				layer = *link;
+				*link = layer->next;
+				release(layer->transaction, false);
+				SDL_free(layer);
+			}
+			break;
+		}
+		*grown = *layer;
+		SDL_memcpy(grown->values, layer->values, size * sizeof(float));
+		SDL_memcpy(grown->values + list.size, layer->values + size, size * sizeof(float));
+		*link = grown;
+		SDL_free(layer);
+	}
+	view->internal.animator = animator;
+	SDL_free(old);
 }
 
 static void record(View *view, ViewAnimator *animator, const AnimatableList *list) {
@@ -601,13 +665,14 @@ static void record(View *view, ViewAnimator *animator, const AnimatableList *lis
 // 与布局无关的变化。transaction 为 NULL 时只处理设置了 animation 的视图。
 static void compare_fields(View *view, Animation inherited, Transaction *transaction, bool visible) {
 	if (view->animation.type) inherited = view->animation;
+	track_mask(view);
 	AnimatableList list;
 	list_fields(view, &list);
 	ViewAnimator *animator = view->internal.animator && view->internal.animator->size == list.size ? view->internal.animator : NULL;
 	bool tracked = animator && animator->tracked;
 	if (!tracked && transaction) {
 		// 开始之后才添加的视图，由最外层的一个播放出现的动画。
-		animator = get_animator(view, list.size);
+		animator = get_animator(view, &list);
 		if (animator && visible) {
 			clear_pending(animator, false);
 			animator->inserted = true;
@@ -642,9 +707,10 @@ static void compare_fields(View *view, Animation inherited, Transaction *transac
 }
 
 static void record_tree(View *view) {
+	track_mask(view);
 	AnimatableList list;
 	list_fields(view, &list);
-	ViewAnimator *animator = get_animator(view, list.size);
+	ViewAnimator *animator = get_animator(view, &list);
 	if (animator && !animator->pending) record(view, animator, &list);
 	else if (animator) { // 布局仍与上次绘制时比较
 		float current[MAX_FLOATS];
@@ -838,10 +904,11 @@ static bool commit_tree(View *view, Animation inherited, bool resized, bool pare
 		inherited = view->animation;
 		state.implicit = true;
 	}
+	track_mask(view);
 	AnimatableList list;
 	list_fields(view, &list);
 	ViewAnimator *animator = view->internal.animator && view->internal.animator->size == list.size ? view->internal.animator : NULL;
-	if (!animator && inherited.type) animator = get_animator(view, list.size);
+	if (!animator && inherited.type) animator = get_animator(view, &list);
 	bool active = false, displayed = view->internal.displayed;
 	view_update_displayed(view);
 	if (animator) {
@@ -902,7 +969,7 @@ bool animation_commit(View *root, bool animated) {
 	if (state.implicit) { // 记录窗口的大小，用于下次比较
 		AnimatableList list;
 		list_fields(root, &list);
-		ViewAnimator *recorded = get_animator(root, list.size);
+		ViewAnimator *recorded = get_animator(root, &list);
 		if (recorded) record(root, recorded, &list);
 	}
 	return active || state.completed;

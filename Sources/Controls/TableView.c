@@ -1,6 +1,7 @@
 #include "TableView.h"
 #include "Menu.h"
 #include "Foundation/utils.h"
+#include <float.h>
 
 #ifdef SDL_PLATFORM_APPLE
 #define COMMAND_MOD SDL_KMOD_GUI
@@ -436,6 +437,13 @@ static void place_cells(TableView *table) {
 	}
 }
 
+// 标题总是由下一个标题推走，推的途中顶部仍然是标题。
+static void update_header_distance(TableView *table) {
+	int next = table->count ? find_header_index(table, find_row(table, get_top(table))) + 1 : 0;
+	double distance = table->floating < 0 && next < table->header_count ? get_row_offset(table, table->headers[next]) - get_top(table) : (double)FLT_MAX;
+	table->scroll.header_distance = table->floating >= 0 ? 0 : (float)distance;
+}
+
 // 补齐看得见的行，前后各多准备一行，方便用 Tab 键切换到下一行。
 static void fill(TableView *table, bool drawing) {
 	const View *view = &table->base;
@@ -473,6 +481,7 @@ static void fill(TableView *table, bool drawing) {
 	}
 	place_cells(table);
 	if (changed) sort_cells(table);
+	update_header_distance(table);
 }
 
 static void SDLCALL prepare_draw(View *view) {

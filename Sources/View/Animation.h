@@ -12,7 +12,7 @@
 //	view_add_subview(card, detail);                   // 按 transition 出现
 //	animation_end();                                  // }
 //
-// 能变化的有位置、大小、背景的颜色和渐变、圆角、透明度、旋转、缩放、阴影、边框、文字颜色、字号、粗细和图片，
+// 能变化的有位置、大小、背景的颜色和渐变、mask_gradient、圆角、透明度、旋转、缩放、阴影、边框、文字颜色、字号、粗细和图片，
 // 包括重新 view_layout 后其他视图随之改变的位置和大小。背景可以在渐变和纯色之间变化，图片切换时淡入淡出。视图中的值立即变为最终的值，变化的只是显示。
 typedef struct View View;
 typedef struct ViewAnimator ViewAnimator;

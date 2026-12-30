@@ -745,9 +745,22 @@ static void sort_views(GridView *grid) {
 	while (first && grid->base.first_child != first) move_to_end(grid->base.first_child);
 }
 
+// 标题离边缘还有多远，用于 ScrollView 的 edge_fade。ahead 为再滚动多远才会停住，负数为已经停住。
+// 滚动超过 room 之后被推走，跟在后面的 neighbor 也有停住的标题时，边缘仍然是标题。
+static float get_pinned_distance(const GridView *grid, double ahead, float room, int neighbor, bool header) {
+	double pushed = -ahead - (double)maxf(0, room);
+	if (ahead >= 0 || pushed <= 0) return (float)SDL_max(ahead, 0);
+	const GridSectionLayout *layout = neighbor >= 0 && neighbor < grid->count ? &grid->sections[neighbor].layout : NULL;
+	bool followed = layout && (header ? layout->section.header.pins_to_visible_bounds && layout->header.h > 0 :
+		layout->section.footer.pins_to_visible_bounds && layout->footer.h > 0);
+	return followed ? 0 : (float)pushed;
+}
+
 // 哪些标题已经离开原来的位置，停在顶部或底部。
 static bool update_floating(GridView *grid) {
 	double top = get_top(grid), bottom = top + (double)grid->base.height;
+	ScrollView *scroll = &grid->scroll;
+	scroll->header_distance = scroll->footer_distance = FLT_MAX;
 	bool changed = false;
 	for (int i = 0; i < grid->cell_count; i++) {
 		GridCell *cell = &grid->cells[i];
@@ -755,8 +768,13 @@ static bool update_floating(GridView *grid) {
 		const GridSectionState *state = &grid->sections[cell->element.path.section];
 		const GridSectionLayout *layout = &state->layout;
 		bool header = cell->element.kind == ELEMENT_HEADER;
-		bool floating = header ? layout->section.header.pins_to_visible_bounds && state->top < top :
-			layout->section.footer.pins_to_visible_bounds && state->top + (double)(layout->footer.y + layout->footer.h) > bottom;
+		bool pins = header ? layout->section.header.pins_to_visible_bounds : layout->section.footer.pins_to_visible_bounds;
+		double ahead = header ? state->top - top : bottom - state->top - (double)(layout->footer.y + layout->footer.h);
+		bool floating = pins && ahead < 0;
+		if (pins) {
+			float room = (float)layout->height - layout->header.h - layout->footer.h, *nearest = header ? &scroll->header_distance : &scroll->footer_distance;
+			*nearest = SDL_min(*nearest, get_pinned_distance(grid, ahead, room, cell->element.path.section + (header ? 1 : -1), header));
+		}
 		changed |= floating != cell->floating;
 		cell->floating = floating;
 	}

@@ -1,4 +1,5 @@
 #pragma once
+#include "Graphics/Gradient.h"
 #include <SDL3/SDL.h>
 
 // 一种视图怎样排列、绘制和更新，相当于 NSView 的子类重写的方法。同一种视图共用一份，不需要的方法省略。
@@ -50,6 +51,9 @@ struct ViewClass {
 	bool (SDLCALL *draw_content)(const View *view, ViewDrawContext *ctx);
 	bool (SDLCALL *draw_above)(const View *view, ViewDrawContext *ctx); // 画在子视图上面的内容，如滚动条，不随子视图滚动
 	float (SDLCALL *get_opacity)(const View *view); // 显示时再乘上的透明度，如禁用的按钮
+	// 让 draw_content 和子视图按渐变淡出，不影响背景和 draw_above，如滚动到边缘时。与 View 的 mask_gradient 相同，但超出视图的部分仍然显示。
+	// 填写 masks 并返回个数，两个时先后都起作用。现在不需要时返回 0，不会增加开销。
+	int (SDLCALL *get_content_masks)(const View *view, Gradient masks[2]);
 
 	// 以下两项只影响速度，不确定时省略。
 	// draw_content 画出的内容互相不重叠，半透明时不必先合成。

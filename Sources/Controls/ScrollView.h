@@ -42,6 +42,9 @@ struct ScrollView {
 	bool bounces;              // 到头后可以继续拉动并回弹，默认开启
 	bool shows_bars;           // 默认开启
 	SDL_Color bar_color;       // 默认随外观变化。外观为浅色但背景很深时，可以换成浅色
+	// 那一边还有内容时，靠近边缘的这段距离逐渐变得透明，滚到头时逐渐恢复。默认为 0，不淡出。
+	// 只影响内容，不包括自己的背景和滚动条。停住的标题下面不淡出。
+	float edge_fade;
 	// 决定松手后停在哪里，用来分页或对齐内容，与 scrollViewWillEndDragging:withVelocity:targetContentOffset: 相同。
 	// start 为开始滚动时的位置，velocity 为松手时每秒移动的距离，target 为按惯性会停下的位置。返回真正停下的位置。
 	// 没有设置时按系统的惯性滚动。鼠标滚轮在停止转动后调用。
@@ -62,6 +65,8 @@ struct ScrollView {
 	double bar_hide_time;   // 此后开始淡出
 	double wheel_time;      // 滚轮最近一次转动的时间，之后需要停到 target_offset。没有时为 0
 	float wheel_direction;
+	// 停住的标题离顶部和底部还有多远，已经停住时为 0，没有时为 FLT_MAX。标题靠近时，这一边不再淡出。由 TableView 和 GridView 填写。
+	float header_distance, footer_distance;
 };
 
 ScrollView *scroll_view_create(void);

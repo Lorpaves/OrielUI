@@ -1,7 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 
-// 渐变，用于视图的背景，以及 Shape 的填充和描边。
+// 渐变，用于视图的背景和遮罩、文字，以及 Shape 的填充和描边。
 
 typedef enum GradientType {
 	GRADIENT_LINEAR, // 从 start 到 end

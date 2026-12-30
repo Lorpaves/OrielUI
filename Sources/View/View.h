@@ -155,6 +155,10 @@ typedef struct View {
 	const Path *clip_path;
 	SDL_FRect clip_view_box;
 	bool clip_even_odd;
+	// 按渐变的不透明度淡出整个视图，包括背景、边框和子视图，颜色不起作用，与 CALayer 的 mask 设为 CAGradientLayer 相同。
+	// 借用，start 和 end 相对于视图的大小。超出视图的部分不显示，阴影按淡出之后的样子，淡出的地方仍然响应点击。
+	// 每一个都需要先画到离屏纹理，不要在列表的每一行中使用。滚动到边缘时淡出使用 ScrollView 的 edge_fade。
+	const Gradient *mask_gradient;
 	// 以中心为原点旋转和缩放，包括全部子视图。只影响显示，不影响布局。
 	float rotation;         // 顺时针角度
 	float scale_x, scale_y; // view_init 默认设为 1，负数为镜像

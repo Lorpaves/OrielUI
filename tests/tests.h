@@ -16,6 +16,7 @@
 #include "test_grid_view.h"
 #include "test_view_class.h"
 #include "test_math.h"
+#include "test_mask.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -154,4 +155,8 @@ void test(){
 	test_scroll_wheel();
 	test_scroll_two_lists();
 	test_half_float();
+	test_edge_fade();
+	test_edge_fade_headers();
+	test_mask_animation();
+	test_mask_bounds();
 }

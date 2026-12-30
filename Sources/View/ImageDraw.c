@@ -87,7 +87,7 @@ bool image_apply_mask(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect) {
 	return draw_quad(ctx, mask, rect, (SDL_FRect){0, 0, 1, 1}, DRAW_IMAGE_MASK, &white);
 }
 
-bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect, const Gradient *gradient, SDL_FRect area, bool adds) {
+static bool draw_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect, const Gradient *gradient, SDL_FRect area, DrawKind kind) {
 	RenderTexture texture;
 	SDL_FRect bounds;
 	if (!gradient_validate(gradient) || !prepare(ctx, mask, &rect, true, &texture, &bounds)) return false;
@@ -99,6 +99,15 @@ bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect
 		SDL_free(mesh.vertices);
 		return false;
 	}
+	// 完全不透明的部分保持原样，不需要画。
+	int count = 0;
+	for (int i = 0; i < mesh.count; i += 3) {
+		const GradientVertex *corners = &mesh.vertices[i];
+		if (kind == DRAW_IMAGE_MASK && corners[0].color.a >= 1 && corners[1].color.a >= 1 && corners[2].color.a >= 1) continue;
+		SDL_memmove(&mesh.vertices[count], corners, 3 * sizeof *corners);
+		count += 3;
+	}
+	mesh.count = count;
 	RenderList *list = &ctx->renderer->list;
 	Uint32 first = list->vertex_count;
 	TextVertex *vertices = render_list_add_vertices(list, (Uint32)mesh.count);
@@ -110,7 +119,22 @@ bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect
 		vertices[i].color.a *= ctx->opacity;
 	}
 	SDL_free(mesh.vertices);
-	return vertices && append(ctx, texture, bounds, first, adds ? DRAW_IMAGE_ADD : DRAW_IMAGE);
+	return vertices && (!count || append(ctx, texture, bounds, first, kind));
+}
+
+bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect, const Gradient *gradient, SDL_FRect area, bool adds) {
+	return draw_gradient(ctx, mask, rect, gradient, area, adds ? DRAW_IMAGE_ADD : DRAW_IMAGE);
+}
+
+bool image_apply_gradient_mask(ViewDrawContext *ctx, const Gradient *gradient, SDL_FRect area) {
+	const RenderList *list = &ctx->renderer->list;
+	SDL_Surface *white = renderer_get_white(ctx->renderer);
+	SDL_Rect drawn; // 只需要处理已经画过的地方
+	if (!white || !gradient_validate(gradient)) return false;
+	if (!SDL_GetRectIntersection(&list->groups[list->current_group - 1].bounds, &ctx->clip, &drawn)) return true;
+	return draw_gradient(ctx, white, (SDL_FRect){
+		(float)drawn.x / ctx->scale, (float)drawn.y / ctx->scale, (float)drawn.w / ctx->scale, (float)drawn.h / ctx->scale
+	}, gradient, area, DRAW_IMAGE_MASK);
 }
 
 bool image_draw_surface(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FRect rect, SDL_FRect source) {

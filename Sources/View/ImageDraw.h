@@ -15,5 +15,7 @@ bool image_draw_slices(ViewDrawContext *ctx, SDL_Surface *surface, SDL_FPoint or
 	const ImageSpan *rows, int row_count, bool adds, const SDL_Color *tint);
 // 只保留已经画好的内容中位于 mask 以内的部分，在组中最后调用。之前的内容需要已经用 ctx->clip 限制在 rect 以内。
 bool image_apply_mask(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect);
+// 与 image_apply_mask 相同，但按渐变的不透明度，颜色不起作用。gradient 的 start 和 end 相对于 area，坐标需要加上 ctx 的 offset。
+bool image_apply_gradient_mask(ViewDrawContext *ctx, const Gradient *gradient, SDL_FRect area);
 // 与 image_draw_mask 相同，但颜色为渐变。gradient 的 start 和 end 相对于 area，坐标与 rect 相同。
 bool image_draw_mask_gradient(ViewDrawContext *ctx, SDL_Surface *mask, SDL_FRect rect, const Gradient *gradient, SDL_FRect area, bool adds);

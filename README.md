@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask
 ```
 
 ## 目录
@@ -51,7 +51,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `TextField` | 单行输入框，其中有一个 `Label` |
 | `Image` | 图片、动图、图片着色 |
 | `Shape` | 显示 `Graphics/Path` 的矢量图形 |
-| `ScrollView` | 滚动 |
+| `ScrollView` | 滚动，内容可以在边缘淡出 |
 | `TableView` | 重复使用行的列表，在 `ScrollView` 的基础上实现 |
 | `GridView` | 重复使用项的网格，用法与 `UICollectionView` 相同，在 `ScrollView` 的基础上实现 |
 | `GridLayout` | `GridView` 的布局，由项、组和分区组合而成，与 `UICollectionViewCompositionalLayout` 相同 |
@@ -65,7 +65,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `ViewLayout` | 计算大小和位置 |
 | `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。第一响应者、按键、文字和 Tab 切换 |
 | `ViewEvent` | 把鼠标的按下、移动、松开、悬停和滚动交给对应的视图，识别手势 |
-| `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪，以及跳过屏幕以外的视图 |
+| `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪、按渐变淡出，以及跳过屏幕以外的视图 |
 | `ViewInternal.h` | 只供以上几个文件和 `Animation` 使用 |
 | `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同 |
 | `ImageDraw` | 在视图中画一张图片，由 `Image`、`Shape` 和富文本共用 |
@@ -79,7 +79,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Renderer` | 窗口、GPU 资源和绘制命令 |
 | `RenderFrame` | 把一帧的绘制命令提交给 GPU，包括阴影、毛玻璃和液态玻璃 |
 | `Background` | 视图的背景：纯色、渐变、毛玻璃或液态玻璃 |
-| `Gradient` | 线性、径向和角向渐变，用于视图的背景、`Shape` 和文字 |
+| `Gradient` | 线性、径向和角向渐变，用于视图的背景和遮罩、`Shape` 和文字 |
 | `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |
 | `SystemColor` | 随浅色、深色外观变化的颜色，与 `NSColor` 相同 |
 | `BlendMode` | 与后面的画面混合的方式 |

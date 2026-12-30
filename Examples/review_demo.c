@@ -1070,6 +1070,128 @@ static void create_grid(ReviewDemo *review) {
 	add_control(review, "删除选中的", remove_grid_item);
 }
 
+// MARK: ---14 渐变遮罩---
+#define FADE_STOPS .stop_count = 2, .stops = {{.color = {0, 0, 0, 255}}, {.color = {0, 0, 0, 0}}}
+enum { MASK_COUNT = 4, FADE_ROW_COUNT = 60, FADE_PLAIN_ROWS = 8, FADE_CARD_COUNT = 12 };
+
+// 依次为没有遮罩、原来的方向和相反的方向。颜色不起作用，只看不透明度。
+static const Gradient *get_mask(int index, int step) {
+	static const Gradient masks[MASK_COUNT][2] = {
+		{{.start = {0, 0}, .end = {1, 0}, FADE_STOPS}, {.start = {1, 0}, .end = {0, 0}, FADE_STOPS}},
+		{{.type = GRADIENT_RADIAL, .start = {0.5f, 0.5f}, .end = {1, 1}, FADE_STOPS}, {.type = GRADIENT_RADIAL, .start = {0.15f, 0.2f}, .end = {0.75f, 1.2f}, FADE_STOPS}},
+		{{.type = GRADIENT_CONIC, .start = {0.5f, 0.5f}, .end = {0.5f, 0}, FADE_STOPS}, {.type = GRADIENT_CONIC, .start = {0.5f, 0.5f}, .end = {0.5f, 1}, FADE_STOPS}},
+		{{.start = {0, 0.35f}, .end = {0, 1}, FADE_STOPS}, {.start = {0, 0.65f}, .end = {0, 0}, FADE_STOPS}}
+	};
+	return step ? &masks[index][step - 1] : NULL;
+}
+
+static void show_masks(ReviewDemo *review) {
+	static char *const titles[] = {"遮罩：没有", "遮罩：开", "遮罩：反向"};
+	review->controls[0].label.text = titles[review->step];
+	view_set_needs_layout(&review->controls[0].base);
+	for (int i = 0; i < MASK_COUNT - 1; i++) review->boxes[i].mask_gradient = get_mask(i, review->step);
+	review->images[0].base.mask_gradient = get_mask(MASK_COUNT - 1, review->step);
+}
+
+static void SDLCALL cycle_masks(Button *button) {
+	ReviewDemo *review = button->userdata;
+	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
+	review->step = (review->step + 1) % 3;
+	show_masks(review);
+	*review->layout_dirty = true;
+	animation_end();
+}
+
+static void SDLCALL cycle_edge_fade(Button *button) {
+	static const float lengths[] = {32, 80, 0};
+	static char *const titles[] = {"边缘淡出：32", "边缘淡出：80", "边缘淡出：关"};
+	ReviewDemo *review = button->userdata;
+	review->clicks = (review->clicks + 1) % 3;
+	review->table.scroll.edge_fade = review->scroll.edge_fade = lengths[review->clicks];
+	button->label.text = titles[review->clicks];
+	view_set_needs_layout(&button->base);
+	*review->layout_dirty = true;
+}
+
+static int SDLCALL count_fade_rows(TableView *table) {
+	(void)table;
+	return FADE_ROW_COUNT;
+}
+
+// 前几行没有标题，之后每 10 行有一个。
+static bool SDLCALL is_fade_header(TableView *table, int row) {
+	(void)table;
+	return row >= FADE_PLAIN_ROWS && (row - FADE_PLAIN_ROWS) % 10 == 0;
+}
+
+static View *SDLCALL create_fade_row(TableView *table, int row) {
+	bool header = is_fade_header(table, row);
+	Tile *tile = (Tile *)table_view_dequeue(table, header ? "header" : "row");
+	if (!tile) {
+		tile = create_tile();
+		tile->base.alignment_x = 0;
+		tile->base.padding.left = 14;
+		if (header) tile->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+		label_set_font(&tile->label, header ? 14 : 16, header ? FONT_WEIGHT_BOLD : FONT_WEIGHT_REGULAR);
+		tile->label.text_color = COLOR_LABEL;
+	}
+	SDL_snprintf(tile->text, sizeof tile->text, header ? "标题 %d" : "第 %d 行", header ? (row - FADE_PLAIN_ROWS) / 10 + 1 : row + 1);
+	return &tile->base;
+}
+
+static void create_mask(ReviewDemo *review) {
+	static char *const names[] = {"线性", "径向", "角向"};
+	static const Gradient fill = {.end = {1, 1}, .stop_count = 2, .stops = {{.color = {255, 70, 110, 255}}, {.color = {90, 80, 230, 255}}}};
+	for (int i = 0; i < 3; i++) {
+		View *box = add_box(review, (SDL_FRect){(float)i * 150, 0, 140, 110}, 16, (SDL_Color){0});
+		box->background = background_gradient(&fill);
+		view_add_subview(box, &create_text(review, names[i], 30, (SDL_Color){255, 255, 255, 255})->base);
+	}
+	add_image(review, (SDL_FRect){230, 126, 210, 130}, 24, paint_scales)->resizing_mode = IMAGE_RESIZING_TILE;
+	review->images[0].base.corner_radius = (CornerRadii){14, 14, 14, 14};
+	add_caption(review, "图片：向下淡出", 230, 262);
+
+	TableView *table = &review->table;
+	table_view_init(table);
+	table->row_count = count_fade_rows;
+	table->cell_for_row = create_fade_row;
+	table->is_header = is_fade_header;
+	table->row_height = 34;
+	table->userdata = review;
+	table->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	table->base.corner_radius = (CornerRadii){14, 14, 14, 14};
+	set_size(&table->base, 214, 294);
+	place(review, &review->stage, &table->base, 0, 126);
+
+	ScrollView *scroll = &review->scroll;
+	scroll_view_init(scroll);
+	scroll->horizontal = true;
+	scroll->vertical = false;
+	scroll->base.axis = AXIS_HORIZONTAL;
+	scroll->base.spacing = 8;
+	scroll->base.padding = (EdgeInset){.top = 10, .bottom = 14, .left = 10, .right = 10};
+	scroll->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	scroll->base.corner_radius = (CornerRadii){14, 14, 14, 14};
+	set_size(&scroll->base, 210, 104);
+	place(review, &review->stage, &scroll->base, 230, 290);
+	for (int i = 0; i < FADE_CARD_COUNT; i++) {
+		View *card = &review->boxes[review->box_count++];
+		view_init(card);
+		set_size(card, 64, 80);
+		card->corner_radius = (CornerRadii){12, 12, 12, 12};
+		card->background = background_color(get_tile_color(i));
+		view_add_subview(&scroll->base, card);
+	}
+	add_caption(review, "横向滚动", 230, 400);
+	add_control(review, "", cycle_masks);
+	add_control(review, "", cycle_edge_fade);
+	add_control(review, "慢放：关", toggle_slow);
+	review->step = 1;
+	show_masks(review);
+	review->clicks = 2; // 从第一种长度开始
+	cycle_edge_fade(&review->controls[1]);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -1097,7 +1219,9 @@ static const ReviewPage pages[] = {
 	{"pointer", "点击和悬停", "操作：指针移到卡片上，点卡片和里面的圆点，双击，再滚动下面的列表。",
 		"应看到：卡片放大，第二张上是手形。点圆点时卡片不响应。滚动时指针下面的行始终变色。", create_pointer},
 	{"grid", "网格", "操作：上下滚动，横向滑动卡片，点击或用方向键选择，再点下面的按钮。",
-		"应看到：卡片每次滑动一张并居中，标签自动换行。切换布局和增删时，每一格平滑移动。", create_grid}
+		"应看到：卡片每次滑动一张并居中，标签自动换行。切换布局和增删时，每一格平滑移动。", create_grid},
+	{"mask", "渐变遮罩", "操作：点“遮罩”看变化，再上下滚动列表，左右滑动彩色的卡片。",
+		"应看到：图形慢慢变透明，露出后面的底色。列表边缘淡出，滚到头时恢复，标题和滚动条始终清楚。", create_mask}
 };
 
 static void show_page(ReviewDemo *review, int page) {

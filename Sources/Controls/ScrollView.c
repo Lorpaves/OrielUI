@@ -1,5 +1,6 @@
 #include "ScrollView.h"
 #include "Foundation/utils.h"
+#include <float.h>
 
 // 以下数值与 macOS 的 NSScrollView 一致，由系统函数和 NSScroller 实测得到。
 #define STRETCH_RESISTANCE 20.0f // 手指移动 20，内容只移动 1
@@ -262,7 +263,8 @@ void scroll_view_init(ScrollView *scroll) {
 	scroll_gesture_init();
 	*scroll = (ScrollView){
 		.vertical = true, .bounces = true, .shows_bars = true,
-		.bar_color = color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145}), .latency = 0.008
+		.bar_color = color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145}), .latency = 0.008,
+		.header_distance = FLT_MAX, .footer_distance = FLT_MAX
 	};
 	view_init(&scroll->base);
 	scroll->base.view_class = &scroll_view_class;
@@ -648,6 +650,33 @@ const ViewResponder scroll_view_responder = {
 	.hover = hover, .scroll_wheel = scroll_wheel, .hit_test = hit_test
 };
 
+// MARK: ---淡出---
+// distance 为这一边还能滚动多远。返回边缘处的颜色，只有不透明度有用。
+static SDL_Color get_edge_color(double distance, float header_distance, float length) {
+	double amount = SDL_clamp(SDL_min(distance, (double)header_distance) / (double)length, 0.0, 1.0);
+	return (SDL_Color){0, 0, 0, (Uint8)SDL_lround(255 * (1 - amount))};
+}
+
+static int SDLCALL get_content_masks(const View *view, Gradient masks[2]) {
+	const ScrollView *scroll = TO_VIEW(view, ScrollView);
+	const SDL_Color opaque = {0, 0, 0, 255};
+	int count = 0;
+	for (int vertical = 0; vertical < 2 && scroll->edge_fade > 0; vertical++) {
+		const ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
+		float size = vertical ? view->height : view->width, length = SDL_min(scroll->edge_fade, size / 2);
+		if (!(vertical ? scroll->vertical : scroll->horizontal) || length <= 0) continue;
+		double before = (double)(vertical ? view->bounds_origin.y : view->bounds_origin.x);
+		SDL_Color start = get_edge_color(before, vertical ? scroll->header_distance : FLT_MAX, length);
+		SDL_Color end = get_edge_color(axis->content - (double)size - before, vertical ? scroll->footer_distance : FLT_MAX, length);
+		if (start.a == 255 && end.a == 255) continue;
+		masks[count++] = (Gradient){
+			.end = {vertical ? 0 : 1, vertical ? 1 : 0}, .stop_count = 4,
+			.stops = {{start, 0}, {opaque, length / size}, {opaque, 1 - length / size}, {end, 1}}
+		};
+	}
+	return count;
+}
+
 // MARK: ---Class---
 // 可滚动的方向上不压缩子视图，自己则可以缩小到 min_width、min_height。
 static float SDLCALL get_min_width(View *view) {
@@ -671,5 +700,5 @@ static SDL_FPoint SDLCALL scroll_rect_to_visible(View *view, SDL_FRect rect) {
 
 const ViewClass scroll_view_class = {
 	.get_min_width = get_min_width, .get_min_height = get_min_height, .layout_subviews = layout_subviews,
-	.draw_above = draw_bars, .get_drawn_bounds = view_draws_nearby, .update = update, .scroll_rect_to_visible = scroll_rect_to_visible
+	.draw_above = draw_bars, .get_content_masks = get_content_masks, .get_drawn_bounds = view_draws_nearby, .update = update, .scroll_rect_to_visible = scroll_rect_to_visible
 };
