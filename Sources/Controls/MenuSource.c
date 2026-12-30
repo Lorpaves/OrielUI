@@ -2,7 +2,7 @@
 
 static const MainMenuSource *main_source;
 // 最近弹出的菜单。关闭之后仍然保留，选择的一项要回到主循环才执行。
-static struct { Menu *menu; View *view; } popped;
+static struct { Menu *menu; View *view; SDL_Window *window; bool is_context; } popped;
 static const void *chosen; // 可能已经销毁
 static bool chosen_in_popup;
 static Uint32 event_type;
@@ -43,9 +43,35 @@ static bool get_item(const void *menu, int index, SystemMenuItem *out) {
 	return item;
 }
 
+bool menu_source_contains_view(const View *root, const View *target) {
+	if (!root || root == target) return root;
+	for (const View *child = root->first_child; child; child = child->next_sibling) {
+		if (menu_source_contains_view(child, target)) return true;
+	}
+	return false;
+}
+
+// 弹出菜单的视图，菜单打开时可能已经移除，这时为最外层的视图。
+static View *get_popup_view(void) {
+	View *root = view_get_root(popped.window);
+	return menu_source_contains_view(root, popped.view) ? popped.view : root;
+}
+
+// 菜单栏对应正在使用的窗口。
+static View *get_main_view(void) {
+	View *root = view_get_root(SDL_GetKeyboardFocus());
+	SDL_Window **windows = root ? NULL : SDL_GetWindows(NULL);
+	for (int i = 0; windows && windows[i] && !root; i++) root = view_get_root(windows[i]);
+	SDL_free(windows);
+	View *responder = view_get_first_responder(root);
+	return responder ? responder : root;
+}
+
 static void update(const void *shown) {
 	Menu *menu = shown ? (Menu *)shown : main_source ? main_source->get_menu() : NULL;
-	if (menu && (!shown || is_known(shown)) && menu->needs_update) menu->needs_update(menu);
+	if (!menu || (shown && !is_known(shown))) return;
+	bool in_popup = popped.menu && popped.menu->is_open && menu_source_contains(popped.menu, menu);
+	menu_update(menu, in_popup ? get_popup_view() : get_main_view(), in_popup && popped.is_context);
 }
 
 // MARK: ---事件---
@@ -77,14 +103,6 @@ static void finish_popup(void) {
 	if (popped.menu->did_close) popped.menu->did_close(popped.menu);
 }
 
-static bool contains_view(const View *root, const View *target) {
-	if (root == target) return true;
-	for (const View *child = root->first_child; child; child = child->next_sibling) {
-		if (contains_view(child, target)) return true;
-	}
-	return false;
-}
-
 static bool SDLCALL handle_event(View *responder, const SDL_Event *event) {
 	if (!event_type || event->type != event_type || event->user.data1 != &event_type) return false;
 	finish_popup(); // did_close 在 action 之前调用，里面可能销毁菜单
@@ -92,10 +110,8 @@ static bool SDLCALL handle_event(View *responder, const SDL_Event *event) {
 	MenuItem *item = chosen && is_known(chosen) ? (MenuItem *)chosen : NULL;
 	chosen = NULL;
 	if (!item) return true;
-	const View *root = responder;
-	while (root->parent) root = root->parent;
-	bool exists = chosen_in_popup && contains_view(root, popped.view); // 菜单打开时可能已经移除
-	menu_perform_action(item, exists ? popped.view : responder);
+	View *view = chosen_in_popup ? get_popup_view() : NULL;
+	menu_perform_action(item, view ? view : responder);
 	return true;
 }
 
@@ -126,6 +142,8 @@ bool menu_source_pop_up(Menu *menu, View *view, SDL_FPoint point, bool is_contex
 	float unit = view_get_window_unit(window);
 	popped.menu = menu;
 	popped.view = view;
+	popped.window = window;
+	popped.is_context = is_context;
 	menu->is_open = true;
 	if (system_menu_pop_up(get_source(), window, menu, (SDL_FPoint){point.x * unit, point.y * unit}, is_context, view_is_dark(view))) return true;
 	menu->is_open = false;

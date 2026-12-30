@@ -163,6 +163,28 @@ void view_send_key(View *root, const SDL_KeyboardEvent *key) {
 	if (is_tab) view_focus_next(root, press.modifiers & SDL_KMOD_SHIFT);
 }
 
+// MARK: ---命令---
+View *view_find_command_target(View *view, Command command, MenuItem *item, CommandState *state) {
+	CommandState found = COMMAND_UNHANDLED;
+	for (; view && command; view = view->parent) {
+		if (view->responder && view->responder->validate_command) found = view->responder->validate_command(view, command, item);
+		if (found != COMMAND_UNHANDLED) break;
+	}
+	if (state) *state = found;
+	return found == COMMAND_UNHANDLED ? NULL : view;
+}
+
+bool view_send_command(View *view, Command command) {
+	while (view && view->parent) view = view->parent;
+	View *responder = view_get_first_responder(view);
+	CommandState state;
+	View *target = view_find_command_target(responder ? responder : view, command, NULL, &state);
+	if (!target || state != COMMAND_ENABLED || !target->responder->perform_command) return false;
+	view_set_needs_display(target);
+	target->responder->perform_command(target, command); // 之后不能再使用 target，可能已经销毁
+	return true;
+}
+
 // MARK: ---文字---
 static View *get_text_receiver(View *root) {
 	View *view = view_find_modal(root) ? NULL : view_get_first_responder(root); // 菜单打开时不输入文字

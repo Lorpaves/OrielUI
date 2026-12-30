@@ -2410,6 +2410,129 @@ static void create_menu_bar(ReviewDemo *review) {
 	add_control(review, "主菜单：显示", toggle_menu_bar);
 }
 
+// MARK: ---通用命令---
+enum { FRUIT_COUNT = 8, COMMAND_STAR = COMMAND_CUSTOM };
+static struct { char names[FRUIT_COUNT][24]; bool starred[FRUIT_COUNT]; int count; } fruits;
+
+static int SDLCALL count_fruits(TableView *table) {
+	(void)table;
+	return fruits.count;
+}
+
+static View *SDLCALL create_fruit(TableView *table, int row) {
+	Label *label = (Label *)table_view_dequeue(table, "fruit");
+	if (!label) {
+		label = label_create(NULL);
+		label_set_font(label, 14, FONT_WEIGHT_REGULAR);
+		label->base.alignment_y = 0.5f;
+		label->base.padding = (EdgeInset){.left = 10};
+	}
+	label->text = fruits.names[row];
+	label->text_color = fruits.starred[row] ? (SDL_Color){255, 149, 0, 255} : COLOR_LABEL;
+	return &label->base;
+}
+
+static void show_command_result(const char *text) {
+	SDL_snprintf(current->info_text, sizeof current->info_text, "第 %d 次：%s", ++current->clicks, text);
+	update_info(current);
+}
+
+// 表格的外层，只有它知道每一行是什么，所以由它响应拷贝、删除和自己的命令。
+static CommandState SDLCALL validate_fruit_command(View *view, Command command, MenuItem *item) {
+	(void)view;
+	if (command != COMMAND_COPY && command != COMMAND_DELETE && command != (Command)COMMAND_STAR) return COMMAND_UNHANDLED;
+	TableView *table = &current->table;
+	bool all_starred = true;
+	for (int i = 0; i < fruits.count; i++) all_starred &= !table_view_is_selected(table, i) || fruits.starred[i];
+	int count = table_view_get_selected_count(table);
+	if (item && command == (Command)COMMAND_STAR) item->title = count && all_starred ? "取消星标" : "加星标";
+	return count ? COMMAND_ENABLED : COMMAND_DISABLED;
+}
+
+static void SDLCALL perform_fruit_command(View *view, Command command) {
+	(void)view;
+	TableView *table = &current->table;
+	char text[FRUIT_COUNT * 24] = "", message[64];
+	int count = table_view_get_selected_count(table), kept = 0;
+	bool all_starred = true;
+	for (int i = 0; i < fruits.count; i++) all_starred &= !table_view_is_selected(table, i) || fruits.starred[i];
+	for (int i = 0; i < fruits.count; i++) {
+		bool selected = table_view_is_selected(table, i);
+		if (selected && command == COMMAND_COPY) {
+			if (*text) SDL_strlcat(text, "、", sizeof text);
+			SDL_strlcat(text, fruits.names[i], sizeof text);
+		}
+		if (selected && command == (Command)COMMAND_STAR) fruits.starred[i] = !all_starred;
+		if (selected && command == COMMAND_DELETE) continue;
+		SDL_memmove(fruits.names[kept], fruits.names[i], sizeof fruits.names[0]);
+		fruits.starred[kept++] = fruits.starred[i];
+	}
+	fruits.count = kept;
+	if (command == COMMAND_COPY) SDL_SetClipboardText(text);
+	else table_view_reload(table);
+	SDL_snprintf(message, sizeof message, "表格%s了 %d 行", command == COMMAND_COPY ? "拷贝" : command == COMMAND_DELETE ? "删除" : "标记", count);
+	show_command_result(message);
+}
+
+// 表格响应时再改成“取消星标”。
+static void SDLCALL reset_star_title(Menu *menu) {
+	menu->last_item->title = "加星标";
+}
+
+// 工具栏的按钮，userdata 不够用，按位置区分。
+static void SDLCALL send_toolbar_command(Button *button) {
+	static const Command commands[] = {COMMAND_COPY, COMMAND_PASTE, COMMAND_SELECT_ALL, COMMAND_DELETE};
+	int index = (int)(button - current->buttons);
+	if (!view_send_command(&button->base, commands[index])) show_command_result("正在使用的控件不支持，或者没有选中内容");
+}
+
+static void create_commands(ReviewDemo *review) {
+	static const ViewResponder responder = {.validate_command = validate_fruit_command, .perform_command = perform_fruit_command};
+	static const char *const names[FRUIT_COUNT] = {"苹果", "香蕉", "橙子", "葡萄", "西瓜", "草莓", "桃子", "梨"};
+	fruits.count = FRUIT_COUNT;
+	for (int i = 0; i < FRUIT_COUNT; i++) {
+		SDL_strlcpy(fruits.names[i], names[i], sizeof fruits.names[i]);
+		fruits.starred[i] = false;
+	}
+	static char *const titles[] = {"拷贝", "粘贴", "全选", "删除"};
+	for (int i = 0; i < 4; i++) {
+		Button *button = &review->buttons[review->button_count++];
+		button_init(button, titles[i]);
+		button->on_click = send_toolbar_command;
+		place(review, &review->stage, &button->base, (float)i * 70, 0);
+	}
+	add_caption(review, "工具栏的按钮，发送给正在使用的控件", 0, 34);
+
+	View *box = add_box(review, (SDL_FRect){0, 60, 205, 268}, 12, COLOR_WINDOW_BACKGROUND);
+	box->view_class = &placed_class;
+	box->responder = &responder;
+	TableView *table = &review->table;
+	table_view_init(table);
+	table->row_count = count_fruits;
+	table->cell_for_row = create_fruit;
+	table->row_height = 32;
+	table->allows_multiple_selection = true;
+	table->base.padding = (EdgeInset){6, 6, 6, 6};
+	set_size(&table->base, 205, 268);
+	place(review, box, &table->base, 0, 0);
+	add_field(review, 0, 235, 60, "第一个输入框");
+	add_field(review, 1, 235, 104, "第二个输入框");
+
+	Menu *menu = add_menu(review), *edit = menu_create_edit_menu();
+	menu_add_item(menu, "编辑", NULL, 0)->submenu = edit;
+	menu_add_separator(edit);
+	menu_add_command(edit, "加星标", (Command)COMMAND_STAR, SDLK_D);
+	edit->needs_update = reset_star_title;
+	menu_set_main_menu(menu);
+	Button *button = &review->buttons[review->button_count++];
+	button_init(button, "弹出主菜单");
+	button->on_click = pop_up_below;
+	button->userdata = review;
+	place(review, &review->stage, &button->base, 235, 150);
+	SDL_strlcpy(review->info_text, "点一下表格或输入框，再使用命令", sizeof review->info_text);
+	add_info(review, 0, 392);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -2463,7 +2586,9 @@ static const ReviewPage pages[] = {
 	{"shortcut", "菜单快捷键", "操作：不打开菜单，直接按下面的快捷键。再点输入框打字，途中按 ⌘N 和退格。最后关闭“新建”再按 ⌘N。",
 		"应看到：打字时 ⌘N 仍然有效，退格只删除文字，不删除方块。关闭后 ⌘N 没有反应。", create_shortcuts},
 	{"menubar", "菜单栏", "操作：看菜单栏，macOS 在屏幕顶部，Windows 在窗口顶部。打开并选择几项，再直接按 ⌘B 和 ⌘2。",
-		"应看到：macOS 上第一个是应用的名称，后面是示例、窗口、帮助。菜单打开时方块继续转，按快捷键时标题闪一下。", create_menu_bar}
+		"应看到：macOS 上第一个是应用的名称，后面是示例、窗口、帮助。菜单打开时方块继续转，按快捷键时标题闪一下。", create_menu_bar},
+	{"command", "通用命令", "操作：选中表格的几行（按住 Command），用按钮、“编辑”菜单或 ⌘C 拷贝，再到输入框粘贴。打字后撤销。",
+		"应看到：命令发给正在使用的控件。没有选中时，菜单里的拷贝和删除变灰。“加星标”⌘D 只在表格中可用。", create_commands}
 };
 
 static void destroy_paths(ReviewDemo *review) {

@@ -21,6 +21,7 @@
 // 以下方法和手势的回调里都可以增删视图，也可以销毁 view 自己。画面有变化时调用 view_set_needs_display。
 typedef struct View View;
 typedef struct Menu Menu;
+typedef struct MenuItem MenuItem;
 typedef struct ScrollGesture ScrollGesture;
 typedef struct TouchpadGesture TouchpadGesture;
 typedef struct DraggingDestination DraggingDestination;
@@ -50,6 +51,26 @@ typedef struct KeyPress {
 	Uint64 timestamp;
 } KeyPress;
 
+// MARK: ---命令---
+// 发送给正在使用的控件，与 NSResponder 的 copy:、selectAll: 等动作相同。菜单项设置 command，工具栏的按钮调用 view_send_command。
+typedef enum Command {
+	COMMAND_NONE,
+	COMMAND_UNDO,
+	COMMAND_REDO,
+	COMMAND_CUT,
+	COMMAND_COPY,
+	COMMAND_PASTE,
+	COMMAND_DELETE,
+	COMMAND_SELECT_ALL,
+	COMMAND_CUSTOM = 1000 // 应用自己的命令从这里开始编号
+} Command;
+
+typedef enum CommandState {
+	COMMAND_UNHANDLED, // 不响应这个命令，继续询问外层的视图
+	COMMAND_DISABLED,  // 响应，但是现在不可用，如没有选中内容时的拷贝。不再询问外层，菜单项变灰
+	COMMAND_ENABLED
+} CommandState;
+
 // MARK: ---方法---
 // 都可以省略。返回 bool 的方法返回 false 时，交给外层的视图。
 typedef struct ViewResponder {
@@ -77,6 +98,11 @@ typedef struct ViewResponder {
 	// 快捷键，与 NSView 的 performKeyEquivalent: 相同，不需要是第一响应者。依次询问窗口中的每个视图，最后是主菜单（见 Menu.h）。
 	// 按住 Command 或 Control 时，在 press_began 之前询问；其他按键在没有视图处理时才询问，所以输入文字不会触发快捷键。
 	bool (SDLCALL *perform_key_equivalent)(View *view, const KeyPress *press);
+
+	// 命令，从第一响应者开始依次询问外层，由第一个不返回 COMMAND_UNHANDLED 的视图响应，与 validateMenuItem: 相同。
+	// item 为对应的菜单项，可以修改它的标题和对勾，不是由菜单发送时为 NULL。
+	CommandState (SDLCALL *validate_command)(View *view, Command command, MenuItem *item);
+	void (SDLCALL *perform_command)(View *view, Command command); // validate_command 返回 COMMAND_ENABLED 之后调用
 
 	// 输入文字，只发送给第一响应者，与 UIKeyInput 和 UITextInput 相同。
 	void (SDLCALL *insert_text)(View *view, const char *text);
@@ -177,5 +203,11 @@ bool view_become_first_responder(View *view);
 bool view_resign_first_responder(View *view);
 // 与 endEditing: 相同，view 或它的子视图为第一响应者时取消。
 bool view_end_editing(View *view);
+// 从 view 开始向外，找到响应 command 的视图，与 targetForAction: 相同，没有时返回 NULL。state 为它现在是否可用，可以为 NULL。
+View *view_find_command_target(View *view, Command command, MenuItem *item, CommandState *state);
+// 从 view 所在窗口的第一响应者开始发送，与 sendAction:to:from: 的 to 为 nil 时相同。没有视图响应，或者不可用时返回 false。
+//
+//	static void SDLCALL copy(Button *button) { view_send_command(&button->base, COMMAND_COPY); }
+bool view_send_command(View *view, Command command);
 // 与按下 Tab 相同，切换到下一个 focus_rule 允许的视图，到末尾后回到开头。
 bool view_focus_next(View *root, bool backward);

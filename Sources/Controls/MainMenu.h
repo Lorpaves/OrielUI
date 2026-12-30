@@ -25,6 +25,9 @@ Menu *menu_get_main_menu(void);
 // show_about 为 NULL 时使用系统的“关于”窗口，其他系统没有这一项。show_settings 为 NULL 时没有“设置…”。
 // 应用的名称使用 SDL_SetAppMetadata 设置的，没有时使用系统中的名称。
 Menu *menu_create_application_menu(void (SDLCALL *show_about)(MenuItem *item), void (SDLCALL *show_settings)(MenuItem *item));
+// 标准的“编辑”菜单：撤销 ⌘Z、重做 ⇧⌘Z（Windows 为 Ctrl+Y）、剪切 ⌘X、拷贝 ⌘C、粘贴 ⌘V、删除、全选 ⌘A。
+// 发送给正在使用的控件，输入框都支持，表格和网格支持全选。其他的由外层的视图响应，见 ViewResponder 的 validate_command。
+Menu *menu_create_edit_menu(void);
 // 标准的“窗口”菜单：关闭 ⌘W、最小化 ⌘M、缩放、进入全屏幕 ⌃⌘F、前置全部窗口。已经在主菜单其他地方的动作不再重复。
 Menu *menu_create_windows_menu(void);
 

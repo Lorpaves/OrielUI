@@ -130,6 +130,24 @@ Menu *menu_create_application_menu(void (SDLCALL *show_about)(MenuItem *item), v
 	return menu;
 }
 
+Menu *menu_create_edit_menu(void) {
+	Menu *menu = menu_create();
+	if (!menu) return NULL;
+	menu_add_command(menu, translate("Undo", "撤销"), COMMAND_UNDO, SDLK_Z);
+#ifdef SDL_PLATFORM_WINDOWS
+	menu_add_command(menu, translate("Redo", "重做"), COMMAND_REDO, SDLK_Y);
+#else
+	menu_add_command(menu, translate("Redo", "重做"), COMMAND_REDO, 'Z');
+#endif
+	menu_add_separator(menu);
+	menu_add_command(menu, translate("Cut", "剪切"), COMMAND_CUT, SDLK_X);
+	menu_add_command(menu, translate("Copy", "拷贝"), COMMAND_COPY, SDLK_C);
+	menu_add_command(menu, translate("Paste", "粘贴"), COMMAND_PASTE, SDLK_V);
+	menu_add_command(menu, translate("Delete", "删除"), COMMAND_DELETE, 0);
+	menu_add_command(menu, translate("Select All", "全选"), COMMAND_SELECT_ALL, SDLK_A);
+	return menu;
+}
+
 // menu 中是否已经有这个动作，不包括 excluded。
 static bool has_action(const Menu *menu, const Menu *excluded, void (SDLCALL *action)(MenuItem *item)) {
 	for (const MenuItem *item = menu && menu != excluded ? menu->first_item : NULL; item; item = item->next) {

@@ -179,11 +179,45 @@ static bool matches_shortcut(const MenuItem *item, const KeyPress *press) {
 	return has_same_modifiers(press->modifiers, modifiers | SDL_KMOD_SHIFT);
 }
 
-// 查找之前先更新全部菜单，包括关闭和隐藏的子菜单。
-static void update_items(Menu *menu) {
+// 命令从哪个视图开始找。
+static View *get_command_start(const Menu *menu) {
+	if (menu->is_context || !menu->view) return menu->view;
+	View *root = menu->view;
+	while (root->parent) root = root->parent;
+	View *responder = view_get_first_responder(root);
+	return responder ? responder : root;
+}
+
+void menu_update(Menu *menu, View *view, bool is_context) {
+	menu->view = view;
+	menu->is_context = is_context;
 	if (menu->needs_update) menu->needs_update(menu);
 	for (MenuItem *item = menu->first_item; item; item = item->next) {
-		if (item->submenu) update_items(item->submenu);
+		if (item->action || !item->command) continue;
+		CommandState state;
+		view_find_command_target(get_command_start(menu), item->command, item, &state);
+		item->enabled = state == COMMAND_ENABLED;
+	}
+}
+
+// 之后不能再使用 item 和它的菜单，可能已经销毁。
+static void perform(MenuItem *item) {
+	if (item->action) {
+		item->action(item);
+		return;
+	}
+	CommandState state;
+	View *target = item->command ? view_find_command_target(get_command_start(item->menu), item->command, item, &state) : NULL;
+	if (!target || state != COMMAND_ENABLED || !target->responder->perform_command) return;
+	view_set_needs_display(target);
+	target->responder->perform_command(target, item->command);
+}
+
+// 查找之前先更新全部菜单，包括关闭和隐藏的子菜单。
+static void update_items(Menu *menu, View *view) {
+	menu_update(menu, view, false);
+	for (MenuItem *item = menu->first_item; item; item = item->next) {
+		if (item->submenu) update_items(item->submenu, view);
 	}
 }
 
@@ -201,10 +235,9 @@ static MenuItem *find_shortcut(const Menu *menu, const KeyPress *press) {
 
 bool menu_perform_key_equivalent(Menu *menu, View *view, const KeyPress *press) {
 	if (!menu) return false;
-	update_items(menu);
+	update_items(menu, view);
 	MenuItem *item = find_shortcut(menu, press);
 	if (!item) return false;
-	menu->view = view;
 	menu_perform_action(item, view);
 	return true;
 }
@@ -213,7 +246,7 @@ void menu_perform_action(MenuItem *item, View *view) {
 	if (!is_selectable(item)) return;
 	item->menu->view = view;
 	view_set_needs_display(view);
-	if (item->action) item->action(item);
+	perform(item);
 }
 
 // MARK: ---Row---
@@ -434,8 +467,8 @@ static void layout_now(MenuWindow *window) {
 
 static const ViewClass panel_class = {.layout_subviews = layout_panel, .deinit = deinit_panel};
 
-static MenuPanel *create_panel(Menu *menu) {
-	if (menu->needs_update) menu->needs_update(menu);
+static MenuPanel *create_panel(Menu *menu, View *view, bool is_context) {
+	menu_update(menu, view, is_context);
 	MenuPanel *panel = calloc(1, sizeof *panel);
 	if (!panel) return NULL;
 	int count = 0;
@@ -512,10 +545,9 @@ static bool expand(MenuWindow *window, int level) {
 	const MenuItem *item = panel->rows[panel->selected]->item;
 	if (!item->submenu || !item->enabled || item->submenu->is_open) return false;
 	collapse(window, level + 1);
-	MenuPanel *child = create_panel(item->submenu);
+	MenuPanel *child = create_panel(item->submenu, window->menu->view, window->menu->is_context);
 	if (!child) return false;
 	child->menu->is_open = true;
-	child->menu->view = window->menu->view;
 	float top = panel->frame.y + get_row_top(panel, panel->selected) - get_offset(panel);
 	place_panel(window, child, panel->frame.x + panel->frame.w - PADDING, top - PADDING, panel->frame.x + PADDING);
 	window->menus[window->depth] = child->menu;
@@ -568,10 +600,14 @@ void menu_cancel_tracking(void) {
 static void finish(void) {
 	view_set_needs_display(NULL);
 	MenuItem *item = chosen; // did_close 中菜单项可能被移除，这时 chosen 变为 NULL
+	View *root = closing ? closing->root : NULL;
+	SDL_Window *shown = view_get_window(root);
 	remove_window();
 	if (!chosen) return;
 	chosen = NULL;
-	if (item->action) item->action(item);
+	if (shown && view_get_root(shown) != root) root = NULL; // did_close 中窗口的内容已经整个换掉
+	if (!menu_source_contains_view(root, item->menu->view)) item->menu->view = root; // 菜单打开时可能已经移除
+	perform(item);
 }
 
 // 选择一项，返回 true 时需要调用 finish。
@@ -834,7 +870,7 @@ static void present(Menu *menu, View *view, SDL_FPoint point, bool is_context) {
 	if (menu_source_pop_up(menu, view, point, is_context)) return;
 	View *root = view;
 	while (root->parent) root = root->parent;
-	MenuPanel *panel = create_panel(menu);
+	MenuPanel *panel = create_panel(menu, view, is_context);
 	MenuWindow *window = panel && panel->count ? calloc(1, sizeof *window) : NULL;
 	if (!window) { // 没有内容时不弹出
 		if (panel) view_destroy(&panel->base);
@@ -902,6 +938,12 @@ MenuItem *menu_add_item(Menu *menu, char *title, void (SDLCALL *action)(MenuItem
 	if (menu->last_item) menu->last_item->next = item;
 	else menu->first_item = item;
 	menu->last_item = item;
+	return item;
+}
+
+MenuItem *menu_add_command(Menu *menu, char *title, Command command, SDL_Keycode key_equivalent) {
+	MenuItem *item = menu_add_item(menu, title, NULL, key_equivalent);
+	if (item) item->command = command;
 	return item;
 }
 

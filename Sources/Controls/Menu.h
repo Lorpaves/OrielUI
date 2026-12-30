@@ -25,6 +25,9 @@ typedef enum MenuItemState {
 struct MenuItem {
 	char *title; // 借用的 UTF-8 字符串
 	void (SDLCALL *action)(MenuItem *item); // 菜单关闭之后调用，里面可以增删视图，也可以销毁菜单
+	// 没有 action 时，发送给正在使用的控件，如 COMMAND_COPY，与 target 为 nil 的 NSMenuItem 相同。右键菜单从点击的视图开始找，其他的从第一响应者开始。
+	// enabled 会自动更新，没有控件响应时关闭，见 ViewResponder 的 validate_command。
+	Command command;
 	void *userdata;
 	// 快捷键，没有时为 0。默认配合 Command（其他系统为 Ctrl），修饰键需要完全相同，不区分左右，忽略大写锁定。
 	// 也可以是需要按住 Shift 才能输入的字符，如 SDLK_PLUS，这时不需要加上 SDL_KMOD_SHIFT。大写字母如 'N' 相当于加上了 Shift。
@@ -49,6 +52,7 @@ struct Menu {
 	void *userdata;
 	MenuRole role; // 在主菜单中的用途，由系统补充内容，见 MainMenu.h
 	View *view;    // 在哪个视图上弹出的。由快捷键触发时为第一响应者，没有时为窗口最外层的视图
+	bool is_context; // 点右键弹出的
 	bool is_open;
 };
 
@@ -56,6 +60,7 @@ Menu *menu_create(void);
 void menu_destroy(Menu *menu); // 不能在 needs_update 中调用
 // title 为借用的字符串。返回的指针在菜单销毁或移除之前有效。
 MenuItem *menu_add_item(Menu *menu, char *title, void (SDLCALL *action)(MenuItem *item), SDL_Keycode key_equivalent);
+MenuItem *menu_add_command(Menu *menu, char *title, Command command, SDL_Keycode key_equivalent);
 MenuItem *menu_add_separator(Menu *menu);
 void menu_remove_all_items(Menu *menu);
 

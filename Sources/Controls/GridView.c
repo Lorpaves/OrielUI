@@ -1750,13 +1750,27 @@ static GridPath find_page(const GridView *grid, GridPath path, int direction) {
 	return path;
 }
 
+// 拷贝等由外层的视图响应，它才知道内容是什么。
+static CommandState SDLCALL validate_command(View *view, Command command, MenuItem *item) {
+	(void)item;
+	const GridView *grid = TO_VIEW(view, GridView);
+	if (command != COMMAND_SELECT_ALL || !grid->allows_selection) return COMMAND_UNHANDLED;
+	return grid->allows_multiple_selection && grid->loaded && find_edge(grid, 1).section >= 0 ? COMMAND_ENABLED : COMMAND_DISABLED;
+}
+
+static void SDLCALL perform_command(View *view, Command command) {
+	(void)command; // 只有全选
+	GridView *grid = TO_VIEW(view, GridView);
+	grid_view_select_all(grid);
+	send_selection(grid, grid->selected_path);
+}
+
 static bool SDLCALL press_began(View *view, const KeyPress *press) {
 	GridView *grid = TO_VIEW(view, GridView);
 	if (!grid->allows_selection || !grid->loaded) return false;
 	SDL_Keymod mod = press->modifiers & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
 	if (press->key == SDLK_A && mod & COMMAND_MOD && !(mod & ~COMMAND_MOD) && grid->allows_multiple_selection) {
-		grid_view_select_all(grid);
-		send_selection(grid, grid->selected_path);
+		perform_command(view, COMMAND_SELECT_ALL);
 		return true;
 	}
 	bool extends = mod & SDL_KMOD_SHIFT && grid->allows_multiple_selection;
@@ -1973,6 +1987,8 @@ static const ViewResponder *get_responder(void) {
 	responder.touch_cancelled = touch_cancelled;
 	responder.dragging_destination = &drag_destination;
 	responder.press_began = press_began;
+	responder.validate_command = validate_command;
+	responder.perform_command = perform_command;
 	responder.menu_for_location = menu_for_location;
 	return &responder;
 }

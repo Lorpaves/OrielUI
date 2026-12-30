@@ -266,6 +266,10 @@ SDL_Window *view_get_window(const View *view) {
 	return NULL;
 }
 
+View *view_get_root(SDL_Window *window) {
+	return window ? view_find_window_root(SDL_GetWindowID(window)) : NULL;
+}
+
 // 记住窗口最外层的视图，系统的拖放不经过 SDL 的事件。
 static void track_window(View *root, SDL_Window *window) {
 	SDL_WindowID id = window ? SDL_GetWindowID(window) : 0;

@@ -412,31 +412,51 @@ static bool is_deletion(SDL_Keycode key, SDL_Keymod mod) {
 #endif
 }
 
-static bool handle_command(TextField *field, const KeyPress *press, bool *changed) {
-	bool shift = press->modifiers & SDL_KMOD_SHIFT;
-	switch (press->key) {
-		case SDLK_A:
-			text_field_select(field, 0, field->length);
-			return true;
-		case SDLK_C:
-			copy_selection(field);
-			return true;
-		case SDLK_X:
-			if (copy_selection(field)) *changed = delete_to(field, field->caret);
-			return true;
-		case SDLK_V:
-			*changed = paste(field);
-			return true;
-		case SDLK_Z:
-			*changed = restore(field, shift);
-			return true;
-#ifndef SDL_PLATFORM_APPLE
-		case SDLK_Y:
-			*changed = restore(field, true);
-			return true;
-#endif
+// 与 NSTextView 的 validateUserInterfaceItem: 相同。
+static CommandState SDLCALL validate_command(View *view, Command command, MenuItem *item) {
+	(void)item;
+	const TextField *field = TO_VIEW(view, TextField);
+	const struct TextHistory *history = field->history;
+	bool valid = false;
+	switch (command) {
+		case COMMAND_UNDO: valid = history && history->undo.count; break;
+		case COMMAND_REDO: valid = history && history->redo.count; break;
+		case COMMAND_CUT:
+		case COMMAND_COPY:
+		case COMMAND_DELETE: valid = has_selection(field); break;
+		case COMMAND_PASTE: valid = SDL_HasClipboardText(); break;
+		case COMMAND_SELECT_ALL: valid = true; break;
+		default: return COMMAND_UNHANDLED;
 	}
-	return false;
+	return valid && field->enabled ? COMMAND_ENABLED : COMMAND_DISABLED;
+}
+
+static void SDLCALL perform_command(View *view, Command command) {
+	TextField *field = TO_VIEW(view, TextField);
+	bool changed = false;
+	finish_composition(field);
+	if (command == COMMAND_UNDO || command == COMMAND_REDO) changed = restore(field, command == COMMAND_REDO);
+	if (command == COMMAND_COPY || command == COMMAND_CUT) copy_selection(field);
+	if (command == COMMAND_CUT || command == COMMAND_DELETE) changed = delete_to(field, field->caret);
+	if (command == COMMAND_PASTE) changed = paste(field);
+	if (command == COMMAND_SELECT_ALL) text_field_select(field, 0, field->length);
+	view_set_needs_display(view);
+	if (changed) send_change(field);
+}
+
+// 没有“编辑”菜单时，快捷键由输入框自己处理。
+static Command get_command(const KeyPress *press) {
+	switch (press->key) {
+		case SDLK_A: return COMMAND_SELECT_ALL;
+		case SDLK_C: return COMMAND_COPY;
+		case SDLK_X: return COMMAND_CUT;
+		case SDLK_V: return COMMAND_PASTE;
+		case SDLK_Z: return press->modifiers & SDL_KMOD_SHIFT ? COMMAND_REDO : COMMAND_UNDO;
+#ifndef SDL_PLATFORM_APPLE
+		case SDLK_Y: return COMMAND_REDO;
+#endif
+		default: return COMMAND_NONE;
+	}
 }
 
 static bool SDLCALL press_began(View *view, const KeyPress *press) {
@@ -453,7 +473,10 @@ static bool SDLCALL press_began(View *view, const KeyPress *press) {
 		if (!shift && plain && has_selection(field)) movement.offset = press->key == SDLK_LEFT ? get_start(field) : get_end(field);
 		move_caret(field, movement.offset, shift);
 	} else if (press->modifiers & COMMAND_MOD) {
-		if (!handle_command(field, press, &changed)) return false;
+		Command command = get_command(press);
+		if (!command) return false;
+		if (validate_command(view, command, NULL) == COMMAND_ENABLED) perform_command(view, command);
+		return true;
 	} else if (press->key == SDLK_RETURN || press->key == SDLK_KP_ENTER) {
 		if (!field->on_submit) return false;
 		text_field_select(field, 0, field->length);
@@ -578,44 +601,16 @@ static SDL_SystemCursor SDLCALL cursor_for_location(View *view, SDL_FPoint locat
 }
 
 // MARK: ---Menu---
-// 默认的右键菜单，所有输入框共用。
-enum { EDIT_CUT, EDIT_COPY, EDIT_PASTE, EDIT_SELECT_ALL, EDIT_COUNT };
+// 默认的右键菜单，所有输入框共用。文字按系统的语言，中文和英文。
 static Menu *edit_menu;
-static TextField *edited;
 
-static void SDLCALL edit_with_menu(MenuItem *item) {
-	TextField *field = edited;
-	if (!field) return;
-	int command = (int)(intptr_t)item->userdata;
-	bool changed = false;
-	if (command == EDIT_SELECT_ALL) text_field_select(field, 0, field->length);
-	if (command == EDIT_COPY || command == EDIT_CUT) copy_selection(field);
-	if (command == EDIT_CUT) changed = delete_to(field, field->caret);
-	if (command == EDIT_PASTE) changed = paste(field);
-	view_set_needs_display(&field->base);
-	if (changed) send_change(field);
-}
-
-static void SDLCALL update_edit_menu(Menu *menu) {
-	bool selected = edited && has_selection(edited);
-	for (MenuItem *item = menu->first_item; item; item = item->next) {
-		int command = (int)(intptr_t)item->userdata;
-		item->enabled = command == EDIT_PASTE ? SDL_HasClipboardText() : command == EDIT_SELECT_ALL ? edited && edited->length : selected;
-	}
-}
-
-// 按系统的语言，中文和英文。
 static Menu *get_edit_menu(void) {
 	if (edit_menu) return edit_menu;
-	static char *const titles[2][EDIT_COUNT] = {{"Cut", "Copy", "Paste", "Select All"}, {"剪切", "拷贝", "粘贴", "全选"}};
+	static const Command commands[] = {COMMAND_CUT, COMMAND_COPY, COMMAND_PASTE, COMMAND_SELECT_ALL};
+	static char *const titles[2][SDL_arraysize(commands)] = {{"Cut", "Copy", "Paste", "Select All"}, {"剪切", "拷贝", "粘贴", "全选"}};
 	bool chinese = prefers_chinese();
 	edit_menu = menu_create();
-	if (!edit_menu) return NULL;
-	edit_menu->needs_update = update_edit_menu;
-	for (int i = 0; i < EDIT_COUNT; i++) {
-		MenuItem *item = menu_add_item(edit_menu, titles[chinese][i], edit_with_menu, 0);
-		if (item) item->userdata = (void *)(intptr_t)i;
-	}
+	for (size_t i = 0; edit_menu && i < SDL_arraysize(commands); i++) menu_add_command(edit_menu, titles[chinese][i], commands[i], 0);
 	return edit_menu;
 }
 
@@ -635,7 +630,6 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	field->keeps_selection = !view->is_first_responder;
 	view_become_first_responder(view);
 	view_set_needs_display(view);
-	edited = field;
 	return view->menu ? view->menu : get_edit_menu();
 }
 
@@ -820,10 +814,7 @@ static void SDLCALL deinit_view(View *view) {
 
 void text_field_deinit(TextField *field) {
 	if (!field) return;
-	if (edited == field) {
-		if (edit_menu && edit_menu->is_open) menu_cancel_tracking();
-		edited = NULL;
-	}
+	if (edit_menu && edit_menu->is_open && edit_menu->view == &field->base) menu_cancel_tracking();
 	label_deinit(&field->label);
 	destroy_history(field);
 	if (field->capacity) SDL_free((char *)field->text);
@@ -838,7 +829,8 @@ static bool SDLCALL can_become_first_responder(const View *view) {
 static const ViewResponder responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
 	.cursor_for_location = cursor_for_location, .press_began = press_began, .insert_text = insert_typed_text, .set_marked_text = set_marked_text,
-	.can_become_first_responder = can_become_first_responder, .first_responder_changed = first_responder_changed, .menu_for_location = menu_for_location
+	.can_become_first_responder = can_become_first_responder, .first_responder_changed = first_responder_changed, .menu_for_location = menu_for_location,
+	.validate_command = validate_command, .perform_command = perform_command
 };
 
 static const ViewClass text_field_class = {

@@ -1144,13 +1144,27 @@ static void SDLCALL touch_cancelled(View *view, Touch *touch) {
 	else scroll_view_responder.touch_cancelled(view, touch);
 }
 
+// 拷贝等由外层的视图响应，它才知道内容是什么。
+static CommandState SDLCALL validate_command(View *view, Command command, MenuItem *item) {
+	(void)item;
+	const TableView *table = TO_VIEW(view, TableView);
+	if (command != COMMAND_SELECT_ALL || !table->allows_selection) return COMMAND_UNHANDLED;
+	return table->allows_multiple_selection && table->loaded && table->count > 0 ? COMMAND_ENABLED : COMMAND_DISABLED;
+}
+
+static void SDLCALL perform_command(View *view, Command command) {
+	(void)command; // 只有全选
+	TableView *table = TO_VIEW(view, TableView);
+	table_view_select_all(table);
+	send_selection(table, table->selected_row);
+}
+
 static bool SDLCALL press_began(View *view, const KeyPress *press) {
 	TableView *table = TO_VIEW(view, TableView);
 	if (!table->allows_selection || !table->loaded || !table->count) return false;
 	SDL_Keymod mod = press->modifiers & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
 	if (press->key == SDLK_A && mod & COMMAND_MOD && !(mod & ~COMMAND_MOD) && table->allows_multiple_selection) {
-		table_view_select_all(table);
-		send_selection(table, table->selected_row);
+		perform_command(view, COMMAND_SELECT_ALL);
 		return true;
 	}
 	bool extends = mod & SDL_KMOD_SHIFT && table->allows_multiple_selection;
@@ -1411,6 +1425,8 @@ static const ViewResponder *get_responder(void) {
 	responder.touch_cancelled = touch_cancelled;
 	responder.dragging_destination = &drag_destination;
 	responder.press_began = press_began;
+	responder.validate_command = validate_command;
+	responder.perform_command = perform_command;
 	responder.menu_for_location = menu_for_location;
 	responder.autoscroll = autoscroll;
 	return &responder;
