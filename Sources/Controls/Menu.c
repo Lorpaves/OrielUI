@@ -81,6 +81,7 @@ static MenuPanel *get_panel(View *scroll) {
 static MenuWindow *current;
 static MenuWindow *closing; // 已经关闭，等待移除
 static MenuItem *chosen;    // 菜单移除后执行
+static Menu *main_menu;
 
 static bool is_selectable(const MenuItem *item) {
 	return !item->is_separator && item->enabled;
@@ -89,8 +90,13 @@ static bool is_selectable(const MenuItem *item) {
 // MARK: ---Shortcut---
 static const char *get_key_name(SDL_Keycode key, char letter[8]) {
 #ifdef SDL_PLATFORM_APPLE
-	switch (key) {
+	switch (key) { // 与 NSKeyboardShortcut 的 localizedDisplayName 一致
 		case SDLK_RETURN: return "↩";
+		case SDLK_KP_ENTER: return "⌤";
+		case SDLK_HOME: return "↖";
+		case SDLK_END: return "↘";
+		case SDLK_PAGEUP: return "⇞";
+		case SDLK_PAGEDOWN: return "⇟";
 		case SDLK_BACKSPACE: return "⌫";
 		case SDLK_DELETE: return "⌦";
 		case SDLK_ESCAPE: return "⎋";
@@ -110,6 +116,15 @@ static const char *get_key_name(SDL_Keycode key, char letter[8]) {
 	return SDL_GetKeyName(key);
 }
 
+static bool is_uppercase(SDL_Keycode key) {
+	return key >= 'A' && key <= 'Z';
+}
+
+// 大写字母相当于加上了 Shift。
+static SDL_Keymod get_modifiers(const MenuItem *item) {
+	return item->key_equivalent_modifiers | (is_uppercase(item->key_equivalent) ? SDL_KMOD_SHIFT : 0);
+}
+
 static void write_shortcut(const MenuItem *item, char *out) {
 	*out = '\0';
 	if (!item->key_equivalent) return;
@@ -122,20 +137,89 @@ static void write_shortcut(const MenuItem *item, char *out) {
 #endif
 	char letter[8];
 	for (size_t i = 0; i < SDL_arraysize(mods); i++) {
-		if (!(item->key_equivalent_modifiers & mods[i].mod)) continue;
+		if (!(get_modifiers(item) & mods[i].mod)) continue;
 		SDL_strlcat(out, mods[i].name, SHORTCUT_SIZE);
 		SDL_strlcat(out, separator, SHORTCUT_SIZE);
 	}
 	SDL_strlcat(out, get_key_name(item->key_equivalent, letter), SHORTCUT_SIZE);
 }
 
-static bool matches_shortcut(const MenuItem *item, SDL_Keycode key, SDL_Keymod mod) {
-	if (!item->key_equivalent || item->key_equivalent != key) return false;
+// 小键盘上的数字和符号与主键盘相同，回车除外。
+static SDL_Keycode get_keypad_character(SDL_Keycode key) {
+	switch (key) {
+		case SDLK_KP_0: return SDLK_0;
+		case SDLK_KP_PERIOD: return SDLK_PERIOD;
+		case SDLK_KP_PLUS: return SDLK_PLUS;
+		case SDLK_KP_MINUS: return SDLK_MINUS;
+		case SDLK_KP_MULTIPLY: return SDLK_ASTERISK;
+		case SDLK_KP_DIVIDE: return SDLK_SLASH;
+		case SDLK_KP_EQUALS: return SDLK_EQUALS;
+		default: return key >= SDLK_KP_1 && key <= SDLK_KP_9 ? SDLK_1 + (key - SDLK_KP_1) : key;
+	}
+}
+
+static bool has_same_modifiers(SDL_Keymod a, SDL_Keymod b) {
 	const SDL_Keymod groups[] = {SDL_KMOD_CTRL, SDL_KMOD_ALT, SDL_KMOD_SHIFT, SDL_KMOD_GUI};
 	for (size_t i = 0; i < SDL_arraysize(groups); i++) {
-		if (!(mod & groups[i]) != !(item->key_equivalent_modifiers & groups[i])) return false;
+		if (!(a & groups[i]) != !(b & groups[i])) return false;
 	}
 	return true;
+}
+
+// 规则由 NSMenu 的 performKeyEquivalent: 得到。
+static bool matches_shortcut(const MenuItem *item, const KeyPress *press) {
+	if (!item->key_equivalent || item->is_separator) return false;
+	SDL_Keycode key = get_keypad_character(press->key), wanted = item->key_equivalent;
+	if (is_uppercase(wanted)) wanted += 'a' - 'A';
+	SDL_Keymod modifiers = get_modifiers(item);
+	if (key == wanted) return has_same_modifiers(press->modifiers, modifiers);
+	// 需要按住 Shift 才能输入的字符，如 + 和 ?，Shift 已经包括在字符里。
+	if (!(press->modifiers & SDL_KMOD_SHIFT) || SDL_GetKeyFromScancode(press->scancode, SDL_KMOD_SHIFT, false) != wanted) return false;
+	return has_same_modifiers(press->modifiers, modifiers | SDL_KMOD_SHIFT);
+}
+
+// 查找之前先更新全部菜单，包括关闭和隐藏的子菜单。
+static void update_items(Menu *menu) {
+	if (menu->needs_update) menu->needs_update(menu);
+	for (MenuItem *item = menu->first_item; item; item = item->next) {
+		if (item->submenu) update_items(item->submenu);
+	}
+}
+
+// 按顺序找到第一个可以执行的。上一级隐藏时，子菜单里的仍然有效，关闭时没有。
+static MenuItem *find_shortcut(const Menu *menu, const KeyPress *press) {
+	for (MenuItem *item = menu->first_item; item; item = item->next) {
+		if (!is_selectable(item)) continue;
+		MenuItem *found = item->submenu ? find_shortcut(item->submenu, press) : NULL;
+		if (found) return found;
+		if (item->submenu || (item->hidden && !item->allows_key_equivalent_when_hidden)) continue;
+		if (matches_shortcut(item, press)) return item;
+	}
+	return NULL;
+}
+
+bool menu_perform_key_equivalent(Menu *menu, View *view, const KeyPress *press) {
+	if (!menu) return false;
+	update_items(menu);
+	MenuItem *item = find_shortcut(menu, press);
+	if (!item) return false;
+	menu->view = item->menu->view = view;
+	view_set_needs_display(view);
+	if (item->action) item->action(item);
+	return true;
+}
+
+static bool SDLCALL perform_in_main_menu(View *view, const KeyPress *press) {
+	return menu_perform_key_equivalent(main_menu, view, press);
+}
+
+void menu_set_main_menu(Menu *menu) {
+	main_menu = menu;
+	view_set_main_menu_handler(perform_in_main_menu);
+}
+
+Menu *menu_get_main_menu(void) {
+	return main_menu;
 }
 
 // MARK: ---Row---
@@ -630,7 +714,7 @@ static bool SDLCALL press_began(View *view, const KeyPress *press) {
 	SDL_Keycode key = press->key == SDLK_KP_ENTER ? SDLK_RETURN : press->key;
 	for (int i = 0; i <= level && !press->repeats; i++) {
 		for (int k = 0; k < window->panels[i]->count; k++) {
-			if (!matches_shortcut(window->panels[i]->rows[k]->item, press->key, press->modifiers) || !choose(window, i, k)) continue;
+			if (!matches_shortcut(window->panels[i]->rows[k]->item, press) || !choose(window, i, k)) continue;
 			finish();
 			return true;
 		}
@@ -801,6 +885,7 @@ void menu_remove_all_items(Menu *menu) {
 void menu_destroy(Menu *menu) {
 	if (!menu) return;
 	if (menu->is_open || (closing && closing->menu == menu)) menu_cancel_tracking();
+	if (menu == main_menu) main_menu = NULL;
 	menu_remove_all_items(menu);
 	free(menu);
 }

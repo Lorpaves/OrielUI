@@ -2222,6 +2222,111 @@ static void create_zoom(ReviewDemo *review) {
 	add_control(review, "放大到 3 倍", show_triple_size);
 }
 
+// MARK: ---菜单快捷键---
+enum { SQUARE_COUNT = 7 };
+static struct { int count; float scale; bool locked; } squares;
+
+// 第 0 个是底板，之后是方块。
+static void update_squares(ReviewDemo *review) {
+	animation_begin(&review->stage, ANIMATION_SPRING(0.35f, 0.25f));
+	for (int i = 0; i < SQUARE_COUNT; i++) {
+		Transform *transform = &review->boxes[i + 1].transform;
+		transform->scale_x = transform->scale_y = i < squares.count ? squares.scale : 0;
+	}
+	animation_end();
+}
+
+static void finish_command(MenuItem *item) {
+	ReviewDemo *review = current;
+	SDL_snprintf(review->info_text, sizeof review->info_text, "第 %d 次：%s", ++review->clicks, item->title);
+	update_info(review);
+	update_squares(review);
+}
+
+static void SDLCALL create_square(MenuItem *item) {
+	squares.count++;
+	finish_command(item);
+}
+
+static void SDLCALL remove_square(MenuItem *item) {
+	squares.count--;
+	finish_command(item);
+}
+
+static void SDLCALL remove_all_squares(MenuItem *item) {
+	squares.count = 0;
+	finish_command(item);
+}
+
+// userdata 指向每次改变的倍数，0 为恢复。
+static void SDLCALL zoom_squares(MenuItem *item) {
+	float factor = *(const float *)item->userdata;
+	squares.scale = factor > 0 ? SDL_clamp(squares.scale * factor, 0.4f, 1.35f) : 1;
+	finish_command(item);
+}
+
+static void SDLCALL update_square_menu(Menu *menu) {
+	for (MenuItem *item = menu->first_item; item; item = item->next)
+		item->enabled = item->action == create_square ? !squares.locked && squares.count < SQUARE_COUNT : squares.count > 0;
+}
+
+static void SDLCALL toggle_locked(Button *button) {
+	squares.locked = !squares.locked;
+	button->label.text = squares.locked ? "“新建”：已关闭" : "“新建”：可用";
+	view_set_needs_layout(&button->base);
+	request_layout(button->userdata);
+}
+
+static void create_shortcuts(ReviewDemo *review) {
+	static const float larger = 1.15f, smaller = 1 / 1.15f, normal = 0;
+	squares.count = 3;
+	squares.scale = 1;
+	squares.locked = false;
+	View *area = add_box(review, (SDL_FRect){0, 0, STAGE_WIDTH, 110}, 14, COLOR_WINDOW_BACKGROUND);
+	area->view_class = &placed_class;
+	for (int i = 0; i < SQUARE_COUNT; i++) {
+		View *square = &review->boxes[review->box_count++];
+		view_init(square);
+		set_size(square, 44, 44);
+		square->corner_radius = (CornerRadii){10, 10, 10, 10};
+		square->background = background_color(drag_colors[i % DRAG_CARD_COUNT]);
+		square->transform.scale_x = square->transform.scale_y = i < squares.count;
+		place(review, area, square, 15 + (float)i * 61, 33);
+	}
+
+	Menu *menu = add_menu(review), *file = menu_create(), *show = menu_create();
+	menu_add_item(menu, "方块", NULL, 0)->submenu = file;
+	menu_add_item(menu, "显示", NULL, 0)->submenu = show;
+	file->needs_update = update_square_menu;
+	menu_add_item(file, "新建", create_square, SDLK_N);
+	menu_add_item(file, "删除", remove_square, SDLK_BACKSPACE)->key_equivalent_modifiers = SDL_KMOD_NONE;
+	menu_add_item(file, "全部删除", remove_all_squares, SDLK_BACKSPACE)->key_equivalent_modifiers |= SDL_KMOD_SHIFT;
+	menu_add_item(show, "放大", zoom_squares, SDLK_PLUS)->userdata = (void *)&larger;
+	MenuItem *same = menu_add_item(show, "放大", zoom_squares, SDLK_EQUALS); // 不按 Shift 也可以
+	same->hidden = same->allows_key_equivalent_when_hidden = true;
+	same->userdata = (void *)&larger;
+	menu_add_item(show, "缩小", zoom_squares, SDLK_MINUS)->userdata = (void *)&smaller;
+	menu_add_item(show, "实际大小", zoom_squares, SDLK_0)->userdata = (void *)&normal;
+	menu_set_main_menu(menu);
+
+#ifdef SDL_PLATFORM_APPLE
+	static char *const lines[] = {"新建  ⌘N", "删除  ⌫", "全部删除  ⇧⌘⌫", "放大  ⌘+ 或 ⌘=", "缩小  ⌘-", "实际大小  ⌘0"};
+#else
+	static char *const lines[] = {"新建  Ctrl+N", "删除  Backspace", "全部删除  Ctrl+Shift+Backspace", "放大  Ctrl++ 或 Ctrl+=", "缩小  Ctrl+-", "实际大小  Ctrl+0"};
+#endif
+	for (int i = 0; i < (int)SDL_arraysize(lines); i++) add_caption(review, lines[i], (float)(i / 3) * 220, 126 + (float)(i % 3) * 24);
+	add_caption(review, "在输入框里打字，再按上面的快捷键", 0, 216);
+	add_field(review, 0, 0, 240, "点这里打字");
+	Button *button = &review->buttons[review->button_count++];
+	button_init(button, "弹出主菜单");
+	button->on_click = pop_up_below;
+	button->userdata = review;
+	place(review, &review->stage, &button->base, 230, 240);
+	SDL_strlcpy(review->info_text, "还没有按快捷键", sizeof review->info_text);
+	add_info(review, 0, 392);
+	add_control(review, "“新建”：可用", toggle_locked);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -2271,7 +2376,9 @@ static const ReviewPage pages[] = {
 	{"gesture", "长按和双指", "操作：指针放在卡片上，用触控板双指缩放、旋转，也可以一起做。再按住下面的方块不放。",
 		"应看到：卡片以指针的位置为中心变化，快转正时松开会自动转正。方块按住一会儿才变大，松开恢复。", create_gestures},
 	{"zoom", "双指放大内容", "操作：指针放在方块上，触控板双指放大和缩小，再两指轻点两下。放大后滚动，点方块。",
-		"应看到：指针下面的内容不动，松手后文字变清晰。经过 1 倍时稍微停一下，超过最大或最小时变慢，松手弹回。", create_zoom}
+		"应看到：指针下面的内容不动，松手后文字变清晰。经过 1 倍时稍微停一下，超过最大或最小时变慢，松手弹回。", create_zoom},
+	{"shortcut", "菜单快捷键", "操作：不打开菜单，直接按下面的快捷键。再点输入框打字，途中按 ⌘N 和退格。最后关闭“新建”再按 ⌘N。",
+		"应看到：打字时 ⌘N 仍然有效，退格只删除文字，不删除方块。关闭后 ⌘N 没有反应。", create_shortcuts}
 };
 
 static void destroy_paths(ReviewDemo *review) {

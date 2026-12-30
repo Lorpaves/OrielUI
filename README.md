@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut
 ```
 
 ## 目录
@@ -46,7 +46,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Label` | 一种样式的文字 |
 | `AttributedLabel` | 富文本，可以有链接、图片和视图 |
 | `Button` | 按钮，其中有一个 `Label` |
-| `Menu` | 右键菜单和弹出菜单，放不下时用其中的 `ScrollView` 滚动 |
+| `Menu` | 右键菜单、弹出菜单和主菜单的快捷键，放不下时用其中的 `ScrollView` 滚动 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
 | `Image` | 图片、动图、图片着色 |

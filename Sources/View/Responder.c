@@ -94,6 +94,18 @@ static bool perform_key_equivalent(View *view, const KeyPress *press) {
 	return false;
 }
 
+static bool (SDLCALL *perform_in_main_menu)(View *view, const KeyPress *press);
+
+void view_set_main_menu_handler(bool (SDLCALL *perform)(View *view, const KeyPress *press)) {
+	perform_in_main_menu = perform;
+}
+
+static bool perform_shortcut(View *root, const KeyPress *press) {
+	if (perform_key_equivalent(root, press)) return true;
+	View *responder = view_get_first_responder(root);
+	return perform_in_main_menu && perform_in_main_menu(responder ? responder : root, press);
+}
+
 // 从 view 到最外层，由第一个处理的视图响应。
 static bool send_press(View *view, const KeyPress *press) {
 	while (view) {
@@ -106,13 +118,17 @@ static bool send_press(View *view, const KeyPress *press) {
 }
 
 void view_send_key(View *root, const SDL_KeyboardEvent *key) {
-	const KeyPress press = {.key = key->key, .modifiers = key->mod, .repeats = key->repeat, .timestamp = SDL_GetTicksNS()};
+	const KeyPress press = {.key = key->key, .scancode = key->scancode, .modifiers = key->mod, .repeats = key->repeat, .timestamp = SDL_GetTicksNS()};
 	View *modal = view_find_modal(root);
 	if (modal) { // 菜单打开时，其他视图不会收到按键
 		if (modal->responder->press_began) modal->responder->press_began(modal, &press);
 		return;
 	}
-	if (send_press(view_get_first_responder(root), &press) || perform_key_equivalent(root, &press)) return;
+	// 顺序与 NSApplication 的 sendEvent: 相同。
+	bool is_command = press.modifiers & (SDL_KMOD_CTRL | SDL_KMOD_GUI);
+	if (is_command && perform_shortcut(root, &press)) return;
+	if (send_press(view_get_first_responder(root), &press)) return;
+	if (!is_command && perform_shortcut(root, &press)) return;
 	bool is_tab = press.key == SDLK_TAB && !(press.modifiers & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI));
 	if (is_tab) view_focus_next(root, press.modifiers & SDL_KMOD_SHIFT);
 }

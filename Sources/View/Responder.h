@@ -42,7 +42,8 @@ SDL_FPoint touch_get_location(const Touch *touch, const View *view);
 
 // 按下的键，与 UIKey 相同。
 typedef struct KeyPress {
-	SDL_Keycode key;
+	SDL_Keycode key;       // 不受修饰键影响，如按住 Shift 按 A 仍为 SDLK_A
+	SDL_Scancode scancode; // 键盘上的位置，与 UIKey 的 keyCode 相同
 	SDL_Keymod modifiers;
 	bool repeats; // 按住不放时重复发送
 	Uint64 timestamp;
@@ -72,7 +73,8 @@ typedef struct ViewResponder {
 
 	// 按键。相当于 pressesBegan:，从第一响应者开始。
 	bool (SDLCALL *press_began)(View *view, const KeyPress *press);
-	// 快捷键，与 NSView 的 performKeyEquivalent: 相同，不需要是第一响应者。按键没有视图处理时，依次询问窗口中的每个视图。
+	// 快捷键，与 NSView 的 performKeyEquivalent: 相同，不需要是第一响应者。依次询问窗口中的每个视图，最后是主菜单（见 Menu.h）。
+	// 按住 Command 或 Control 时，在 press_began 之前询问；其他按键在没有视图处理时才询问，所以输入文字不会触发快捷键。
 	bool (SDLCALL *perform_key_equivalent)(View *view, const KeyPress *press);
 
 	// 输入文字，只发送给第一响应者，与 UIKeyInput 和 UITextInput 相同。

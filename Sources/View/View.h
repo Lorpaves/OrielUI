@@ -282,6 +282,8 @@ bool view_is_hidden(const View *view); // 自己隐藏、缩放为 0 或所在�
 View *view_hit_test(View *view, SDL_FPoint point);
 // 由 Menu.c 设置，View 不需要知道菜单怎样显示。point 为最外层视图中的位置，menu 为 NULL 时关闭正在显示的菜单。
 void view_set_menu_presenter(void (SDLCALL *present)(Menu *menu, View *view, SDL_FPoint point));
+// 由 Menu.c 设置。窗口中没有视图响应快捷键时，最后交给主菜单。view 为第一响应者，没有时为最外层的视图。
+void view_set_main_menu_handler(bool (SDLCALL *perform)(View *view, const KeyPress *press));
 // 没有设置 hit_test 时的做法，相当于 [super hitTest:]：最上面的子视图优先，都没有时为自己。
 // 只响应 view 的范围以内，子视图超出的部分即使显示出来也点不到。
 View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point);

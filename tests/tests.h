@@ -26,6 +26,7 @@
 #include "test_reorder.h"
 #include "test_gestures.h"
 #include "test_magnification.h"
+#include "test_shortcut.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -203,5 +204,7 @@ void test(){
 	test_magnify_position();
 	test_magnify_drawing();
 	test_huge_text();
+	test_shortcut_matching();
+	test_shortcut_order();
 	test_color_capacity();
 }
