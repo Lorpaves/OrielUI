@@ -118,18 +118,18 @@ static void test_animation_values(void) {
 	// 视图中的值立即改变，显示的值逐渐变化。
 	animation_begin(&stage.inner, ANIMATION_LINEAR(1));
 	box->opacity = 0.5f;
-	box->rotation = 90;
+	box->transform.rotation = 90;
 	box->background = background_color((SDL_Color){0, 0, 255, 255});
 	animation_end();
-	assert(stage_draw(&stage, 1) && stage.shown_box.opacity == 1 && stage.shown_box.rotation == 0 && box->rotation == 90);
-	assert(stage_draw(&stage, 1.5) && is_close(stage.shown_box.opacity, 0.75f, 1e-3f) && is_close(stage.shown_box.rotation, 45, 0.01f));
+	assert(stage_draw(&stage, 1) && stage.shown_box.opacity == 1 && stage.shown_box.transform.rotation == 0 && box->transform.rotation == 90);
+	assert(stage_draw(&stage, 1.5) && is_close(stage.shown_box.opacity, 0.75f, 1e-3f) && is_close(stage.shown_box.transform.rotation, 45, 0.01f));
 	SDL_Color color = stage.shown_box.background.color; // SwiftUI 中红色到蓝色的中点
 	assert(color.r == 140 && color.g == 83 && color.b == 162 && color.a == 255);
 	assert(box->background.color.b == 255 && box->opacity == 0.5f); // 绘制后换回来
 	// 途中直接修改，立即跳过去，其余的变化不受影响。
-	box->rotation = 190;
+	box->transform.rotation = 190;
 	stage_draw(&stage, 1.5);
-	assert(is_close(stage.shown_box.rotation, 145, 0.01f) && is_close(stage.shown_box.opacity, 0.75f, 1e-3f));
+	assert(is_close(stage.shown_box.transform.rotation, 145, 0.01f) && is_close(stage.shown_box.opacity, 0.75f, 1e-3f));
 	assert(!stage_draw(&stage, 2.1) && stage.shown_box.opacity == 0.5f && !box->internal.animator); // 结束后释放
 
 	// 透明的颜色不影响色相。
@@ -145,16 +145,16 @@ static void test_animation_values(void) {
 
 	// animation_begin 之前和 animation_end 之后的修改不带动画，ANIMATION_NONE 也不带。
 	stage_draw(&stage, 5);
-	box->rotation = 0;
+	box->transform.rotation = 0;
 	animation_begin(box, ANIMATION_LINEAR(1));
 	box->opacity = 1;
 	animation_end();
-	box->scale_x = 2;
+	box->transform.scale_x = 2;
 	animation_begin(box, ANIMATION_NONE);
-	box->scale_y = 2;
+	box->transform.scale_y = 2;
 	animation_end();
 	stage_draw(&stage, 5);
-	assert(stage.shown_box.rotation == 0 && stage.shown_box.scale_x == 2 && stage.shown_box.scale_y == 2 && stage.shown_box.opacity == 0.5f);
+	assert(stage.shown_box.transform.rotation == 0 && stage.shown_box.transform.scale_x == 2 && stage.shown_box.transform.scale_y == 2 && stage.shown_box.opacity == 0.5f);
 	stage_destroy(&stage);
 	printf("PASS: %s\n", __func__);
 }
@@ -211,53 +211,53 @@ static void test_animation_retarget(void) {
 	stage_draw(&stage, 0);
 	// 与 SwiftUI 的实测数值比较：0.5 秒时把目标从 200 改回 0。
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->rotation = 200;
+	box->transform.rotation = 200;
 	animation_end();
 	stage_draw(&stage, 1);
 	stage_draw(&stage, 1.5);
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->rotation = 0;
+	box->transform.rotation = 0;
 	animation_end();
 	stage_draw(&stage, 1.5);
-	assert(is_close(stage.shown_box.rotation, 100, 0.01f));
+	assert(is_close(stage.shown_box.transform.rotation, 100, 0.01f));
 	stage_draw(&stage, 1.758);
-	assert(is_close(stage.shown_box.rotation, 112.5f, 0.5f));
+	assert(is_close(stage.shown_box.transform.rotation, 112.5f, 0.5f));
 	stage_draw(&stage, 2.11);
-	assert(is_close(stage.shown_box.rotation, 78, 1));
+	assert(is_close(stage.shown_box.transform.rotation, 78, 1));
 	stage_draw(&stage, 3);
-	assert(stage.shown_box.rotation == 0);
+	assert(stage.shown_box.transform.rotation == 0);
 
 	// 弹簧保留速度：0.3 秒时改回 0，仍会继续向前一段。
 	animation_begin(box, ANIMATION_SPRING(1, 0));
-	box->rotation = 200;
+	box->transform.rotation = 200;
 	animation_end();
 	stage_draw(&stage, 4);
 	stage_draw(&stage, 4.303);
 	animation_begin(box, ANIMATION_SPRING(1, 0));
-	box->rotation = 0;
+	box->transform.rotation = 0;
 	animation_end();
 	stage_draw(&stage, 4.303);
-	float start = stage.shown_box.rotation;
+	float start = stage.shown_box.transform.rotation;
 	stage_draw(&stage, 4.354);
-	assert(is_close(start, 113.4f, 3) && is_close(stage.shown_box.rotation, 121.2f, 3));
+	assert(is_close(start, 113.4f, 3) && is_close(stage.shown_box.transform.rotation, 121.2f, 3));
 	stage_draw(&stage, 4.556);
-	assert(is_close(stage.shown_box.rotation, 76.8f, 3));
+	assert(is_close(stage.shown_box.transform.rotation, 76.8f, 3));
 	stage_draw(&stage, 7);
-	assert(stage.shown_box.rotation == 0 && !box->internal.animator);
+	assert(stage.shown_box.transform.rotation == 0 && !box->internal.animator);
 
 	// 一直重复的动画，由下一次修改结束。
 	Animation forever = ANIMATION_LINEAR(1);
 	forever.repeat_count = ANIMATION_FOREVER;
 	animation_begin(box, forever);
-	box->rotation = 360;
+	box->transform.rotation = 360;
 	animation_end();
 	stage_draw(&stage, 10);
-	assert(stage_draw(&stage, 1000.25) && is_close(stage.shown_box.rotation, 90, 0.5f));
+	assert(stage_draw(&stage, 1000.25) && is_close(stage.shown_box.transform.rotation, 90, 0.5f));
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->rotation = 0;
+	box->transform.rotation = 0;
 	animation_end();
 	stage_draw(&stage, 1000.25);
-	assert(!stage_draw(&stage, 1001.3) && stage.shown_box.rotation == 0);
+	assert(!stage_draw(&stage, 1001.3) && stage.shown_box.transform.rotation == 0);
 
 	// 等待期间不需要每帧更新。
 	Animation delayed = ANIMATION_LINEAR(1);
@@ -350,12 +350,12 @@ static void test_animation_first_display(void) {
 	View *box = &stage.box;
 	stage.root.alignment_x = 0.5f;
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->rotation = 360;
+	box->transform.rotation = 360;
 	animation_end();
 	stage_draw(&stage, 1);
 	stage_draw(&stage, 1.25);
 	assert(stage.shown_box.x == 350 && stage.shown_box.width == 100 && stage.shown_box.opacity == 1);
-	assert(is_close(stage.shown_box.rotation, 90, 0.5f) && stage.shown_inner.opacity == 1);
+	assert(is_close(stage.shown_box.transform.rotation, 90, 0.5f) && stage.shown_inner.opacity == 1);
 	stage_destroy(&stage);
 	printf("PASS: %s\n", __func__);
 }
@@ -370,12 +370,12 @@ static void test_implicit_animation(void) {
 	assert(!stage_draw(&stage, 0) && stage.shown_box.opacity == 1); // 第一次显示时没有动画
 	box->opacity = 0;
 	box->width = 200;
-	stage.inner.rotation = 90; // 子视图也有效
+	stage.inner.transform.rotation = 90; // 子视图也有效
 	stage_draw(&stage, 1);
 	assert(stage.shown_box.opacity == 1 && stage.shown_box.width == 100);
 	stage_draw(&stage, 1.5);
 	assert(is_close(stage.shown_box.opacity, 0.5f, 1e-3f) && is_close(stage.shown_box.width, 150, 0.01f));
-	assert(is_close(stage.shown_inner.rotation, 45, 0.01f));
+	assert(is_close(stage.shown_inner.transform.rotation, 45, 0.01f));
 	stage_draw(&stage, 3);
 	// 窗口大小改变时直接跟随。
 	box->opacity = 1;

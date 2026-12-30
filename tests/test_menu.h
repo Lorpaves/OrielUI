@@ -365,10 +365,10 @@ static void test_menu_lookup(void) {
 	view_add_subview(&inner, &leaf);
 	view_layout(root);
 	scroll_view_scroll_to(&scroll, 0, 30);
-	leaf.rotation = 90;
+	leaf.transform.rotation = 90;
 	SDL_FPoint point = {leaf.x + 5, leaf.y + 12}, there = view_convert_to_root(&leaf, point), back = view_convert_from_root(&leaf, there);
 	assert(is_close(back.x, point.x, 0.01f) && is_close(back.y, point.y, 0.01f) && is_close(there.x, leaf.x + 28, 0.01f) && is_close(there.y, leaf.y + 5 - 30, 0.01f));
-	leaf.rotation = 0;
+	leaf.transform.rotation = 0;
 	static const ViewResponder chooses_menu = {.menu_for_location = choose_menu};
 	leaf.responder = &chooses_menu;
 	menu_right_click(root, leaf.x + 10, leaf.y - 30 + 35);

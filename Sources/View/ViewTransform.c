@@ -1,19 +1,12 @@
 #include "ViewInternal.h"
 
-static TransformParts get_parts(const View *v) {
-	return (TransformParts){
-		.scale_x = v->scale_x, .scale_y = v->scale_y, .rotation_x = v->rotation_x, .rotation_y = v->rotation_y, .rotation = v->rotation,
-		.translation = v->translation, .perspective = v->perspective
-	};
-}
-
 bool view_has_transform(const View *v) {
-	return v->scale_x != 1 || v->scale_y != 1 || SDL_fmodf(v->rotation, 360) != 0 || SDL_fmodf(v->rotation_x, 360) != 0 || SDL_fmodf(v->rotation_y, 360) != 0;
+	const Transform *t = &v->transform;
+	return t->scale_x != 1 || t->scale_y != 1 || SDL_fmodf(t->rotation, 360) != 0 || SDL_fmodf(t->rotation_x, 360) != 0 || SDL_fmodf(t->rotation_y, 360) != 0;
 }
 
-Transform view_get_transform(const View *v) {
-	TransformParts parts = get_parts(v);
-	return transform_make(&parts);
+TransformMatrix view_get_matrix(const View *v) {
+	return transform_get_matrix(&v->transform);
 }
 
 SDL_FPoint view_get_anchor(const View *v) {
@@ -21,9 +14,7 @@ SDL_FPoint view_get_anchor(const View *v) {
 }
 
 bool view_shows_nothing(const View *v) {
-	if (v->double_sided || !view_has_transform(v)) return false;
-	TransformParts parts = get_parts(v);
-	return transform_faces_away(&parts);
+	return !v->double_sided && view_has_transform(v) && transform_faces_away(&v->transform);
 }
 
 // MARK: ---坐标---
@@ -34,34 +25,34 @@ SDL_FPoint view_to_local_delta(const View *view, SDL_FPoint delta) {
 	const View *v = animation_get_shown(view, &shown);
 	if (!view_has_transform(v)) return delta;
 	// 有透视时各处不同，以锚点处为准。
-	Transform transform = view_get_transform(v);
-	SDL_FPoint moved = transform.translation, result;
-	transform.x = (SDL_FPoint){transform.x.x - moved.x * transform.tilt_x, transform.x.y - moved.y * transform.tilt_x};
-	transform.y = (SDL_FPoint){transform.y.x - moved.x * transform.tilt_y, transform.y.y - moved.y * transform.tilt_y};
-	transform.translation = (SDL_FPoint){0};
-	transform.tilt_x = transform.tilt_y = 0;
-	return transform_invert(&transform, delta, &result) ? result : delta;
+	TransformMatrix matrix = view_get_matrix(v);
+	SDL_FPoint moved = matrix.translation, result;
+	matrix.x = (SDL_FPoint){matrix.x.x - moved.x * matrix.tilt_x, matrix.x.y - moved.y * matrix.tilt_x};
+	matrix.y = (SDL_FPoint){matrix.y.x - moved.x * matrix.tilt_y, matrix.y.y - moved.y * matrix.tilt_y};
+	matrix.translation = (SDL_FPoint){0};
+	matrix.tilt_x = matrix.tilt_y = 0;
+	return transform_invert(&matrix, delta, &result) ? result : delta;
 }
 
 SDL_FPoint view_to_local(const View *view, SDL_FPoint point) {
 	// 动画途中以看到的位置为准，再换算成视图中的坐标。
 	View shown;
 	const View *v = animation_get_shown(view, &shown);
-	SDL_FPoint local = {point.x - v->translation.x, point.y - v->translation.y};
+	SDL_FPoint local = {point.x - v->transform.translation.x, point.y - v->transform.translation.y};
 	if (view_has_transform(v)) {
 		SDL_FPoint anchor = view_get_anchor(v);
-		Transform transform = view_get_transform(v);
-		if (!transform_invert(&transform, (SDL_FPoint){point.x - anchor.x, point.y - anchor.y}, &local)) return nowhere;
+		TransformMatrix matrix = view_get_matrix(v);
+		if (!transform_invert(&matrix, (SDL_FPoint){point.x - anchor.x, point.y - anchor.y}, &local)) return nowhere;
 		local = (SDL_FPoint){anchor.x + local.x, anchor.y + local.y};
 	}
 	return (SDL_FPoint){local.x + view->x - v->x, local.y + view->y - v->y};
 }
 
 SDL_FPoint view_to_parent(const View *view, SDL_FPoint point) {
-	if (!view_has_transform(view)) return (SDL_FPoint){point.x + view->translation.x, point.y + view->translation.y};
+	if (!view_has_transform(view)) return (SDL_FPoint){point.x + view->transform.translation.x, point.y + view->transform.translation.y};
 	SDL_FPoint anchor = view_get_anchor(view);
-	Transform transform = view_get_transform(view);
-	transform_apply(&transform, (SDL_FPoint){point.x - anchor.x, point.y - anchor.y}, &point);
+	TransformMatrix matrix = view_get_matrix(view);
+	transform_apply(&matrix, (SDL_FPoint){point.x - anchor.x, point.y - anchor.y}, &point);
 	return (SDL_FPoint){anchor.x + point.x, anchor.y + point.y};
 }
 

@@ -621,7 +621,7 @@ typedef struct ScaledText {
 static void scale_run(void *context, const TextRun *run, SDL_FRect rect) {
 	const ScaledText *text = context;
 	const View *box = &text->base;
-	float x = box->x + box->width / 2 - text->view->x, y = box->y + box->height / 2 - text->view->y, ratio = box->scale_x;
+	float x = box->x + box->width / 2 - text->view->x, y = box->y + box->height / 2 - text->view->y, ratio = box->transform.scale_x;
 	text->block->on_run(text->block->context, run, (SDL_FRect){
 		x + (rect.x - x) * ratio, y + (rect.y - y) * ratio, rect.w * ratio, rect.h * ratio
 	});
@@ -637,7 +637,7 @@ static bool SDLCALL draw_scaled(const View *box, ViewDrawContext *ctx) {
 	// 渐变相对于视图，换算到缩放之前。
 	float x = box->x + box->width / 2, y = box->y + box->height / 2;
 	SDL_FRect *shown = &block.gradient_area;
-	*shown = (SDL_FRect){x + (shown->x - x) / box->scale_x, y + (shown->y - y) / box->scale_y, shown->w / box->scale_x, shown->h / box->scale_y};
+	*shown = (SDL_FRect){x + (shown->x - x) / box->transform.scale_x, y + (shown->y - y) / box->transform.scale_y, shown->w / box->transform.scale_x, shown->h / box->transform.scale_y};
 	return draw_lines(&block, text->view, box, ctx);
 }
 
@@ -669,7 +669,7 @@ bool text_block_draw(const TextBlock *block, const View *view, ViewDrawContext *
 	box->y = view->y + view->padding.top + (height - box->height) / 2;
 	box->alignment_x = view->alignment_x;
 	box->alignment_y = view->alignment_y;
-	box->scale_x = box->scale_y = ratio;
+	box->transform.scale_x = box->transform.scale_y = ratio;
 	static const ViewClass scaled_class = {.draw_content = draw_scaled};
 	box->view_class = &scaled_class;
 	return view_draw_tree(box, ctx);

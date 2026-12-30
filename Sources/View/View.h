@@ -43,7 +43,7 @@ struct ViewDrawContext {
 	bool transformed; // 位于旋转或缩放过的视图之内
 	bool dark;        // 当前视图为深色外观，用 color_resolve 换算动态颜色。view_draw_* 会自动处理
 	Uint32 mask;    // 圆角裁剪，指向 RenderList.clips，0 表示没有
-	Transform to_window; // 现在的坐标怎样换算到窗口中的物理像素。旋转和缩放过的视图中，毛玻璃按它取景
+	TransformMatrix to_window; // 现在的坐标怎样换算到窗口中的物理像素。旋转和缩放过的视图中，毛玻璃按它取景
 };
 
 typedef enum SizingRule {
@@ -169,16 +169,10 @@ typedef struct View {
 	float blur_radius;
 
 	// MARK: ---变换---
-	// 包括全部子视图，只影响显示和点击的位置，不影响布局。与 CALayer 的 transform 相同，以 anchor_point 为原点，
-	// 先缩放，再依次绕 x、y、z 轴旋转，最后平移。里面的视图不会超出这个平面，也不会互相穿过。
-	SDL_FPoint anchor_point; // 相对于视图的大小，(0, 0) 为左上角，view_init 默认设为中心 (0.5, 0.5)。改变它不会移动视图
-	float scale_x, scale_y;  // view_init 默认设为 1，负数为镜像
-	float rotation;          // 顺时针角度，即绕 z 轴
-	float rotation_x, rotation_y; // 绕横轴和竖轴的角度。为正时分别为下边和左边靠近观看者
-	SDL_FPoint translation;  // 只有平移时，与直接改变位置一样清晰，不需要多画
-	// 观看者到视图的距离，近大远小，越小越明显，一般为 300–1000。相当于 transform.m34 为 -1 / perspective。
-	// 默认为 0，没有透视，绕 x、y 轴旋转时只是变窄。
-	float perspective;
+	// 旋转、缩放、平移和透视，与 CALayer 的 transform 相同，见 Transform.h，如 card->transform.rotation = 45。
+	// 包括全部子视图，只影响显示和点击的位置，不影响布局。里面的视图不会超出这个平面，也不会互相穿过。
+	Transform transform;
+	SDL_FPoint anchor_point; // 变换的原点，相对于视图的大小，(0, 0) 为左上角，view_init 默认设为中心 (0.5, 0.5)。改变它不会移动视图
 	bool double_sided;       // 背对着观看者时是否显示，view_init 默认开启。做成有两面的卡片时，两面都关闭
 
 	// MARK: ---动画---

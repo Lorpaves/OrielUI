@@ -120,7 +120,7 @@ static struct { bool drawn; Gradient mask; float opacity; SDL_Rect clip; } shown
 static bool SDLCALL record_mask(const View *view, ViewDrawContext *ctx) {
 	shown_mask.drawn = true;
 	shown_mask.mask = view->mask_gradient ? *view->mask_gradient : (Gradient){0};
-	shown_mask.opacity = view->rotation; // 用来检查另一个动画
+	shown_mask.opacity = view->transform.rotation; // 用来检查另一个动画
 	shown_mask.clip = ctx->clip;
 	return true;
 }
@@ -149,7 +149,7 @@ static void test_mask_animation(void) {
 
 	// 另一个动画进行到一半时，从没有遮罩到有：从全部不透明开始，方向直接到位，不影响正在进行的。
 	animation_begin(&root, ANIMATION_LINEAR(2));
-	box.rotation = 80;
+	box.transform.rotation = 80;
 	animation_end();
 	mask_draw(&root, r, 1);
 	mask_draw(&root, r, 1.5);

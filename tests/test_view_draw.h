@@ -661,7 +661,7 @@ static void test_view_transform(void) {
 	init_box(&inner, 10, 10);
 	view_add_subview(&root, &box);
 	view_add_subview(&box, &inner);
-	box.rotation = 90;
+	box.transform.rotation = 90;
 	view_layout(&root);
 
 	// 布局不受影响，绘制时先画到离屏纹理，再贴到旋转后的位置。
@@ -677,25 +677,25 @@ static void test_view_transform(void) {
 
 	// 放大时提高精细程度，缩小时降低，略微放大时不变。
 	const float scales[][2] = {{1.1f, 1}, {1.5f, 2}, {2, 2}, {3, 4}, {10, 4}, {0.7f, 1}, {0.5f, 0.5f}, {-2, 2}};
-	box.rotation = 0;
+	box.transform.rotation = 0;
 	for (size_t i = 0; i < SDL_arraysize(scales); i++) {
-		box.scale_x = box.scale_y = scales[i][0];
+		box.transform.scale_x = box.transform.scale_y = scales[i][0];
 		ok = view_prepare_draw(&root, &r);
 		assert(ok && r.list.group_count == 1 && r.list.groups[0].scale == scales[i][1]);
 	}
 	// 缩放为 0 时不显示，整圈的旋转等于没有变换。
-	box.scale_x = 0;
+	box.transform.scale_x = 0;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.view_count == 1 && !r.list.group_count);
-	box.scale_x = box.scale_y = 1;
-	box.rotation = 720;
+	box.transform.scale_x = box.transform.scale_y = 1;
+	box.transform.rotation = 720;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.view_count == 3 && !r.list.group_count);
 
 	// 内外两层的变换依次叠加，透明度只应用一次。
-	box.rotation = 30;
+	box.transform.rotation = 30;
 	box.opacity = 0.5f;
-	inner.scale_x = inner.scale_y = 2;
+	inner.transform.scale_x = inner.transform.scale_y = 2;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.list.group_count == 2 && r.list.groups[1].parent == 1 && r.list.groups[1].in_transform);
 	assert(r.list.groups[0].opacity == 0.5f && r.list.groups[1].opacity == 1);
@@ -705,8 +705,8 @@ static void test_view_transform(void) {
 	// 位置换算与绘制互逆。
 	SDL_FPoint point = view_to_local(&box, (SDL_FPoint){100, 80});
 	assert(is_close(point.x, 100, 0.001f) && is_close(point.y, 80, 0.001f));
-	box.rotation = 90;
-	box.scale_x = 2;
+	box.transform.rotation = 90;
+	box.transform.scale_x = 2;
 	point = view_to_local(&box, (SDL_FPoint){100, 180}); // 中心下方 100，对应右边 50
 	assert(is_close(point.x, 150, 0.001f) && is_close(point.y, 80, 0.001f));
 	renderer_deinit(&r);
@@ -730,12 +730,12 @@ static void test_scroll_transform(void) {
 	// 放大 2 倍后占据 (50, 50) 到 (250, 250)，内容仍然紧跟手指，移动一半的距离。
 	ScrollGesture wheel = {.phase = SCROLL_PHASE_WHEEL, .x = 60, .y = 60, .dy = 40, .time = 1};
 	assert(!view_send_scroll(&root, &wheel));
-	scroll.base.scale_x = scroll.base.scale_y = 2;
+	scroll.base.transform.scale_x = scroll.base.transform.scale_y = 2;
 	assert(view_send_scroll(&root, &wheel) && scroll.y.position == 20);
 
 	// 顺时针转 90 度后，内容的下方朝左，需要向左滚动。
-	scroll.base.scale_x = scroll.base.scale_y = 1;
-	scroll.base.rotation = 90;
+	scroll.base.transform.scale_x = scroll.base.transform.scale_y = 1;
+	scroll.base.transform.rotation = 90;
 	scroll_view_scroll_to(&scroll, 0, 100);
 	wheel = (ScrollGesture){.phase = SCROLL_PHASE_WHEEL, .x = 150, .y = 150, .dx = -30, .time = 2};
 	assert(view_send_scroll(&root, &wheel) && is_close(scroll.y.position, 130, 0.001f));
@@ -751,7 +751,7 @@ static void test_scroll_transform(void) {
 	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, 195, 110);
 	assert(!scroll.y.hovered);
 	// 隐藏后不再响应。
-	scroll.base.scale_x = 0;
+	scroll.base.transform.scale_x = 0;
 	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, 190, 195);
 	assert(!scroll.y.hovered);
 	printf("PASS: %s\n", __func__);
@@ -990,10 +990,10 @@ static void test_button_click(void) {
 	assert(clicks == 0 && !button.pressed && press_and_release(&root, &clicks, inside, NULL, 0) == 1);
 
 	// 顺时针转 90 度后占据 (130, 70) 到 (170, 170)。
-	button.base.rotation = 90;
+	button.base.transform.rotation = 90;
 	assert(press_and_release(&root, &clicks, (SDL_FPoint){150, 75}, NULL, 0) == 1);
 	assert(press_and_release(&root, &clicks, (SDL_FPoint){105, 120}, NULL, 0) == 0);
-	button.base.rotation = 0;
+	button.base.transform.rotation = 0;
 
 	// 按钮里的按钮只触发里面的。
 	int inner_clicks = 0;
@@ -1235,7 +1235,7 @@ static void test_button_keys(void) {
 	// 关闭或隐藏后不响应。
 	button.enabled = false;
 	assert(!send_key(&root, SDLK_SPACE, 0, false) && clicks == 3);
-	confirm.base.scale_x = 0;
+	confirm.base.transform.scale_x = 0;
 	assert(!send_key(&root, SDLK_RETURN, 0, false) && defaults == 2);
 
 	// 回调里可以释放按钮自己。

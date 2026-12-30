@@ -544,8 +544,8 @@ static void set_effects(EffectDemo *demo) {
 	};
 	for (int i = 0; i < EFFECT_ICONS; i++) demo->icon_shapes[i].base.shadow = shadow;
 	for (int i = 0; i < EFFECT_PHOTOS; i++) demo->photo_images[i].base.shadow = shadow;
-	demo->photo_images[2].base.rotation = changed ? 60 : 0;
-	demo->wheel.rotation = changed ? 180 : 0;
+	demo->photo_images[2].base.transform.rotation = changed ? 60 : 0;
+	demo->wheel.transform.rotation = changed ? 180 : 0;
 	demo->title.text_gradient = &title_gradients[changed];
 	demo->ring.stroke_gradient = &ring_gradients[changed];
 	demo->ring.stroke.trim_end = changed ? 0.88f : 0.6f;
@@ -835,7 +835,7 @@ static void show_glass(GlassDemo *demo, bool menu, bool gallery, bool liquid) {
 	view_set_needs_layout(&demo->stage);
 	*demo->layout_dirty = true;
 	demo->menu.opacity = menu;
-	demo->menu.scale_x = demo->menu.scale_y = menu ? 1 : 0.85f;
+	demo->menu.transform.scale_x = demo->menu.transform.scale_y = menu ? 1 : 0.85f;
 	demo->gallery.opacity = gallery;
 }
 
@@ -1350,7 +1350,7 @@ static void SDLCALL move_ball(Button *button) {
 	demo->stage.alignment_x = demo->moved ? 1 : 0;
 	demo->ball.width = demo->moved ? 120 : 56;
 	demo->ball.background = background_color(demo->moved ? (SDL_Color){255, 149, 0, 255} : (SDL_Color){0, 122, 255, 255});
-	demo->ball.rotation = demo->moved ? 180 : 0;
+	demo->ball.transform.rotation = demo->moved ? 180 : 0;
 	float radius = demo->moved ? 28 : 14;
 	demo->ball.corner_radius = (CornerRadii){radius, radius, radius, radius};
 	animation_end();
@@ -1507,7 +1507,7 @@ static AnimationDemo *create_animation(View *root, bool *layout_dirty) {
 	Animation forever = ANIMATION_LINEAR(1.2f);
 	forever.repeat_count = ANIMATION_FOREVER;
 	animation_begin(spinner, forever);
-	spinner->rotation = 360;
+	spinner->transform.rotation = 360;
 	animation_end();
 
 	view_init(&demo->media);
@@ -1550,8 +1550,8 @@ static void SDLCALL toggle_shadows(Button *button) {
 // 恢复方向键造成的旋转和缩放。
 static void SDLCALL reset_card(Button *button) {
 	View *card = button->base.parent->parent;
-	card->rotation = 0;
-	card->scale_x = card->scale_y = 1;
+	card->transform.rotation = 0;
+	card->transform.scale_x = card->transform.scale_y = 1;
 }
 
 int render_demo(DemoMode mode, const char *argument) {
@@ -1701,9 +1701,9 @@ int render_demo(DemoMode mode, const char *argument) {
 			// 左右键旋转，上下键缩放。只影响显示，不需要重新布局。
 			if (e.type == SDL_EVENT_KEY_DOWN) {
 				SDL_Keycode key = e.key.key;
-				if (key == SDLK_LEFT || key == SDLK_RIGHT) card.rotation += key == SDLK_RIGHT ? 5 : -5;
+				if (key == SDLK_LEFT || key == SDLK_RIGHT) card.transform.rotation += key == SDLK_RIGHT ? 5 : -5;
 				if (key == SDLK_UP || key == SDLK_DOWN)
-					card.scale_x = card.scale_y = SDL_clamp(card.scale_x * (key == SDLK_UP ? 1.05f : 1 / 1.05f), 0.2f, 4.0f);
+					card.transform.scale_x = card.transform.scale_y = SDL_clamp(card.transform.scale_x * (key == SDLK_UP ? 1.05f : 1 / 1.05f), 0.2f, 4.0f);
 				content_dirty |= key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_UP || key == SDLK_DOWN;
 			}
 		}

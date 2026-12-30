@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner
 ```
 
 ## 目录
@@ -88,7 +88,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |
 | `SystemColor` | 随浅色、深色外观变化的颜色，与 `NSColor` 相同 |
 | `BlendMode` | 与后面的画面混合的方式 |
-| `Transform` | 平面在三维空间中旋转之后的位置，与 `CATransform3D` 相同。只有计算 |
+| `Transform` | 旋转、缩放、平移和透视，以及合成的矩阵，与 `CATransform3D` 相同。只有计算 |
 | `Path` | 直线和曲线组成的图形，可以读取 SVG 的路径 |
 | `ImageLoader` | 读取图片文件 |
 | `ImageSlices` | 图片的九宫格和平铺 |

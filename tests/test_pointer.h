@@ -88,9 +88,9 @@ static void test_view_click(void) {
 	assert(last_click.count == 2 && last_click.clicks == 2);
 
 	// 位置换算到视图旋转之前的坐标。
-	inner.rotation = 90;
+	inner.transform.rotation = 90;
 	assert(click_view(&root, 40, 10) == &inner && is_close(last_click.x, 10, 0.01f) && is_close(last_click.y, 10, 0.01f));
-	inner.rotation = 0;
+	inner.transform.rotation = 0;
 
 	// 按下之后视图移除或销毁，都不再调用。里面可以销毁自己。
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 10, 10);

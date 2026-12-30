@@ -35,7 +35,7 @@ void view_init(View *view) {
 	if (!view) { return; }
 	*view = (View){
 		.opacity = 1.0f,
-		.scale_x = 1.0f, .scale_y = 1.0f, .anchor_point = {0.5f, 0.5f}, .double_sided = true,
+		.transform = TRANSFORM_IDENTITY, .anchor_point = {0.5f, 0.5f}, .double_sided = true,
 		.shows_focus_ring = true, .user_interaction_enabled = true,
 		.transition = TRANSITION_OPACITY
 	};
@@ -257,7 +257,7 @@ bool view_contains(const View *view, SDL_FPoint point) {
 }
 
 bool view_is_hidden(const View *view) {
-	return view->hidden || view->scale_x == 0 || view->scale_y == 0 || view->omitted;
+	return view->hidden || view->transform.scale_x == 0 || view->transform.scale_y == 0 || view->omitted;
 }
 
 View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point) {

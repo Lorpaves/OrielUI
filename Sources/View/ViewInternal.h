@@ -7,7 +7,7 @@ const ViewClass *view_get_class(const View *view); // 没有设置 view_class �
 
 // MARK: ---变换---
 bool view_has_transform(const View *view);          // 旋转或缩放过，不包括平移
-Transform view_get_transform(const View *view);     // 包括平移，相对于 view_get_anchor
+TransformMatrix view_get_matrix(const View *view);     // 包括平移，相对于 view_get_anchor
 SDL_FPoint view_get_anchor(const View *view);       // 与 view 的 x、y 使用同一坐标
 bool view_shows_nothing(const View *view);          // 背对着观看者，不显示也不响应点击
 SDL_FPoint view_to_parent(const View *view, SDL_FPoint point); // 与 view_to_local 相反

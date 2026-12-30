@@ -228,7 +228,7 @@ static void test_glass(void) {
 	assert(capture[0].uv.x == 50 && capture[0].uv.y == 40 && capture[2].uv.x == 110 && capture[2].uv.y == 70);
 
 	// 旋转后按旋转之后的位置取景，外层的组都要等后面画好。
-	panel.rotation = 90;
+	panel.transform.rotation = 90;
 	root.opacity = 0.5f;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.list.glass_count == 1 && r.list.group_count == 2 && r.list.groups[0].has_glass && r.list.groups[1].has_glass);
@@ -239,7 +239,7 @@ static void test_glass(void) {
 
 	// 在画面以外时不需要模糊。
 	root.opacity = 1;
-	panel.rotation = 0;
+	panel.transform.rotation = 0;
 	panel.y = child.y = -100;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && !r.list.glass_count);
@@ -502,7 +502,7 @@ static void test_glass_button(void) {
 	liquid = &r.list.glasses[0].liquid;
 	assert(ok && liquid->pressed == 1 && is_close(liquid->rects[0][2], 102.5f, 0.02f) && is_close(liquid->press[0][3], -GLASS_PRESS_SHADE, 1e-3f));
 	assert(is_close(liquid->press[0][0], view->x + 30, 0.01f) && r.list.group_count == 1 && r.list.groups[0].transformed); // 文字一起放大
-	assert(view->scale_x == 1 && view->width == 100);
+	assert(view->transform.scale_x == 1 && view->width == 100);
 	send_button(&root, view->x + 30, view->y + 20, false);
 	for (int i = 0; i < 120; i++) {
 		view_update(&root, now += SDL_NS_PER_SECOND / 60, &next);
@@ -729,7 +729,7 @@ static void test_blend_mode(void) {
 	assert(behind->is_blend && behind->region.w == 40 && behind->region.h == 30 && SDL_RectsEqual(&behind->region, &group->bounds));
 	// 外层半透明时，外层的组需要等后面的画面画好。
 	root.opacity = 0.5f;
-	box.rotation = 30;
+	box.transform.rotation = 30;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.list.group_count == 3 && r.list.groups[0].has_glass && r.list.groups[1].blend_mode && r.list.groups[2].transformed);
 	box.blend_mode = BLEND_MODE_NORMAL;
@@ -780,7 +780,7 @@ static void test_glass_effect_view(void) {
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.list.glasses[1].liquid.smoothness == 12 && r.list.glasses[1].bounds.w > 86);
 	// 旋转过的单独画。
-	glasses[1].base.rotation = 10;
+	glasses[1].base.transform.rotation = 10;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.list.glass_count == 3);
 	glasses[1].base.hidden = true;

@@ -3,7 +3,7 @@
 
 enum {
 	STAGE_WIDTH = 440, STAGE_HEIGHT = 420, SLOWDOWN = 10,
-	MAX_BOXES = 80, MAX_LABELS = 48, MAX_BUTTONS = 16, MAX_GLASSES = 8, MAX_CONTROLS = 3, MAX_IMAGES = 8, MAX_PLACED = 160,
+	MAX_BOXES = 80, MAX_LABELS = 48, MAX_BUTTONS = 16, MAX_GLASSES = 8, MAX_CONTROLS = 3, MAX_IMAGES = 8, MAX_SHAPES = 4, MAX_PLACED = 160,
 	GRID_ITEM_COUNT = 3000, MAX_GRID_ITEMS = GRID_ITEM_COUNT + 200
 };
 
@@ -27,6 +27,8 @@ struct ReviewDemo {
 	Button buttons[MAX_BUTTONS];
 	GlassEffectView glasses[MAX_GLASSES];
 	Image images[MAX_IMAGES];
+	Shape shapes[MAX_SHAPES];
+	Path *paths[MAX_SHAPES]; // 由 shapes 借用
 	TextField fields[2];
 	TableView table;
 	ScrollView scroll;
@@ -845,7 +847,7 @@ static void SDLCALL tap_row(GestureRecognizer *tap) {
 // 指针经过时略微放大，离开后恢复。
 static void set_lifted(View *view, bool hovering) {
 	animation_begin(view, ANIMATION_SPRING(0.3f, 0.25f));
-	view->scale_x = view->scale_y = hovering ? 1.06f : 1;
+	view->transform.scale_x = view->transform.scale_y = hovering ? 1.06f : 1;
 	view->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = hovering ? 18 : 6, .offset_y = hovering ? 8 : 2, .opacity = hovering ? 0.3f : 0.15f};
 	animation_end();
 }
@@ -866,7 +868,7 @@ static void create_pointer(ReviewDemo *review) {
 		view_add_tap_gesture(card, tap_card);
 		view_add_hover_gesture(card, lift_card);
 		card->cursor = i == 1 ? SDL_SYSTEM_CURSOR_POINTER : SDL_SYSTEM_CURSOR_DEFAULT;
-		card->rotation = i == 2 ? 12 : 0;
+		card->transform.rotation = i == 2 ? 12 : 0;
 		set_lifted(card, false);
 		card->spacing = 10;
 		view_add_subview(card, &create_text(review, names[i], 16, (SDL_Color){255, 255, 255, 255})->base);
@@ -1268,8 +1270,8 @@ static void SDLCALL flip_card(GestureRecognizer *tap) {
 	ReviewDemo *review = tap->userdata;
 	review->changed = !review->changed;
 	animation_begin(&review->stage, ANIMATION_SPRING(0.7f, 0.25f));
-	review->boxes[FLIP_FRONT].rotation_y = review->changed ? 180 : 0;
-	review->boxes[FLIP_BACK].rotation_y = review->changed ? 360 : 180;
+	review->boxes[FLIP_FRONT].transform.rotation_y = review->changed ? 180 : 0;
+	review->boxes[FLIP_BACK].transform.rotation_y = review->changed ? 360 : 180;
 	animation_end();
 }
 
@@ -1278,8 +1280,8 @@ static void SDLCALL tilt_card(GestureRecognizer *hover) {
 	View *card = hover->view;
 	bool inside = hover->state != GESTURE_ENDED;
 	animation_begin(card, ANIMATION_SPRING(0.35f, 0.1f));
-	card->rotation_y = inside ? ((hover->location.x - card->x) / card->width - 0.5f) * 40 : 0;
-	card->rotation_x = inside ? (0.5f - (hover->location.y - card->y) / card->height) * 40 : 0;
+	card->transform.rotation_y = inside ? ((hover->location.x - card->x) / card->width - 0.5f) * 40 : 0;
+	card->transform.rotation_x = inside ? (0.5f - (hover->location.y - card->y) / card->height) * 40 : 0;
 	animation_end();
 }
 
@@ -1287,9 +1289,9 @@ static void SDLCALL turn_anchors(Button *button) {
 	ReviewDemo *review = button->userdata;
 	review->step = !review->step;
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
-	for (int i = 0; i < 3; i++) review->boxes[ANCHOR_BOX + i].rotation = review->step ? 30 : 0;
+	for (int i = 0; i < 3; i++) review->boxes[ANCHOR_BOX + i].transform.rotation = review->step ? 30 : 0;
 	View *moved = &review->boxes[ANCHOR_BOX + 3];
-	moved->translation = review->step ? (SDL_FPoint){0, -40} : (SDL_FPoint){0};
+	moved->transform.translation = review->step ? (SDL_FPoint){0, -40} : (SDL_FPoint){0};
 	animation_end();
 }
 
@@ -1299,7 +1301,7 @@ static void SDLCALL cycle_perspective(Button *button) {
 	ReviewDemo *review = button->userdata;
 	review->clicks = (review->clicks + 1) % 3;
 	animation_begin(&review->stage, ANIMATION_SMOOTH);
-	for (int i = FLIP_FRONT; i <= TILT_CARD; i++) review->boxes[i].perspective = distances[review->clicks];
+	for (int i = FLIP_FRONT; i <= TILT_CARD; i++) review->boxes[i].transform.perspective = distances[review->clicks];
 	animation_end();
 	button->label.text = titles[review->clicks];
 	view_set_needs_layout(&button->base);
@@ -1318,7 +1320,7 @@ static void create_transform(ReviewDemo *review) {
 	}
 	static char *const titles[] = {"正面 ♠", "背面 ♥", "移动指针"};
 	for (int i = 0; i < 3; i++) view_add_subview(card[i], &create_text(review, titles[i], 28, white)->base);
-	card[FLIP_BACK]->rotation_y = 180;
+	card[FLIP_BACK]->transform.rotation_y = 180;
 	card[FLIP_FRONT]->double_sided = card[FLIP_BACK]->double_sided = false;
 	view_add_tap_gesture(card[FLIP_FRONT], flip_card)->userdata = review;
 	view_add_tap_gesture(card[FLIP_BACK], flip_card)->userdata = review;
@@ -1340,6 +1342,112 @@ static void create_transform(ReviewDemo *review) {
 	add_control(review, "慢放：关", toggle_slow);
 	review->clicks = 2; // 从第一种距离开始
 	cycle_perspective(&review->controls[1]);
+}
+
+// MARK: ---17 圆角---
+enum { CORNER_SYSTEM, CORNER_CIRCLE, CORNER_PANEL_HEIGHT = 290 }; // 在 shapes 中的位置，之后两个为实际大小
+
+// 从一条边到另一条边，每个点到这两条边的距离，相对于半径。
+// 前一组由 SwiftUI 的 RoundedRectangle(style: .continuous) 得到，后一组为圆弧。
+static const SDL_FPoint continuous_corner[] = {
+	{1.52866495f, 0}, {1.08849001f, 0}, {0.86840701f, 0}, {0.63149399f, 0.0749114f}, {0.37282401f, 0.16906001f}, {0.16906001f, 0.37282401f},
+	{0.0749114f, 0.63149399f}, {0, 0.86840701f}, {0, 1.08849001f}, {0, 1.52866495f}
+};
+static const SDL_FPoint circular_corner[] = {{1, 0}, {0.44771525f, 0}, {0, 0.44771525f}, {0, 1}};
+
+static void add_rounded_rect(Path *path, SDL_FRect rect, float radius, const SDL_FPoint *corner, int count) {
+	const SDL_FPoint directions[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}}; // 顺时针经过四条边
+	for (int i = 0; i < 4; i++) {
+		SDL_FPoint in = directions[i], out = directions[(i + 1) % 4], points[10];
+		SDL_FPoint tip = {i == 0 || i == 1 ? rect.x + rect.w : rect.x, i == 1 || i == 2 ? rect.y + rect.h : rect.y};
+		for (int k = 0; k < count; k++) {
+			points[k] = (SDL_FPoint){
+				tip.x + (out.x * corner[k].y - in.x * corner[k].x) * radius, tip.y + (out.y * corner[k].y - in.y * corner[k].x) * radius
+			};
+		}
+		if (i) path_line_to(path, points[0].x, points[0].y);
+		else path_move_to(path, points[0].x, points[0].y);
+		for (int k = 1; k + 2 < count; k += 3) path_curve_to(path, points[k].x, points[k].y, points[k + 1].x, points[k + 1].y, points[k + 2].x, points[k + 2].y);
+	}
+	path_close(path);
+}
+
+static void draw_corner(ReviewDemo *review, int index, SDL_FRect rect, float radius) {
+	bool circular = index % 2 == CORNER_CIRCLE;
+	path_clear(review->paths[index]);
+	add_rounded_rect(review->paths[index], rect, radius, circular ? circular_corner : continuous_corner,
+		circular ? (int)SDL_arraysize(circular_corner) : (int)SDL_arraysize(continuous_corner));
+}
+
+// 放大后移到相差最明显的地方，即圆弧与直边相接处。
+static void show_corner(ReviewDemo *review) {
+	float radius = review->changed ? 1500 : 180;
+	SDL_FRect rect = {review->changed ? 220 - radius : 30, review->changed ? 120 : 30, radius * 5, radius * 5};
+	View *own = &review->boxes[1];
+	set_size(own, rect.w, rect.h);
+	own->corner_radius = (CornerRadii){radius, radius, radius, radius};
+	*find_position(review, own) = (SDL_FPoint){rect.x, rect.y};
+	for (int i = CORNER_SYSTEM; i <= CORNER_CIRCLE; i++) {
+		draw_corner(review, i, rect, radius);
+		review->shapes[i].base.hidden = review->step == i + 1;
+	}
+	static char *const lines[] = {"曲线：都显示", "曲线：只看圆弧", "曲线：只看系统"};
+	review->controls[0].label.text = review->changed ? "半径：1500" : "半径：180";
+	review->controls[1].label.text = lines[review->step];
+	for (int i = 0; i < 2; i++) view_set_needs_layout(&review->controls[i].base);
+	request_layout(review);
+}
+
+static void SDLCALL zoom_corner(Button *button) {
+	ReviewDemo *review = button->userdata;
+	review->changed = !review->changed;
+	show_corner(review);
+}
+
+static void SDLCALL cycle_corner_lines(Button *button) {
+	ReviewDemo *review = button->userdata;
+	review->step = (review->step + 1) % 3;
+	show_corner(review);
+}
+
+static void create_corner(ReviewDemo *review) {
+	const SDL_Color own = color_create_dynamic((SDL_Color){190, 198, 212, 255}, (SDL_Color){95, 102, 118, 255});
+	const SDL_Color system = {225, 40, 60, 255}, circle = {20, 110, 240, 255};
+	View *panel = add_box(review, (SDL_FRect){0, 0, STAGE_WIDTH, CORNER_PANEL_HEIGHT}, 0, COLOR_WINDOW_BACKGROUND);
+	panel->clip_to_bounds = true;
+	panel->view_class = &placed_class;
+	View *box = &review->boxes[review->box_count++];
+	view_init(box);
+	box->background = background_color(own);
+	place(review, panel, box, 0, 0);
+	for (int i = 0; i < MAX_SHAPES; i++) {
+		review->paths[i] = path_create();
+		Shape *shape = &review->shapes[i];
+		shape_init(shape, review->paths[i]);
+		bool line = i <= CORNER_CIRCLE;
+		set_size(&shape->base, line ? STAGE_WIDTH : 64, line ? CORNER_PANEL_HEIGHT : 64);
+		shape->fill_color = line ? (SDL_Color){0} : own;
+		if (line) shape->stroke_color = i == CORNER_SYSTEM ? system : circle;
+		if (line) place(review, panel, &shape->base, 0, 0);
+	}
+
+	// 下面为实际大小，半径 20。
+	static char *const names[] = {"系统（红线）", "我们的（灰色）", "普通圆弧（蓝线）"};
+	const SDL_Color colors[] = {system, review->info_color, circle};
+	for (int i = 0; i < 3; i++) {
+		float x = (float)i * 150 + 10;
+		if (i == 1) {
+			add_box(review, (SDL_FRect){x, 306, 64, 64}, 20, own);
+		} else {
+			int index = i ? 2 + CORNER_CIRCLE : 2 + CORNER_SYSTEM;
+			draw_corner(review, index, (SDL_FRect){0, 0, 64, 64}, 20);
+			place(review, &review->stage, &review->shapes[index].base, x, 306);
+		}
+		place(review, &review->stage, &create_text(review, names[i], 13, colors[i])->base, x, 378);
+	}
+	add_control(review, "", zoom_corner);
+	add_control(review, "", cycle_corner_lines);
+	show_corner(review);
 }
 
 // MARK: ---换页---
@@ -1375,8 +1483,17 @@ static const ReviewPage pages[] = {
 	{"filter", "滤镜", "操作：点“大卡片”依次切换，再点卡片里的按钮。",
 		"应看到：卡片连同文字、按钮和阴影一起平滑地变化。下面八个分别只用一种滤镜。", create_filter},
 	{"transform", "三维变换", "操作：点左边的卡片，在右边的卡片上移动指针，再点下面的按钮。",
-		"应看到：翻面时近的一边更大，正反两面不会同时出现。小方块绕各自的位置旋转，灰色是原来的位置。", create_transform}
+		"应看到：翻面时近的一边更大，正反两面不会同时出现。小方块绕各自的位置旋转，灰色是原来的位置。", create_transform},
+	{"corner", "连续圆角", "操作：点“半径”放大到圆弧和直边相接的地方，再点“曲线”单独看一种。",
+		"应看到：灰色的边缘（我们的）离红线（系统）很近，蓝线（普通圆弧）偏得更远。下面三个为实际大小，很难分辨。", create_corner}
 };
+
+static void destroy_paths(ReviewDemo *review) {
+	for (int i = 0; i < MAX_SHAPES; i++) {
+		path_destroy(review->paths[i]);
+		review->paths[i] = NULL;
+	}
+}
 
 static void show_page(ReviewDemo *review, int page) {
 	int count = (int)SDL_arraysize(pages);
@@ -1384,6 +1501,7 @@ static void show_page(ReviewDemo *review, int page) {
 	review->image_count = review->box_count = review->label_count = review->button_count = review->glass_count = review->control_count = review->placed_count = 0;
 	review->container = (GlassEffectContainerView){0};
 	while (review->menu_count) menu_destroy(review->menus[--review->menu_count]);
+	destroy_paths(review);
 	review->root->appearance = APPEARANCE_LIGHT; // 其他页的颜色是按浅色准备的
 	review->info = NULL;
 	review->dark = review->changed = review->translucent = review->slow = false;
@@ -1479,6 +1597,7 @@ ReviewDemo *review_create(View *root, const char *name, bool *layout_dirty) {
 void review_destroy(ReviewDemo *review) {
 	if (!review) return;
 	while (review->menu_count) menu_destroy(review->menus[--review->menu_count]);
+	destroy_paths(review);
 	if (current == review) current = NULL;
 	SDL_free(review); // 其中的视图已经随 root 释放
 }

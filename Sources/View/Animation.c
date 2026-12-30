@@ -231,17 +231,17 @@ static void list_fields(View *view, AnimatableList *list) {
 	add_field(list, (AnimatableField){.number = &view->y, .layout = true});
 	animatable_add_layout_number(list, &view->width);
 	animatable_add_layout_number(list, &view->height);
-	animatable_add_number(list, &view->rotation);
-	animatable_add_number(list, &view->scale_x);
-	animatable_add_number(list, &view->scale_y);
+	animatable_add_number(list, &view->transform.rotation);
+	animatable_add_number(list, &view->transform.scale_x);
+	animatable_add_number(list, &view->transform.scale_y);
 	add_positive(list, &view->opacity);
-	animatable_add_number(list, &view->rotation_x);
-	animatable_add_number(list, &view->rotation_y);
-	animatable_add_number(list, &view->translation.x);
-	animatable_add_number(list, &view->translation.y);
+	animatable_add_number(list, &view->transform.rotation_x);
+	animatable_add_number(list, &view->transform.rotation_y);
+	animatable_add_number(list, &view->transform.translation.x);
+	animatable_add_number(list, &view->transform.translation.y);
 	animatable_add_number(list, &view->anchor_point.x);
 	animatable_add_number(list, &view->anchor_point.y);
-	list->closeness = get_inverse(view->perspective);
+	list->closeness = get_inverse(view->transform.perspective);
 	add_positive(list, &list->closeness);
 	add_positive(list, &view->corner_radius.top_left);
 	add_positive(list, &view->corner_radius.top_right);
@@ -808,8 +808,8 @@ static void get_hidden_offset(const View *view, bool leaving, float *offset) {
 	Uint32 transition = view->transition;
 	if (transition & TRANSITION_OPACITY) offset[FIELD_OPACITY] = -view->opacity;
 	if (transition & TRANSITION_SCALE) {
-		offset[FIELD_SCALE_X] = -view->scale_x;
-		offset[FIELD_SCALE_Y] = -view->scale_y;
+		offset[FIELD_SCALE_X] = -view->transform.scale_x;
+		offset[FIELD_SCALE_Y] = -view->transform.scale_y;
 	}
 	if (transition & TRANSITION_SLIDE) offset[FIELD_X] += leaving ? view->width : -view->width;
 	if (transition & TRANSITION_MOVE_LEFT) offset[FIELD_X] -= view->width;
@@ -1073,8 +1073,8 @@ static void present_view(View *view, SDL_FPoint shift) {
 			}
 			animator->background = view->background;
 			apply_background(view, &list);
-			animator->perspective = view->perspective;
-			view->perspective = get_inverse(list.closeness);
+			animator->perspective = view->transform.perspective;
+			view->transform.perspective = get_inverse(list.closeness);
 			if (list.extras) animator->filter = list.filter;
 			view->x += shift.x;
 			view->y += shift.y;
@@ -1106,7 +1106,7 @@ static void restore_view(View *view) {
 				saved += field->color ? 4 : 1;
 			}
 			view->background = animator->background;
-			view->perspective = animator->perspective;
+			view->transform.perspective = animator->perspective;
 			animator->presented = false;
 		}
 		for (View *child = animator->first_leaving; child; child = child->next_sibling) restore_view(child);
@@ -1167,16 +1167,16 @@ const View *animation_get_shown(const View *view, View *shown) {
 	shown->y = get_shown_value(animator, FIELD_Y, view->y);
 	shown->width = SDL_max(0, get_shown_value(animator, FIELD_WIDTH, view->width));
 	shown->height = SDL_max(0, get_shown_value(animator, FIELD_HEIGHT, view->height));
-	shown->rotation = get_shown_value(animator, FIELD_ROTATION, view->rotation);
-	shown->scale_x = get_shown_value(animator, FIELD_SCALE_X, view->scale_x);
-	shown->scale_y = get_shown_value(animator, FIELD_SCALE_Y, view->scale_y);
-	shown->rotation_x = get_shown_value(animator, FIELD_ROTATION_X, view->rotation_x);
-	shown->rotation_y = get_shown_value(animator, FIELD_ROTATION_Y, view->rotation_y);
-	shown->translation.x = get_shown_value(animator, FIELD_TRANSLATION_X, view->translation.x);
-	shown->translation.y = get_shown_value(animator, FIELD_TRANSLATION_Y, view->translation.y);
+	shown->transform.rotation = get_shown_value(animator, FIELD_ROTATION, view->transform.rotation);
+	shown->transform.scale_x = get_shown_value(animator, FIELD_SCALE_X, view->transform.scale_x);
+	shown->transform.scale_y = get_shown_value(animator, FIELD_SCALE_Y, view->transform.scale_y);
+	shown->transform.rotation_x = get_shown_value(animator, FIELD_ROTATION_X, view->transform.rotation_x);
+	shown->transform.rotation_y = get_shown_value(animator, FIELD_ROTATION_Y, view->transform.rotation_y);
+	shown->transform.translation.x = get_shown_value(animator, FIELD_TRANSLATION_X, view->transform.translation.x);
+	shown->transform.translation.y = get_shown_value(animator, FIELD_TRANSLATION_Y, view->transform.translation.y);
 	shown->anchor_point.x = get_shown_value(animator, FIELD_ANCHOR_X, view->anchor_point.x);
 	shown->anchor_point.y = get_shown_value(animator, FIELD_ANCHOR_Y, view->anchor_point.y);
-	shown->perspective = get_inverse(get_shown_value(animator, FIELD_CLOSENESS, get_inverse(view->perspective)));
+	shown->transform.perspective = get_inverse(get_shown_value(animator, FIELD_CLOSENESS, get_inverse(view->transform.perspective)));
 	return shown;
 }
 

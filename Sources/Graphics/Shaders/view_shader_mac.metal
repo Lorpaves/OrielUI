@@ -70,9 +70,9 @@ float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 	float r = (p.y > 0.0) ? side.y : side.x; // y>0位于下边
 	r = clamp(r, 0.0, min(half_size.x, half_size.y)); // 限制圆角半径
 
-	// 延长起弯区间，尽量保持原圆弧在 45° 处的位置。
+	// 连续圆角，与系统的 kCACornerCurveContinuous 相差不到半径的 0.4%：起弯的区间比普通圆弧长，与直边相接处没有突变。
 	float limit = min(half_size.x, half_size.y);
-	float R = min(1.42f * r, limit);
+	float R = min(1.245f * r, limit);
 	float2 q = abs(p) - (half_size - R);
 
 	// 直边、内部和零半径的直角仍用原来的距离公式。
@@ -80,14 +80,14 @@ float sd_rounded_box(float2 p, float2 half_size, float4 corner_radius) {
 		return min(0.0f, max(q.x, q.y)) + length(max(q, 0.0f)) - R;
 	}
 
-	// 三次超椭圆：q.x³ + q.y³ = R³，与直边相接时曲率为 0。
-	// 空间不足以延长时降低次数，仍经过原圆弧 45° 处的位置，半径等于边长一半时正好是半圆。
-	float n = 1.42f * r > limit ? -1.0f / log2(1.0f - 0.29289f * r / R) : 3.0f;
-	float2 a = n == 3.0f ? q * q : pow(q, n - 1.0f);
+	// 超椭圆：q.xⁿ + q.yⁿ = Rⁿ，n 大于 2 时与直边相接处的曲率为 0。数值按 SwiftUI 的 RoundedRectangle(style: .continuous) 的曲线得到。
+	// 空间不足以延长时降低次数，半径等于边长一半时正好是半圆。
+	float n = 2.0f + 2.53f * (R / r - 1.0f);
+	float2 a = pow(q, n - 1.0f);
 	float L = pow(dot(a, q), 1.0f / n);
 
 	// 用梯度长度校正轮廓附近的距离，让边框和阴影宽度更均匀。
-	float g = length(a) / (n == 3.0f ? L * L : pow(L, n - 1.0f));
+	float g = length(a) / pow(L, n - 1.0f);
 	return (L - R) / mix(1.0f, g, smoothstep(0.0f, R, L));
 }
 

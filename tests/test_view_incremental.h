@@ -194,7 +194,7 @@ static void test_draw_culling(void) {
 		item.x = cases[i].x;
 		child.x = cases[i].child_x;
 		item.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = cases[i].shadow, .opacity = cases[i].shadow > 0};
-		item.scale_x = item.scale_y = cases[i].scale;
+		item.transform.scale_x = item.transform.scale_y = cases[i].scale;
 		bool ok = view_prepare_draw(&root, &r);
 		assert(ok && r.view_count == cases[i].views && r.shadow_count == cases[i].shadows && r.list.group_count == cases[i].groups);
 	}
