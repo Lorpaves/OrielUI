@@ -1,4 +1,5 @@
 #pragma once
+#include "Controls/MainMenu.h"
 #include "test_menu.h"
 
 #ifdef SDL_PLATFORM_APPLE
@@ -88,6 +89,13 @@ static void test_shortcut_matching(void) {
 	add_shortcut(menu, "shift =", SDLK_EQUALS, SDL_KMOD_SHIFT);
 	assert(triggers(&root, SDLK_EQUALS, equals, cmd | shift, "shift ="));
 
+	// 中文输入法的标点。
+	menu_remove_all_items(menu);
+	add_shortcut(menu, ",", SDLK_COMMA, 0);
+	add_shortcut(menu, "[", SDLK_LEFTBRACKET, 0);
+	assert(triggers(&root, 0xff0c, SDL_SCANCODE_COMMA, cmd, ",") && triggers(&root, 0x3010, SDL_SCANCODE_LEFTBRACKET, cmd, "["));
+	assert(triggers(&root, SDLK_COMMA, SDL_SCANCODE_COMMA, cmd, ",") && triggers(&root, 0x3002, SDL_SCANCODE_PERIOD, cmd, NULL));
+
 	// 两项相同时执行第一个可用的。
 	for (int i = 0; i < 6; i++) {
 		static const char *const expected[] = {"first", "second", NULL, "second", NULL, "first"};
@@ -112,7 +120,7 @@ static void test_shortcut_matching(void) {
 	add_shortcut(menu, "outer", SDLK_J, 0);
 	menu_update_count = 0;
 	assert(triggers(&root, SDLK_J, SDL_SCANCODE_J, cmd, "deep") && menu_update_count == 3 && shortcut_menu == grandchild && shortcut_view == &root);
-	assert(triggers(&root, SDLK_Q, SDL_SCANCODE_Q, cmd, NULL) && menu_update_count == 6);
+	assert(triggers(&root, SDLK_U, SDL_SCANCODE_U, cmd, NULL) && menu_update_count == 6);
 	parent->hidden = true;
 	assert(triggers(&root, SDLK_J, SDL_SCANCODE_J, cmd, "deep"));
 	parent->enabled = false;
@@ -179,6 +187,83 @@ static void test_shortcut_order(void) {
 	assert(triggers(&root, SDLK_A, SDL_SCANCODE_A, TEST_COMMAND, NULL));
 	menu_destroy(local);
 	menu_destroy(menu);
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
+static const MenuItem *find_action(const Menu *menu, void (SDLCALL *action)(MenuItem *item)) {
+	for (const MenuItem *item = menu->first_item; item; item = item->next) {
+		if (item->action == action) return item;
+	}
+	return NULL;
+}
+
+static bool has_event(Uint32 type) {
+	SDL_PumpEvents();
+	bool found = SDL_HasEvent(type);
+	SDL_FlushEvent(type);
+	return found;
+}
+
+// 标准的应用菜单和“窗口”菜单。没有菜单栏时，只有自己放进主菜单才有效。
+static void test_standard_menus(void) {
+	View root;
+	view_init(&root);
+	assert(SDL_InitSubSystem(SDL_INIT_EVENTS));
+	SDL_SetAppMetadata("Tester", NULL, NULL);
+	Menu *menu = menu_create(), *file = menu_create(), *application = menu_create_application_menu(record_shortcut, record_shortcut), *windows = menu_create_windows_menu();
+	assert(application->role == MENU_ROLE_APPLICATION && windows->role == MENU_ROLE_WINDOWS);
+	const MenuItem *quit = find_action(application, application_terminate);
+	assert(quit && quit == application->last_item && quit->key_equivalent == SDLK_Q && SDL_strstr(quit->title, "Tester"));
+	assert(application->first_item->action == record_shortcut && SDL_strstr(application->first_item->title, "Tester"));
+#ifdef SDL_PLATFORM_MACOS
+	const MenuItem *others = find_action(application, application_hide_others);
+	assert(find_action(application, application_hide)->key_equivalent == SDLK_H && others->key_equivalent_modifiers & SDL_KMOD_ALT);
+	Menu *plain = menu_create_application_menu(NULL, NULL); // 默认使用系统的“关于”窗口，没有设置
+	assert(plain->first_item->action == application_show_about_panel && !find_action(plain, record_shortcut));
+	menu_destroy(plain);
+#endif
+	const MenuItem *close = find_action(windows, window_perform_close);
+	assert(close && !close->enabled && !find_action(windows, window_toggle_full_screen)->enabled); // 没有窗口
+
+	// 在窗口里弹出时没有“服务”，也不留下连着的分隔线。
+	root.sizing_rule_horizontal = root.sizing_rule_vertical = SIZING_RULE_FIXED;
+	root.width = root.height = 500;
+	view_layout(&root);
+	menu_pop_up(application, &root, (SDL_FPoint){10, 10});
+	bool separated = true;
+	int row_count = 0;
+	for (const View *row = get_menu_scroll(&root, 0)->base.first_child; row; row = row->next_sibling, row_count++) {
+		bool is_line = row->height < 20;
+		assert(!(is_line && separated));
+		separated = is_line;
+	}
+	assert(!separated && row_count >= 4);
+	menu_cancel_tracking();
+
+	menu_add_item(menu, "app", NULL, 0)->submenu = application;
+	menu_add_item(menu, "file", NULL, 0)->submenu = file;
+	menu_add_item(menu, "window", NULL, 0)->submenu = windows;
+	menu_set_main_menu(menu);
+	choice_count = 0;
+	send_shortcut(&root, SDLK_COMMA, SDL_SCANCODE_COMMA, TEST_COMMAND, false);
+	assert(choice_count == 1 && shortcut_menu == application);
+	SDL_FlushEvent(SDL_EVENT_QUIT);
+	send_shortcut(&root, SDLK_Q, SDL_SCANCODE_Q, TEST_COMMAND, false);
+	assert(has_event(SDL_EVENT_QUIT));
+
+	// 应用自己的菜单中已经有“关闭”时，“窗口”菜单中不再重复。
+	assert(!close->hidden);
+	menu_add_item(file, "close", window_perform_close, SDLK_W);
+	windows->needs_update(windows);
+	assert(close->hidden);
+	menu_perform_action(file->first_item, &root); // 没有窗口时什么也不做
+	assert(!has_event(SDL_EVENT_WINDOW_CLOSE_REQUESTED) && !has_event(SDL_EVENT_QUIT));
+	file->first_item->enabled = false;
+	menu_perform_action(file->first_item, &root);
+	menu_destroy(menu);
+	assert(!menu_get_main_menu());
+	SDL_QuitSubSystem(SDL_INIT_EVENTS);
 	view_destroy(&root);
 	printf("PASS: %s\n", __func__);
 }

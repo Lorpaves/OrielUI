@@ -42,8 +42,9 @@ SDL_FPoint touch_get_location(const Touch *touch, const View *view);
 
 // 按下的键，与 UIKey 相同。
 typedef struct KeyPress {
-	SDL_Keycode key;       // 不受修饰键影响，如按住 Shift 按 A 仍为 SDLK_A
-	SDL_Scancode scancode; // 键盘上的位置，与 UIKey 的 keyCode 相同
+	SDL_Keycode key;         // 不受修饰键影响，如按住 Shift 按 A 仍为 SDLK_A。中文输入法的“，”等标点也为键盘上的 SDLK_COMMA
+	SDL_Keycode shifted_key; // 按住 Shift 时这个键输入的字符，如 SDLK_EQUALS 为 SDLK_PLUS
+	SDL_Scancode scancode;   // 键盘上的位置，与 UIKey 的 keyCode 相同
 	SDL_Keymod modifiers;
 	bool repeats; // 按住不放时重复发送
 	Uint64 timestamp;

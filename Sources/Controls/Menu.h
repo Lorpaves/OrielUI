@@ -1,4 +1,5 @@
 #pragma once
+#include "Platform/SystemMenu.h"
 #include "View/View.h"
 
 // 菜单，用法与 NSMenu 相同。设置给视图的 menu 后，点右键就会弹出，也可以用 menu_pop_up 自己弹出：
@@ -10,16 +11,9 @@
 //	item->state = MENU_ITEM_ON;                     // 前面显示对勾
 //	row->menu = menu;
 //
-// 画在窗口以内，放不下时换到另一边，不能超出窗口。比窗口高时，用滚轮、触控板或者停在上下的箭头上滚动。
-//
-// 快捷键在菜单打开时有效。需要随时有效时，把它们放到主菜单中，与 NSApplication 的 mainMenu 相同：
-//
-//	Menu *main_menu = menu_create(), *file = menu_create();
-//	menu_add_item(main_menu, "文件", NULL, 0)->submenu = file;
-//	menu_add_item(file, "新建", create_file, SDLK_N);
-//	menu_set_main_menu(main_menu);
-//
-// 主菜单只负责快捷键，不会显示出来，需要时用 menu_pop_up 弹出。macOS 上 ⌘Q、⌘W、⌘M、⌘H 已经用于系统菜单中的退出、关闭等，不要重复使用。
+// macOS 和 Windows 上显示为系统的菜单，Linux 没有，由自己画在窗口以内，放不下时换到另一边。
+// 在其他系统上查看 Linux 的样子：CVIEW_SYSTEM_MENU=0 ./build/app --review menu
+// 快捷键在菜单打开时有效。需要随时有效，或者显示在 macOS 的菜单栏中时，放到主菜单里，见 MainMenu.h。
 typedef struct MenuItem MenuItem;
 
 typedef enum MenuItemState {
@@ -53,6 +47,7 @@ struct Menu {
 	void (SDLCALL *needs_update)(Menu *menu);
 	void (SDLCALL *did_close)(Menu *menu);    // 与 menuDidClose: 相同，在菜单项的 action 之前调用
 	void *userdata;
+	MenuRole role; // 在主菜单中的用途，由系统补充内容，见 MainMenu.h
 	View *view;    // 在哪个视图上弹出的。由快捷键触发时为第一响应者，没有时为窗口最外层的视图
 	bool is_open;
 };
@@ -71,9 +66,10 @@ void menu_pop_up(Menu *menu, View *view, SDL_FPoint point);
 void menu_cancel_tracking(void); // 立即关闭正在显示的菜单，不执行任何一项
 
 // MARK: ---快捷键---
-// 主菜单，所有窗口共用。menu 仍由调用者持有，销毁时自动取消。传入 NULL 时没有主菜单。
-void menu_set_main_menu(Menu *menu);
-Menu *menu_get_main_menu(void);
 // 与 performKeyEquivalent: 相同，执行快捷键对应的一项，包括子菜单里的。没有对应的，或者已经关闭、隐藏时返回 false。
 // 只在某个视图存在时有效的快捷键，可以在它的 ViewResponder 的 perform_key_equivalent 中调用。
 bool menu_perform_key_equivalent(Menu *menu, View *view, const KeyPress *press);
+// 与 performActionForItemAtIndex: 相同，执行这一项，不需要打开菜单。已经关闭时什么也不做。
+void menu_perform_action(MenuItem *item, View *view);
+// 显示的快捷键，如 ⌘N 或 Ctrl+N，没有时为空。
+void menu_write_shortcut(const MenuItem *item, char *out, size_t size);

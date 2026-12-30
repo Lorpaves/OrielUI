@@ -1,0 +1,144 @@
+#include "MenuSource.h"
+
+static const MainMenuSource *main_source;
+// 最近弹出的菜单。关闭之后仍然保留，选择的一项要回到主循环才执行。
+static struct { Menu *menu; View *view; } popped;
+static const void *chosen; // 可能已经销毁
+static bool chosen_in_popup;
+static Uint32 event_type;
+
+typedef enum MenuEvent {
+	MENU_EVENT_CHOOSE,
+	MENU_EVENT_CLOSE
+} MenuEvent;
+
+// MARK: ---内容---
+bool menu_source_contains(const Menu *menu, const void *target) {
+	if (!menu || menu == target) return menu;
+	for (const MenuItem *item = menu->first_item; item; item = item->next) {
+		if (item == target || (item->submenu && menu_source_contains(item->submenu, target))) return true;
+	}
+	return false;
+}
+
+static bool is_known(const void *target) {
+	return menu_source_contains(popped.menu, target) || (main_source && main_source->contains(target));
+}
+
+void menu_source_fill_item(SystemMenuItem *out, const MenuItem *item) {
+	*out = (SystemMenuItem){
+		.item = item, .title = item->title, .key_equivalent = item->key_equivalent, .modifiers = item->key_equivalent_modifiers,
+		.state = item->state == MENU_ITEM_ON ? 1 : item->state == MENU_ITEM_MIXED ? -1 : 0, .enabled = item->enabled, .hidden = item->hidden,
+		.is_separator = item->is_separator, .submenu = item->submenu, .role = item->submenu ? item->submenu->role : MENU_ROLE_NONE
+	};
+	if (!item->submenu) menu_write_shortcut(item, out->shortcut, sizeof out->shortcut);
+}
+
+static bool get_item(const void *menu, int index, SystemMenuItem *out) {
+	if (!menu) return main_source && main_source->get_item(index, out);
+	if (!is_known(menu)) return false;
+	const MenuItem *item = ((const Menu *)menu)->first_item;
+	while (item && index-- > 0) item = item->next;
+	if (item) menu_source_fill_item(out, item);
+	return item;
+}
+
+static void update(const void *shown) {
+	Menu *menu = shown ? (Menu *)shown : main_source ? main_source->get_menu() : NULL;
+	if (menu && (!shown || is_known(shown)) && menu->needs_update) menu->needs_update(menu);
+}
+
+// MARK: ---事件---
+// 菜单打开时在 SDL_PumpEvents 中，发送一个事件，回到主循环再执行，这时可以增删视图。
+static void push_event(MenuEvent code) {
+	SDL_PushEvent(&(SDL_Event){.user = {.type = event_type, .code = code, .data1 = &event_type}});
+}
+
+static void choose(const void *item) {
+	chosen = item;
+	chosen_in_popup = popped.menu && popped.menu->is_open && menu_source_contains(popped.menu, item);
+	push_event(MENU_EVENT_CHOOSE);
+}
+
+static void close_popup(void) {
+	push_event(MENU_EVENT_CLOSE);
+}
+
+static void tick(void) {
+	SDL_Window **windows = SDL_GetWindows(NULL);
+	for (int i = 0; windows && windows[i]; i++) view_refresh_window(windows[i]);
+	SDL_free(windows);
+}
+
+static void finish_popup(void) {
+	if (!popped.menu || !popped.menu->is_open) return;
+	popped.menu->is_open = false;
+	view_set_needs_display(NULL);
+	if (popped.menu->did_close) popped.menu->did_close(popped.menu);
+}
+
+static bool contains_view(const View *root, const View *target) {
+	if (root == target) return true;
+	for (const View *child = root->first_child; child; child = child->next_sibling) {
+		if (contains_view(child, target)) return true;
+	}
+	return false;
+}
+
+static bool SDLCALL handle_event(View *responder, const SDL_Event *event) {
+	if (!event_type || event->type != event_type || event->user.data1 != &event_type) return false;
+	finish_popup(); // did_close 在 action 之前调用，里面可能销毁菜单
+	if (event->user.code != MENU_EVENT_CHOOSE) return true;
+	MenuItem *item = chosen && is_known(chosen) ? (MenuItem *)chosen : NULL;
+	chosen = NULL;
+	if (!item) return true;
+	const View *root = responder;
+	while (root->parent) root = root->parent;
+	bool exists = chosen_in_popup && contains_view(root, popped.view); // 菜单打开时可能已经移除
+	menu_perform_action(item, exists ? popped.view : responder);
+	return true;
+}
+
+static bool SDLCALL perform_key_equivalent(View *view, const KeyPress *press) {
+	return main_source && main_source->perform_key_equivalent(view, press);
+}
+
+static const SystemMenuSource *get_source(void) {
+	static const SystemMenuSource source = {
+		.update = update, .get_item = get_item, .choose = choose, .begin_tracking = menu_cancel_tracking, .tick = tick, .close = close_popup
+	};
+	if (!event_type) event_type = SDL_RegisterEvents(1);
+	view_set_main_menu_handler(perform_key_equivalent, handle_event);
+	return &source;
+}
+
+// MARK: ---Public---
+bool menu_source_show_main(const MainMenuSource *source, bool shown) {
+	main_source = source;
+	return system_menu_show(shown ? get_source() : NULL) || (get_source(), false);
+}
+
+bool menu_source_pop_up(Menu *menu, View *view, SDL_FPoint point, bool is_context) {
+	// 设置为 0 时总是自己画，用来在 macOS 和 Windows 上检查 Linux 的菜单。
+	if (!SDL_GetHintBoolean("CVIEW_SYSTEM_MENU", true)) return false;
+	SDL_Window *window = view_get_window(view);
+	if (!window) return false;
+	float unit = view_get_window_unit(window);
+	popped.menu = menu;
+	popped.view = view;
+	menu->is_open = true;
+	if (system_menu_pop_up(get_source(), window, menu, (SDL_FPoint){point.x * unit, point.y * unit}, is_context, view_is_dark(view))) return true;
+	menu->is_open = false;
+	popped.menu = NULL;
+	return false;
+}
+
+void menu_source_cancel(void) {
+	if (!popped.menu || !popped.menu->is_open) return;
+	system_menu_cancel();
+	finish_popup();
+}
+
+void menu_source_forget(const Menu *menu) {
+	if (popped.menu == menu) popped.menu = NULL;
+}

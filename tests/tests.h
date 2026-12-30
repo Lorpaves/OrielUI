@@ -27,6 +27,7 @@
 #include "test_gestures.h"
 #include "test_magnification.h"
 #include "test_shortcut.h"
+#include "test_system_menu.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -206,5 +207,7 @@ void test(){
 	test_huge_text();
 	test_shortcut_matching();
 	test_shortcut_order();
+	test_standard_menus();
+	test_system_menu();
 	test_color_capacity();
 }

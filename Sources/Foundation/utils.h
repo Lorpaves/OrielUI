@@ -18,4 +18,7 @@ bool is_whitespce_or_newline(Uint32 cp);
 
 bool is_cjk(Uint32 cp);
 
+// 系统的首选语言是否为中文，用于标准菜单的文字。
+bool prefers_chinese(void);
+
 void expect_eq(char *name, float actual, float expected);

@@ -2327,6 +2327,89 @@ static void create_shortcuts(ReviewDemo *review) {
 	add_control(review, "“新建”：可用", toggle_locked);
 }
 
+// MARK: ---菜单栏---
+static void SDLCALL show_command(MenuItem *item) {
+	ReviewDemo *review = current;
+	SDL_snprintf(review->info_text, sizeof review->info_text, "第 %d 次：%s", ++review->clicks, item->title);
+	update_info(review);
+}
+
+static void SDLCALL toggle_spinner(MenuItem *item) {
+	View *spinner = &current->boxes[1];
+	spinner->hidden = !spinner->hidden;
+	show_command(item);
+}
+
+// userdata 为颜色的序号。
+static void SDLCALL choose_color(MenuItem *item) {
+	current->step = (int)(intptr_t)item->userdata;
+	animation_begin(&current->stage, ANIMATION_EASE_IN_OUT(0.3f));
+	current->boxes[1].background = background_color(drag_colors[current->step]);
+	animation_end();
+	show_command(item);
+}
+
+// 每次打开之前更新对勾。
+static void SDLCALL update_color_menu(Menu *menu) {
+	for (MenuItem *item = menu->first_item; item; item = item->next)
+		item->state = (int)(intptr_t)item->userdata == current->step ? MENU_ITEM_ON : MENU_ITEM_OFF;
+}
+
+static void SDLCALL update_example_menu(Menu *menu) {
+	menu->first_item->title = current->boxes[1].hidden ? "显示方块" : "隐藏方块";
+}
+
+static void SDLCALL toggle_menu_bar(Button *button) {
+	ReviewDemo *review = button->userdata;
+	bool shown = menu_get_main_menu();
+	menu_set_main_menu(shown ? NULL : review->menus[0]);
+	button->label.text = shown ? "主菜单：已移除" : "主菜单：显示";
+	view_set_needs_layout(&button->base);
+	request_layout(review);
+}
+
+static void create_menu_bar(ReviewDemo *review) {
+	View *area = add_box(review, (SDL_FRect){0, 0, STAGE_WIDTH, 170}, 14, COLOR_WINDOW_BACKGROUND);
+	View *spinner = &review->boxes[review->box_count++];
+	view_init(spinner);
+	set_size(spinner, 72, 72);
+	spinner->corner_radius = (CornerRadii){16, 16, 16, 16};
+	spinner->background = background_color(drag_colors[0]);
+	view_add_subview(area, spinner);
+	Animation turning = ANIMATION_LINEAR(4);
+	turning.repeat_count = ANIMATION_FOREVER;
+	animation_begin(&review->stage, turning);
+	spinner->transform.rotation = 360;
+	animation_end();
+
+	Menu *menu = add_menu(review), *example = menu_create(), *color = menu_create(), *help = menu_create();
+	menu_add_item(menu, "验收", NULL, 0)->submenu = menu_create_application_menu(show_command, show_command);
+	menu_add_item(menu, "示例", NULL, 0)->submenu = example;
+	menu_add_item(menu, "帮助", NULL, 0)->submenu = help;
+	example->needs_update = update_example_menu;
+	menu_add_item(example, "隐藏方块", toggle_spinner, SDLK_B);
+	menu_add_item(example, "颜色", NULL, 0)->submenu = color;
+	color->needs_update = update_color_menu;
+	static char *const names[] = {"蓝色", "绿色", "橙色"};
+	for (int i = 0; i < DRAG_CARD_COUNT; i++) menu_add_item(color, names[i], choose_color, (SDL_Keycode)('1' + i))->userdata = (void *)(intptr_t)i;
+	menu_add_separator(example);
+	menu_add_item(example, "部分打开", show_command, 0)->state = MENU_ITEM_MIXED;
+	menu_add_item(example, "不可用", show_command, SDLK_K)->enabled = false;
+	help->role = MENU_ROLE_HELP;
+	menu_add_item(help, "怎样使用", show_command, SDLK_QUESTION);
+	menu_set_main_menu(menu);
+
+	Button *button = &review->buttons[review->button_count++];
+	button_init(button, "在窗口里弹出");
+	button->on_click = pop_up_below;
+	button->userdata = review;
+	place(review, &review->stage, &button->base, 0, 190);
+	add_caption(review, "Linux 没有菜单栏，用这种方式", 130, 196);
+	SDL_strlcpy(review->info_text, "还没有选择", sizeof review->info_text);
+	add_info(review, 0, 392);
+	add_control(review, "主菜单：显示", toggle_menu_bar);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -2350,7 +2433,7 @@ static const ReviewPage pages[] = {
 	{"dark", "深色模式", "操作：点“外观”，或者在“系统设置 → 外观”中切换浅色和深色。",
 		"应看到：跟随系统时立即跟着变。文字、控件、分隔线和玻璃一起变化，都看得清。", create_dark},
 	{"menu", "右键菜单", "操作：在各处点右键（或者两指点按、按住 Control 点击），用鼠标或方向键选择。",
-		"应看到：弹出对应的菜单，针对点击的那一行。很长的菜单用滚轮、触控板或停在箭头上滚动。", create_menus},
+		"应看到：弹出系统的菜单，可以超出窗口，针对点击的那一行。很长的菜单可以滚动。Linux 上为自己画的菜单。", create_menus},
 	{"pointer", "点击和悬停", "操作：指针移到卡片上，点卡片和里面的圆点，双击，再滚动下面的列表。",
 		"应看到：卡片放大，第二张上是手形。点圆点时卡片不响应。滚动时指针下面的行始终变色。", create_pointer},
 	{"grid", "网格", "操作：上下滚动，横向滑动卡片，点击或用方向键选择，再点下面的按钮。",
@@ -2378,7 +2461,9 @@ static const ReviewPage pages[] = {
 	{"zoom", "双指放大内容", "操作：指针放在方块上，触控板双指放大和缩小，再两指轻点两下。放大后滚动，点方块。",
 		"应看到：指针下面的内容不动，松手后文字变清晰。经过 1 倍时稍微停一下，超过最大或最小时变慢，松手弹回。", create_zoom},
 	{"shortcut", "菜单快捷键", "操作：不打开菜单，直接按下面的快捷键。再点输入框打字，途中按 ⌘N 和退格。最后关闭“新建”再按 ⌘N。",
-		"应看到：打字时 ⌘N 仍然有效，退格只删除文字，不删除方块。关闭后 ⌘N 没有反应。", create_shortcuts}
+		"应看到：打字时 ⌘N 仍然有效，退格只删除文字，不删除方块。关闭后 ⌘N 没有反应。", create_shortcuts},
+	{"menubar", "菜单栏", "操作：看菜单栏，macOS 在屏幕顶部，Windows 在窗口顶部。打开并选择几项，再直接按 ⌘B 和 ⌘2。",
+		"应看到：macOS 上第一个是应用的名称，后面是示例、窗口、帮助。菜单打开时方块继续转，按快捷键时标题闪一下。", create_menu_bar}
 };
 
 static void destroy_paths(ReviewDemo *review) {

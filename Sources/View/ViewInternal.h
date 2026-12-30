@@ -39,6 +39,7 @@ View *view_find_modal(const View *root);
 
 // 由 view_handle_event 调用。
 void view_send_key(View *root, const SDL_KeyboardEvent *key);
+bool view_send_menu_event(View *root, const SDL_Event *event); // 在系统的菜单栏中选择了一项。不是这种事件时返回 false
 void view_send_text(View *root, const char *text);
 bool view_update_press(const View *root, Uint64 now, Uint64 *next); // 按住达到时间时开始长按
 void view_send_touchpad(View *root, const TouchpadGesture *gesture);

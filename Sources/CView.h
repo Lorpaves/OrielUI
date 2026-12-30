@@ -17,6 +17,7 @@
 #include "Controls/GridView.h"
 #include "Controls/Image.h"
 #include "Controls/Label.h"
+#include "Controls/MainMenu.h"
 #include "Controls/Menu.h"
 #include "Controls/ScrollView.h"
 #include "Controls/Shape.h"

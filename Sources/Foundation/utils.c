@@ -29,6 +29,14 @@ bool is_cjk(Uint32 cp) {
 				 (cp >= 0x30000 && cp <= 0x3347F);   // 扩展 G / H / J（最新收录生僻字）
 }
 
+bool prefers_chinese(void) {
+	int count = 0;
+	SDL_Locale **locales = SDL_GetPreferredLocales(&count);
+	bool chinese = locales && count > 0 && SDL_strncmp(locales[0]->language, "zh", 2) == 0;
+	SDL_free(locales);
+	return chinese;
+}
+
 void expect_eq(char *name, float actual, float expected) {
 	if (fabsf(actual - expected) > 0.01f) {
 			printf("❌ FAIL [%s]: got %.2f, expected %.2f\n", name, actual, expected);

@@ -608,10 +608,7 @@ static void SDLCALL update_edit_menu(Menu *menu) {
 static Menu *get_edit_menu(void) {
 	if (edit_menu) return edit_menu;
 	static char *const titles[2][EDIT_COUNT] = {{"Cut", "Copy", "Paste", "Select All"}, {"剪切", "拷贝", "粘贴", "全选"}};
-	int count = 0;
-	SDL_Locale **locales = SDL_GetPreferredLocales(&count);
-	bool chinese = locales && count > 0 && SDL_strncmp(locales[0]->language, "zh", 2) == 0;
-	SDL_free(locales);
+	bool chinese = prefers_chinese();
 	edit_menu = menu_create();
 	if (!edit_menu) return NULL;
 	edit_menu->needs_update = update_edit_menu;

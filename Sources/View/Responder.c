@@ -95,9 +95,17 @@ static bool perform_key_equivalent(View *view, const KeyPress *press) {
 }
 
 static bool (SDLCALL *perform_in_main_menu)(View *view, const KeyPress *press);
+static bool (SDLCALL *handle_menu_event)(View *view, const SDL_Event *event);
 
-void view_set_main_menu_handler(bool (SDLCALL *perform)(View *view, const KeyPress *press)) {
-	perform_in_main_menu = perform;
+void view_set_main_menu_handler(bool (SDLCALL *perform_key_equivalent)(View *view, const KeyPress *press), bool (SDLCALL *handle_event)(View *view, const SDL_Event *event)) {
+	perform_in_main_menu = perform_key_equivalent;
+	handle_menu_event = handle_event;
+}
+
+bool view_send_menu_event(View *root, const SDL_Event *event) {
+	if (!handle_menu_event || event->type < SDL_EVENT_USER) return false;
+	View *responder = view_get_first_responder(root);
+	return handle_menu_event(responder ? responder : root, event);
 }
 
 static bool perform_shortcut(View *root, const KeyPress *press) {
@@ -117,8 +125,30 @@ static bool send_press(View *view, const KeyPress *press) {
 	return false;
 }
 
+static bool is_chinese_punctuation(SDL_Keycode key) {
+	return (key >= 0x3000 && key <= 0x303f) || (key >= 0xff00 && key <= 0xff5e) || key == 0xa5 || key == 0xb7 || (key >= 0x2010 && key <= 0x2026);
+}
+
+// macOS 的中文输入法使用自己的键盘布局，标点为“，”“。”“【”等，换回键盘上印的字符，快捷键才能对应。
+static SDL_Keycode get_printed_key(SDL_Keycode key, SDL_Scancode scancode, bool shifted) {
+	static const struct { SDL_Scancode scancode; char plain, shifted; } keys[] = {
+		{SDL_SCANCODE_COMMA, ',', '<'}, {SDL_SCANCODE_PERIOD, '.', '>'}, {SDL_SCANCODE_SLASH, '/', '?'}, {SDL_SCANCODE_SEMICOLON, ';', ':'},
+		{SDL_SCANCODE_APOSTROPHE, '\'', '"'}, {SDL_SCANCODE_LEFTBRACKET, '[', '{'}, {SDL_SCANCODE_RIGHTBRACKET, ']', '}'},
+		{SDL_SCANCODE_BACKSLASH, '\\', '|'}, {SDL_SCANCODE_GRAVE, '`', '~'}, {SDL_SCANCODE_MINUS, '-', '_'}, {SDL_SCANCODE_1, '1', '!'},
+		{SDL_SCANCODE_4, '4', '$'}, {SDL_SCANCODE_6, '6', '^'}, {SDL_SCANCODE_9, '9', '('}, {SDL_SCANCODE_0, '0', ')'}
+	};
+	if (!is_chinese_punctuation(key)) return key;
+	for (size_t i = 0; i < SDL_arraysize(keys); i++) {
+		if (keys[i].scancode == scancode) return (SDL_Keycode)(shifted ? keys[i].shifted : keys[i].plain);
+	}
+	return key;
+}
+
 void view_send_key(View *root, const SDL_KeyboardEvent *key) {
-	const KeyPress press = {.key = key->key, .scancode = key->scancode, .modifiers = key->mod, .repeats = key->repeat, .timestamp = SDL_GetTicksNS()};
+	const KeyPress press = {
+		.key = get_printed_key(key->key, key->scancode, false), .scancode = key->scancode, .modifiers = key->mod, .repeats = key->repeat,
+		.shifted_key = get_printed_key(SDL_GetKeyFromScancode(key->scancode, SDL_KMOD_SHIFT, false), key->scancode, true), .timestamp = SDL_GetTicksNS()
+	};
 	View *modal = view_find_modal(root);
 	if (modal) { // 菜单打开时，其他视图不会收到按键
 		if (modal->responder->press_began) modal->responder->press_began(modal, &press);

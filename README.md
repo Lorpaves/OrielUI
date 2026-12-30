@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar
 ```
 
 ## 目录
@@ -46,7 +46,9 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Label` | 一种样式的文字 |
 | `AttributedLabel` | 富文本，可以有链接、图片和视图 |
 | `Button` | 按钮，其中有一个 `Label` |
-| `Menu` | 右键菜单、弹出菜单和主菜单的快捷键，放不下时用其中的 `ScrollView` 滚动 |
+| `Menu` | 右键菜单和弹出菜单。macOS 和 Windows 上显示为系统的菜单，Linux 上自己画，放不下时用其中的 `ScrollView` 滚动 |
+| `MenuSource` | 把 `Menu` 交给系统显示，由 `Menu` 和 `MainMenu` 使用 |
+| `MainMenu` | 主菜单，快捷键随时有效，显示在菜单栏中：macOS 在屏幕顶部，Windows 在窗口顶部。标准的应用菜单、“窗口”菜单，以及退出、最小化等动作 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
 | `Image` | 图片、动图、图片着色 |
@@ -122,6 +124,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |
 | `SystemBackdrop` | 透出窗口后面的桌面 | `.m` | 不支持 | 不支持 |
 | `SystemDrag` | 与其他应用之间的拖放 | `.m` | 只能拖进来，由 SDL 处理 | 只能拖进来，由 SDL 处理 |
+| `SystemMenu` | 系统的菜单和菜单栏 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
 | `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |
 | `TouchpadGesture` | 触控板双指缩放、旋转和轻点两下 | `.m` | 只有缩放，需要 Wayland | 不支持 |
 | `SystemWindow` | 由系统的窗口找到 SDL 的窗口，只供其他 `.m` 使用 | `.m` | 不需要 | 不需要 |

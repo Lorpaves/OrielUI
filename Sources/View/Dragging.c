@@ -448,18 +448,6 @@ void view_handle_drop(View *root, const SDL_DropEvent *event, SDL_FPoint locatio
 }
 
 // MARK: ---系统的拖动---
-// 主循环没有运行时更新和绘制。
-static void refresh_window(SDL_Window *window, View *root) {
-	Renderer *renderer = renderer_find(window);
-	if (!renderer) return;
-	Uint64 next;
-	bool changed = view_update(root, SDL_GetTicksNS(), &next);
-	changed |= view_layout_if_needed(root);
-	if (!changed || view_draw(root, renderer)) return;
-	view_layout(root); // 应用只用自己的变量记录需要布局，现在还没有机会执行
-	if (!view_draw(root, renderer)) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Draw while dragging: %s", SDL_GetError());
-}
-
 // 主循环可能正在休眠，发送一个空事件让它醒来绘制。
 static void wake_main_loop(SDL_Window *window) {
 	static Uint32 type;
@@ -499,7 +487,7 @@ static DragOperation handle_system_drag(SDL_Window *window, const SystemDragEven
 			operation = drag.operation;
 		}
 	}
-	if (ours) refresh_window(window, root);
+	if (ours) view_refresh_window(window);
 	else wake_main_loop(window);
 	return operation;
 }

@@ -1,4 +1,5 @@
 #include "Platform/ScrollGesture.h"
+#include "Graphics/Renderer.h"
 #include "ViewInternal.h"
 #include <stdlib.h>
 
@@ -257,6 +258,14 @@ View *view_find_window_root(SDL_WindowID window) {
 	return NULL;
 }
 
+SDL_Window *view_get_window(const View *view) {
+	while (view && view->parent) view = view->parent;
+	for (size_t i = 0; view && i < SDL_arraysize(windows); i++) {
+		if (windows[i].root == view) return SDL_GetWindowFromID(windows[i].id);
+	}
+	return NULL;
+}
+
 // 记住窗口最外层的视图，系统的拖放不经过 SDL 的事件。
 static void track_window(View *root, SDL_Window *window) {
 	SDL_WindowID id = window ? SDL_GetWindowID(window) : 0;
@@ -503,6 +512,19 @@ static void update_cursor(View *root) {
 	set_cursor(shape);
 }
 
+// MARK: ---主循环以外---
+void view_refresh_window(SDL_Window *window) {
+	View *root = view_find_window_root(SDL_GetWindowID(window));
+	Renderer *renderer = renderer_find(window);
+	if (!root || !renderer) return;
+	Uint64 next;
+	bool changed = view_update(root, SDL_GetTicksNS(), &next);
+	changed |= view_layout_if_needed(root);
+	if (!changed || view_draw(root, renderer)) return;
+	view_layout(root); // 应用只用自己的变量记录需要布局，现在还没有机会执行
+	if (!view_draw(root, renderer)) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Draw in a nested loop: %s", SDL_GetError());
+}
+
 // MARK: ---菜单---
 static void (SDLCALL *present_menu)(Menu *menu, View *view, SDL_FPoint point);
 
@@ -523,6 +545,16 @@ static bool open_menu(View *root, SDL_FPoint location) {
 	return false;
 }
 
+// 按照系统的习惯，Windows 在松开右键时弹出，其他系统在按下时。没有窗口时由自己画，也在按下时。
+static bool opens_menu_when_pressed(const View *root) {
+#ifdef SDL_PLATFORM_WINDOWS
+	return !view_get_window(root);
+#else
+	(void)root;
+	return true;
+#endif
+}
+
 // 右键先交给正在显示的菜单，不处理时再弹出 touch 处的菜单。
 static void handle_right_button(View *root, Touch *touch, bool pressed) {
 	View *modal = view_find_modal(root);
@@ -531,8 +563,8 @@ static void handle_right_button(View *root, Touch *touch, bool pressed) {
 		if (modal->responder->touch_ended) modal->responder->touch_ended(modal, touch);
 		return;
 	}
-	if (!pressed || (modal && modal->responder->touch_began && modal->responder->touch_began(modal, touch))) return;
-	open_menu(root, touch->location);
+	if (modal && modal->responder->touch_began && modal->responder->touch_began(modal, touch)) return;
+	if (pressed == opens_menu_when_pressed(root)) open_menu(root, touch->location);
 }
 
 // MARK: ---滚动---
@@ -643,6 +675,7 @@ static bool handle_event(View *root, const SDL_Event *event) {
 	float unit = view_get_window_unit(window);
 	track_window(root, window);
 	if (handle_dragging_key(root, event)) return false;
+	if (view_send_menu_event(root, event)) return false;
 	TouchpadGesture pinch;
 	if (touchpad_gesture_from_event(event, &pinch)) {
 		pinch.x /= unit;

@@ -1,4 +1,6 @@
 #include "Menu.h"
+#include "MainMenu.h"
+#include "MenuSource.h"
 #include "Foundation/math.h"
 #include "Label.h"
 #include "ScrollView.h"
@@ -81,7 +83,6 @@ static MenuPanel *get_panel(View *scroll) {
 static MenuWindow *current;
 static MenuWindow *closing; // 已经关闭，等待移除
 static MenuItem *chosen;    // 菜单移除后执行
-static Menu *main_menu;
 
 static bool is_selectable(const MenuItem *item) {
 	return !item->is_separator && item->enabled;
@@ -125,7 +126,7 @@ static SDL_Keymod get_modifiers(const MenuItem *item) {
 	return item->key_equivalent_modifiers | (is_uppercase(item->key_equivalent) ? SDL_KMOD_SHIFT : 0);
 }
 
-static void write_shortcut(const MenuItem *item, char *out) {
+void menu_write_shortcut(const MenuItem *item, char *out, size_t size) {
 	*out = '\0';
 	if (!item->key_equivalent) return;
 #ifdef SDL_PLATFORM_APPLE
@@ -138,10 +139,10 @@ static void write_shortcut(const MenuItem *item, char *out) {
 	char letter[8];
 	for (size_t i = 0; i < SDL_arraysize(mods); i++) {
 		if (!(get_modifiers(item) & mods[i].mod)) continue;
-		SDL_strlcat(out, mods[i].name, SHORTCUT_SIZE);
-		SDL_strlcat(out, separator, SHORTCUT_SIZE);
+		SDL_strlcat(out, mods[i].name, size);
+		SDL_strlcat(out, separator, size);
 	}
-	SDL_strlcat(out, get_key_name(item->key_equivalent, letter), SHORTCUT_SIZE);
+	SDL_strlcat(out, get_key_name(item->key_equivalent, letter), size);
 }
 
 // 小键盘上的数字和符号与主键盘相同，回车除外。
@@ -174,7 +175,7 @@ static bool matches_shortcut(const MenuItem *item, const KeyPress *press) {
 	SDL_Keymod modifiers = get_modifiers(item);
 	if (key == wanted) return has_same_modifiers(press->modifiers, modifiers);
 	// 需要按住 Shift 才能输入的字符，如 + 和 ?，Shift 已经包括在字符里。
-	if (!(press->modifiers & SDL_KMOD_SHIFT) || SDL_GetKeyFromScancode(press->scancode, SDL_KMOD_SHIFT, false) != wanted) return false;
+	if (!(press->modifiers & SDL_KMOD_SHIFT) || press->shifted_key != wanted) return false;
 	return has_same_modifiers(press->modifiers, modifiers | SDL_KMOD_SHIFT);
 }
 
@@ -203,23 +204,16 @@ bool menu_perform_key_equivalent(Menu *menu, View *view, const KeyPress *press) 
 	update_items(menu);
 	MenuItem *item = find_shortcut(menu, press);
 	if (!item) return false;
-	menu->view = item->menu->view = view;
-	view_set_needs_display(view);
-	if (item->action) item->action(item);
+	menu->view = view;
+	menu_perform_action(item, view);
 	return true;
 }
 
-static bool SDLCALL perform_in_main_menu(View *view, const KeyPress *press) {
-	return menu_perform_key_equivalent(main_menu, view, press);
-}
-
-void menu_set_main_menu(Menu *menu) {
-	main_menu = menu;
-	view_set_main_menu_handler(perform_in_main_menu);
-}
-
-Menu *menu_get_main_menu(void) {
-	return main_menu;
+void menu_perform_action(MenuItem *item, View *view) {
+	if (!is_selectable(item)) return;
+	item->menu->view = view;
+	view_set_needs_display(view);
+	if (item->action) item->action(item);
 }
 
 // MARK: ---Row---
@@ -296,7 +290,7 @@ static MenuRow *create_row(MenuItem *item) {
 		return row;
 	}
 	row->text = SDL_strdup(item->title ? item->title : "");
-	write_shortcut(item, row->shortcut_text);
+	menu_write_shortcut(item, row->shortcut_text, sizeof row->shortcut_text);
 	add_label(row, &row->title, row->text);
 	add_label(row, &row->shortcut, row->shortcut_text);
 	init_icon(&row->mark, item->state == MENU_ITEM_MIXED ? &dash : &check, item->state == MENU_ITEM_MIXED ? "M2 6H10" : "M2 6.8L4.8 10L10 2", 11);
@@ -462,7 +456,9 @@ static MenuPanel *create_panel(Menu *menu) {
 	bool marked = false;
 	float titles = 0, shortcuts = 0;
 	for (MenuItem *item = menu->first_item; item && panel->rows; item = item->next) {
-		MenuRow *row = item->hidden ? NULL : create_row(item);
+		bool empty = item->submenu && item->submenu->role == MENU_ROLE_SERVICES; // 只有系统知道内容
+		if (item->is_separator && (!panel->count || panel->rows[panel->count - 1]->item->is_separator)) continue; // 中间的项都隐藏了
+		MenuRow *row = item->hidden || empty ? NULL : create_row(item);
 		if (!row) continue;
 		panel->rows[panel->count++] = row;
 		view_attach_subview(&panel->scroll.base, &row->base);
@@ -563,6 +559,7 @@ static void remove_window(void) {
 }
 
 void menu_cancel_tracking(void) {
+	menu_source_cancel();
 	stop_tracking();
 	remove_window();
 }
@@ -830,10 +827,11 @@ static const ViewClass window_class = {
 
 // MARK: ---Public---
 // point 为最外层视图中的位置。menu 为 NULL 时关闭正在显示的菜单。
-static void SDLCALL present(Menu *menu, View *view, SDL_FPoint point) {
+static void present(Menu *menu, View *view, SDL_FPoint point, bool is_context) {
 	menu_cancel_tracking();
 	if (!menu) return;
 	menu->view = view;
+	if (menu_source_pop_up(menu, view, point, is_context)) return;
 	View *root = view;
 	while (root->parent) root = root->parent;
 	MenuPanel *panel = create_panel(menu);
@@ -863,11 +861,15 @@ static void SDLCALL present(Menu *menu, View *view, SDL_FPoint point) {
 }
 
 void menu_pop_up(Menu *menu, View *view, SDL_FPoint point) {
-	if (menu && view) present(menu, view, view_convert_to_root(view, point));
+	if (menu && view) present(menu, view, view_convert_to_root(view, point), false);
+}
+
+static void SDLCALL present_context_menu(Menu *menu, View *view, SDL_FPoint point) {
+	present(menu, view, point, true);
 }
 
 Menu *menu_create(void) {
-	view_set_menu_presenter(present);
+	view_set_menu_presenter(present_context_menu);
 	return calloc(1, sizeof(Menu));
 }
 
@@ -885,7 +887,8 @@ void menu_remove_all_items(Menu *menu) {
 void menu_destroy(Menu *menu) {
 	if (!menu) return;
 	if (menu->is_open || (closing && closing->menu == menu)) menu_cancel_tracking();
-	if (menu == main_menu) main_menu = NULL;
+	if (menu == menu_get_main_menu()) menu_set_main_menu(NULL);
+	menu_source_forget(menu);
 	menu_remove_all_items(menu);
 	free(menu);
 }
