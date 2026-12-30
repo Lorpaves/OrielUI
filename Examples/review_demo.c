@@ -2039,6 +2039,110 @@ static void create_reorder(ReviewDemo *review) {
 	add_control(review, "慢放：关", toggle_slow);
 }
 
+// MARK: ---手势---
+static struct { float scale, rotation; SDL_FPoint translation; } photo_start;
+
+static void show_photo_state(const View *photo) {
+	const Transform *transform = &photo->transform;
+	SDL_snprintf(current->info_text, sizeof current->info_text, "%.2f 倍，%.0f 度", (double)transform->scale_x, (double)transform->rotation);
+	update_info(current);
+}
+
+// 改变大小和角度，手指下面的一点保持不动。
+static void transform_photo(GestureRecognizer *gesture, float scale, float rotation) {
+	View *photo = gesture->view;
+	SDL_FPoint before = view_convert_to_root(photo, gesture->location);
+	photo->transform.scale_x = photo->transform.scale_y = SDL_clamp(scale, 0.4f, 4.0f);
+	photo->transform.rotation = rotation;
+	SDL_FPoint after = view_convert_to_root(photo, gesture->location);
+	photo->transform.translation.x += before.x - after.x;
+	photo->transform.translation.y += before.y - after.y;
+	show_photo_state(photo);
+}
+
+static void SDLCALL magnify_photo(GestureRecognizer *pinch) {
+	const Transform *transform = &pinch->view->transform;
+	if (pinch->state == GESTURE_BEGAN) photo_start.scale = transform->scale_x;
+	transform_photo(pinch, photo_start.scale * (1 + pinch->magnification), transform->rotation);
+}
+
+static void SDLCALL rotate_photo(GestureRecognizer *turn) {
+	const Transform *transform = &turn->view->transform;
+	if (turn->state == GESTURE_BEGAN) photo_start.rotation = transform->rotation;
+	float rotation = photo_start.rotation + turn->rotation;
+	if (turn->state == GESTURE_ENDED) { // 松开时转正
+		float upright = SDL_roundf(rotation / 90) * 90;
+		if (SDL_fabsf(rotation - upright) < 8) rotation = upright;
+		animation_begin(turn->view, ANIMATION_SPRING(0.3f, 0));
+	}
+	transform_photo(turn, transform->scale_x, rotation);
+	if (turn->state == GESTURE_ENDED) animation_end();
+}
+
+static void SDLCALL move_photo(GestureRecognizer *pan) {
+	Transform *transform = &pan->view->transform;
+	if (pan->state == GESTURE_BEGAN) photo_start.translation = transform->translation;
+	transform->translation = (SDL_FPoint){photo_start.translation.x + pan->translation.x, photo_start.translation.y + pan->translation.y};
+}
+
+static void SDLCALL reset_photo(Button *button) {
+	ReviewDemo *review = button->userdata;
+	animation_begin(&review->stage, ANIMATION_SPRING(0.4f, 0.15f));
+	review->boxes[1].transform = TRANSFORM_IDENTITY;
+	animation_end();
+	show_photo_state(&review->boxes[1]);
+}
+
+static void SDLCALL press_tile(GestureRecognizer *press) {
+	View *tile = press->view;
+	int index = (int)(tile - &current->boxes[2]);
+	if (press->state == GESTURE_CHANGED) return;
+	bool held = press->state == GESTURE_BEGAN;
+	animation_begin(tile, ANIMATION_SPRING(0.3f, 0.3f));
+	tile->transform.scale_x = tile->transform.scale_y = held ? 1.12f : 1;
+	tile->shadow.opacity = held ? 0.35f : 0;
+	animation_end();
+	SDL_snprintf(current->info_text, sizeof current->info_text, held ? "长按了第 %d 个" : "松开了第 %d 个", index + 1);
+	update_info(current);
+}
+
+static void SDLCALL tap_tile(GestureRecognizer *tap) {
+	SDL_snprintf(current->info_text, sizeof current->info_text, "点击了第 %d 个", (int)(tap->view - &current->boxes[2]) + 1);
+	update_info(current);
+}
+
+static void create_gestures(ReviewDemo *review) {
+	static const Gradient sunset = {.end = {1, 1}, .stop_count = 3, .stops = {{.color = {255, 149, 0, 255}}, {.color = {255, 45, 85, 255}}, {.color = {88, 86, 214, 255}}}};
+	add_caption(review, "在卡片上用两指缩放和旋转，按住拖动", 0, 0);
+	View *area = add_box(review, (SDL_FRect){0, 24, STAGE_WIDTH, 236}, 14, COLOR_WINDOW_BACKGROUND);
+	area->clip_to_bounds = true;
+	View *photo = &review->boxes[review->box_count++];
+	view_init(photo);
+	set_size(photo, 180, 120);
+	photo->corner_radius = (CornerRadii){16, 16, 16, 16};
+	photo->background = background_gradient(&sunset);
+	photo->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 14, .offset_y = 4, .opacity = 0.3f};
+	photo->alignment_x = photo->alignment_y = 0.5f;
+	view_add_subview(area, photo);
+	view_add_subview(photo, &create_text(review, "双指试试 🖐", 18, (SDL_Color){255, 255, 255, 255})->base);
+	view_add_magnification_gesture(photo, magnify_photo);
+	view_add_rotation_gesture(photo, rotate_photo);
+	view_add_pan_gesture(photo, move_photo);
+
+	add_caption(review, "按住不放，或者点一下", 0, 276);
+	for (int i = 0; i < 4; i++) {
+		View *tile = add_box(review, (SDL_FRect){(float)i * 112, 300, 104, 56}, 12, drag_colors[i % DRAG_CARD_COUNT]);
+		tile->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 14, .offset_y = 5};
+		static char *const names[] = {"一", "二", "三", "四"};
+		view_add_subview(tile, &create_text(review, names[i], 17, (SDL_Color){255, 255, 255, 255})->base);
+		view_add_press_gesture(tile, press_tile);
+		view_add_tap_gesture(tile, tap_tile);
+	}
+	SDL_strlcpy(review->info_text, "1.00 倍，0 度", sizeof review->info_text);
+	add_info(review, 0, 372);
+	add_control(review, "复位", reset_photo);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -2084,7 +2188,9 @@ static const ReviewPage pages[] = {
 	{"drag", "拖放", "操作：把方块拖到下面的框、右边的列表、别的应用，再从访达拖文件进来。途中可以按 Option 或 Esc。",
 		"应看到：接受的框变大并高亮，指针带加号表示复制。放开后显示内容，取消时滑回原位。", create_dragging},
 	{"reorder", "拖动排序", "操作：拖动行和方块，也可以移到另一组。按住 Command 选几个一起拖，停在边缘会滚动，Esc 取消。",
-		"应看到：其他的平滑地让开，放开后滑到空位里。行可以拖到别的应用，如备忘录。", create_reorder}
+		"应看到：其他的平滑地让开，放开后滑到空位里。行可以拖到别的应用，如备忘录。", create_reorder},
+	{"gesture", "长按和双指", "操作：指针放在卡片上，用触控板双指缩放、旋转，也可以一起做。再按住下面的方块不放。",
+		"应看到：卡片以指针的位置为中心变化，快转正时松开会自动转正。方块按住一会儿才变大，松开恢复。", create_gestures}
 };
 
 static void destroy_paths(ReviewDemo *review) {

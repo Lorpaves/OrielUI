@@ -5,6 +5,9 @@
 // 以下数值与 SwiftUI 的 onTapGesture 一致，由实测得到。
 #define TAP_DISTANCE 5.0f
 #define TAP_TIME SDL_MS_TO_NS(750)
+// 以下从 NSPressGestureRecognizer 中读取。
+#define PRESS_DURATION 0.25f
+#define PRESS_MOVEMENT 5.0f
 
 // MARK: ---重新绘制---
 static bool needs_display;
@@ -32,7 +35,13 @@ static struct {
 	Uint64 start_time;
 	bool moved;        // 不再算点击
 	bool panning;
+	View *presser;     // 有长按手势的视图，没有或者已经移动过时为 NULL
+	Uint64 press_time; // 开始计时的时间，0 表示还没有开始
+	bool pressing;     // 长按已经开始
 } current;
+
+// 触控板上正在缩放和旋转的视图，没有时为 NULL。amount 为开始以来的总和。
+static struct { View *view; float amount; } touchpad[2];
 
 // 鼠标最近的位置，内容在它下面移动之后还需要使用。
 static struct { const View *root, *target; SDL_FPoint location; bool held; } pointer; // 只用来比较
@@ -57,6 +66,13 @@ bool view_is_tracking_touch(void) {
 void view_forget_events(View *view) {
 	if (current.touch.view == view) current.touch.view = NULL;
 	if (current.owner == view) current.owner = NULL;
+	if (current.presser == view) {
+		current.presser = NULL;
+		current.pressing = false;
+	}
+	for (int i = 0; i < 2; i++) {
+		if (touchpad[i].view == view) touchpad[i].view = NULL;
+	}
 	if (guarded == view) guarded = NULL;
 	if (window_root == view) window_root = NULL;
 	view_cancel_scroll(view);
@@ -86,7 +102,10 @@ View *view_find_modal(const View *root) {
 static GestureRecognizer *add_gesture(View *view, GestureType type, void (SDLCALL *action)(GestureRecognizer *gesture)) {
 	GestureRecognizer *gesture = calloc(1, sizeof *gesture), **last = &view->gestures;
 	if (!gesture) return NULL;
-	*gesture = (GestureRecognizer){.type = type, .action = action, .enabled = true, .cancels_touches_in_view = true, .taps_required = 1, .view = view};
+	*gesture = (GestureRecognizer){
+		.type = type, .action = action, .enabled = true, .cancels_touches_in_view = true, .taps_required = 1,
+		.minimum_press_duration = PRESS_DURATION, .allowable_movement = PRESS_MOVEMENT, .view = view
+	};
 	while (*last) last = &(*last)->next;
 	return *last = gesture;
 }
@@ -97,6 +116,18 @@ GestureRecognizer *view_add_tap_gesture(View *view, void (SDLCALL *action)(Gestu
 
 GestureRecognizer *view_add_pan_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture)) {
 	return add_gesture(view, GESTURE_PAN, action);
+}
+
+GestureRecognizer *view_add_press_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture)) {
+	return add_gesture(view, GESTURE_PRESS, action);
+}
+
+GestureRecognizer *view_add_magnification_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture)) {
+	return add_gesture(view, GESTURE_MAGNIFICATION, action);
+}
+
+GestureRecognizer *view_add_rotation_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture)) {
+	return add_gesture(view, GESTURE_ROTATION, action);
 }
 
 GestureRecognizer *view_add_hover_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture)) {
@@ -111,11 +142,14 @@ void view_remove_gesture(View *view, GestureRecognizer *gesture) {
 	free(gesture);
 }
 
+static const GestureRecognizer *find_gesture(const View *view, GestureType type) {
+	const GestureRecognizer *gesture = view->gestures;
+	while (gesture && !(gesture->type == type && gesture->enabled)) gesture = gesture->next;
+	return gesture;
+}
+
 static bool has_gesture(const View *view, GestureType type) {
-	for (const GestureRecognizer *gesture = view->gestures; gesture; gesture = gesture->next) {
-		if (gesture->type == type && gesture->enabled) return true;
-	}
-	return false;
+	return find_gesture(view, type) != NULL;
 }
 
 // 依次调用 view 上这种手势的 action。回调中可能销毁 view 或移除手势，返回 view 是否仍然存在。
@@ -127,15 +161,17 @@ static bool recognize(View *view, GestureType type, GestureState state, SDL_FPoi
 		if (!gesture) break;
 		if (gesture->type != type || !gesture->enabled || !gesture->action) continue;
 		if (type == GESTURE_TAP && current.touch.tap_count % SDL_max(1, gesture->taps_required) != 0) continue;
-		cancels |= gesture->cancels_touches_in_view;
+		cancels |= gesture->cancels_touches_in_view && (type == GESTURE_TAP || type == GESTURE_PAN || type == GESTURE_PRESS);
 		gesture->state = state;
 		gesture->location = view_convert_from_root(view, location);
 		gesture->translation = translation;
+		gesture->magnification = type == GESTURE_MAGNIFICATION ? touchpad[0].amount : 0;
+		gesture->rotation = type == GESTURE_ROTATION ? touchpad[1].amount : 0;
 		gesture->tap_count = current.touch.tap_count;
 		gesture->modifiers = current.touch.modifiers;
 		view_set_needs_display(view);
 		// 先取消 view 自己的响应，回调中可能销毁它。
-		if (cancels && type != GESTURE_HOVER && current.touch.view) {
+		if (cancels && current.touch.view) {
 			View *cancelled = current.touch.view;
 			if (cancelled->responder->touch_cancelled) cancelled->responder->touch_cancelled(cancelled, &current.touch);
 			current.touch.view = NULL;
@@ -151,8 +187,8 @@ static bool recognize(View *view, GestureType type, GestureState state, SDL_FPoi
 static void end_touch(bool cancelled) {
 	Touch touch = current.touch;
 	View *view = touch.view;
-	current.active = false;
-	current.touch.view = current.owner = NULL;
+	current.active = current.pressing = false;
+	current.touch.view = current.owner = current.presser = NULL;
 	if (!view) return;
 	void (SDLCALL *method)(View *view, Touch *touch) = cancelled ? view->responder->touch_cancelled : view->responder->touch_ended;
 	if (method) method(view, &touch);
@@ -160,7 +196,8 @@ static void end_touch(bool cancelled) {
 
 static void cancel_touch(void) {
 	if (!current.active) return;
-	if (current.panning && current.owner) recognize(current.owner, GESTURE_PAN, GESTURE_CANCELLED, current.touch.location, (SDL_FPoint){0});
+	if (current.pressing && current.presser) recognize(current.presser, GESTURE_PRESS, GESTURE_CANCELLED, current.touch.location, (SDL_FPoint){0});
+	else if (current.panning && current.owner) recognize(current.owner, GESTURE_PAN, GESTURE_CANCELLED, current.touch.location, (SDL_FPoint){0});
 	end_touch(true);
 }
 
@@ -170,12 +207,15 @@ static void begin_touch(View *root, const Touch *touch) {
 	current.root = root;
 	current.window = event_window;
 	current.active = true;
-	current.moved = current.panning = false;
+	current.moved = current.panning = current.pressing = false;
+	current.presser = NULL;
+	current.press_time = 0;
 	current.start = touch->location;
 	current.start_time = touch->timestamp;
 	// 从最里面的视图开始，由第一个处理的视图，或者第一个有手势的视图响应。
 	View *view = view_hit_test(root, touch->location);
 	while (view) {
+		if (!current.presser && has_gesture(view, GESTURE_PRESS)) current.presser = view; // 外层仍然可以响应按下
 		if (has_gesture(view, GESTURE_TAP) || has_gesture(view, GESTURE_PAN)) current.owner = view;
 		view_guard(view);
 		if (view->responder && view->responder->touch_began) {
@@ -191,7 +231,7 @@ static void begin_touch(View *root, const Touch *touch) {
 
 // 响应的视图已经从窗口中移除时结束，返回是否还在进行。
 static bool check_touch(void) {
-	if (current.active && ((current.touch.view && !is_inside(current.touch.view, current.root)) || (current.owner && !is_inside(current.owner, current.root)))) cancel_touch();
+	if (current.active && ((current.touch.view && !is_inside(current.touch.view, current.root)) || (current.owner && !is_inside(current.owner, current.root)) || (current.presser && !is_inside(current.presser, current.root)))) cancel_touch();
 	return current.active;
 }
 
@@ -206,7 +246,7 @@ bool view_get_touch(Touch *touch, SDL_FPoint *start, const View **root, SDL_Wind
 
 void view_cancel_touch(void) {
 	if (!current.active) return;
-	current.panning = false; // 手势自己开始的拖放，不需要再告诉它取消
+	current.panning = current.pressing = false; // 手势自己开始的拖放，不需要再告诉它取消
 	end_touch(true);
 }
 
@@ -251,6 +291,13 @@ static void move_touch(SDL_FPoint location, Uint64 time) {
 	update_touch(location, time);
 	View *view = current.touch.view;
 	if (view && view->responder->touch_moved) view->responder->touch_moved(view, &current.touch);
+	if (current.pressing) {
+		if (current.presser) recognize(current.presser, GESTURE_PRESS, GESTURE_CHANGED, location, get_translation());
+		return;
+	}
+	const GestureRecognizer *press = current.presser ? find_gesture(current.presser, GESTURE_PRESS) : NULL;
+	SDL_FPoint distance = get_translation();
+	if (press && SDL_sqrtf(distance.x * distance.x + distance.y * distance.y) > press->allowable_movement) current.presser = NULL;
 	if (!current.owner || !current.moved) return;
 	GestureState state = current.panning ? GESTURE_CHANGED : GESTURE_BEGAN;
 	current.panning = has_gesture(current.owner, GESTURE_PAN);
@@ -261,9 +308,53 @@ static void finish_touch(SDL_FPoint location, Uint64 time) {
 	if (!check_touch()) return;
 	update_touch(location, time);
 	View *owner = current.owner;
-	if (owner && current.panning) recognize(owner, GESTURE_PAN, GESTURE_ENDED, location, get_translation());
+	if (current.pressing) {
+		View *presser = current.presser;
+		current.pressing = false;
+		if (presser) recognize(presser, GESTURE_PRESS, GESTURE_ENDED, location, get_translation());
+	} else if (owner && current.panning) recognize(owner, GESTURE_PAN, GESTURE_ENDED, location, get_translation());
 	else if (owner && !current.moved && time <= current.start_time + TAP_TIME) recognize(owner, GESTURE_TAP, GESTURE_ENDED, location, (SDL_FPoint){0});
 	if (current.active) end_touch(false);
+}
+
+// 按住没有移动，达到时间时开始长按。时间从按下之后的第一次更新算起，慢放时也相应变长。
+bool view_update_press(const View *root, Uint64 now, Uint64 *next) {
+	if (!current.active || current.root != root || !current.presser || current.pressing || !check_touch() || !current.presser) return false;
+	const GestureRecognizer *press = find_gesture(current.presser, GESTURE_PRESS);
+	if (!press) return false; // 按住时关闭了手势
+	if (!current.press_time) current.press_time = now;
+	Uint64 time = current.press_time + (Uint64)(SDL_max(press->minimum_press_duration, 0) * (float)SDL_NS_PER_SECOND);
+	if (now < time) {
+		view_request_update(next, time);
+		return false;
+	}
+	current.pressing = true;
+	current.owner = NULL; // 不再算点击或拖动
+	recognize(current.presser, GESTURE_PRESS, GESTURE_BEGAN, current.touch.location, get_translation());
+	return true;
+}
+
+// MARK: ---触控板---
+void view_send_touchpad(View *root, const TouchpadGesture *gesture) {
+	int index = gesture->rotates;
+	GestureType type = gesture->rotates ? GESTURE_ROTATION : GESTURE_MAGNIFICATION;
+	SDL_FPoint location = {gesture->x, gesture->y};
+	if (gesture->phase == TOUCHPAD_PHASE_BEGAN) {
+		View *previous = touchpad[index].view;
+		touchpad[index].view = NULL;
+		if (previous) recognize(previous, type, GESTURE_CANCELLED, location, (SDL_FPoint){0}); // 上一次没有收到结束
+		if (!window_root) return;
+		View *view = view_hit_test(root, location);
+		while (view && !has_gesture(view, type)) view = view->floating && view->responder ? NULL : view->parent; // 菜单打开时，下面的视图不响应
+		touchpad[index].view = view;
+		touchpad[index].amount = 0;
+	}
+	View *view = touchpad[index].view;
+	if (!view || !is_inside(view, root)) return;
+	touchpad[index].amount += gesture->change;
+	static const GestureState states[] = {GESTURE_BEGAN, GESTURE_CHANGED, GESTURE_ENDED, GESTURE_CANCELLED};
+	if (gesture->phase >= TOUCHPAD_PHASE_ENDED) touchpad[index].view = NULL;
+	recognize(view, type, states[gesture->phase], location, (SDL_FPoint){0});
 }
 
 // MARK: ---悬停---
@@ -519,6 +610,13 @@ static bool handle_event(View *root, const SDL_Event *event) {
 	float unit = view_get_window_unit(window);
 	track_window(root, window);
 	if (handle_dragging_key(root, event)) return false;
+	TouchpadGesture pinch;
+	if (touchpad_gesture_from_event(event, &pinch)) {
+		pinch.x /= unit;
+		pinch.y /= unit;
+		view_send_touchpad(root, &pinch);
+		return false;
+	}
 	ScrollGesture gesture;
 	if (scroll_gesture_from_event(event, &gesture)) {
 		gesture.x /= unit;

@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture
 ```
 
 ## 目录
@@ -122,7 +122,9 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |
 | `SystemBackdrop` | 透出窗口后面的桌面 | `.m` | 不支持 | 不支持 |
 | `SystemDrag` | 与其他应用之间的拖放 | `.m` | 只能拖进来，由 SDL 处理 | 只能拖进来，由 SDL 处理 |
-| `ScrollGesture` | 触控板手势 | `.m` | `.c` | `.c` |
+| `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |
+| `TouchpadGesture` | 触控板双指缩放和旋转 | `.m` | 只有缩放，需要 Wayland | 不支持 |
+| `SystemWindow` | 由系统的窗口找到 SDL 的窗口，只供其他 `.m` 使用 | `.m` | 不需要 | 不需要 |
 | `FrameClock` | 屏幕刷新的节拍 | `.m` | `.c` | `.c` |
 | `FontOutline` | 苹方的字形 | `_mac.c` | 不需要 | 不需要 |
 

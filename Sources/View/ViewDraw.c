@@ -1068,6 +1068,7 @@ bool view_update(View *root, Uint64 now, Uint64 *next) {
 	if (!root) return false;
 	bool changed = update_tree(root, false, now, next);
 	changed |= animation_run_completions();
+	view_update_press(root, now, next);
 	changed |= view_update_dragging(root, now, next);
 	view_update_hover(root);
 	return view_take_needs_display() || changed;

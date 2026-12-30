@@ -104,6 +104,9 @@ void view_set_needs_display(View *view);
 typedef enum GestureType {
 	GESTURE_TAP,  // 点击。移动 5 或按住超过 0.75 秒不算，与 SwiftUI 的 onTapGesture 相同
 	GESTURE_PAN,  // 按住拖动
+	GESTURE_PRESS, // 长按，与 NSPressGestureRecognizer 相同：按住达到时间时开始，之后可以移动，松开时结束。按住期间不需要移动
+	GESTURE_MAGNIFICATION, // 触控板上两指缩放，与 NSMagnificationGestureRecognizer 相同
+	GESTURE_ROTATION, // 触控板上两指旋转，与 NSRotationGestureRecognizer 相同，可以与缩放同时进行
 	GESTURE_HOVER // 鼠标悬停。滚动、布局或动画让视图移到指针下面时也算进入，拖动和菜单打开时不变
 } GestureType;
 
@@ -116,7 +119,8 @@ typedef enum GestureState {
 
 typedef struct GestureRecognizer GestureRecognizer;
 
-// 与 UIGestureRecognizer 相同。点击和拖动由最里面有手势的视图响应，子视图中的按钮等控件优先。
+// 与 UIGestureRecognizer 相同。由最里面有这种手势的视图响应，点击、拖动和长按时子视图中的按钮等控件优先。
+// 长按开始之后不再算点击或拖动。它不影响外层的视图响应按下，如表格的行有长按手势时，仍然可以点击选择。
 struct GestureRecognizer {
 	GestureType type;
 	void (SDLCALL *action)(GestureRecognizer *gesture);
@@ -124,12 +128,16 @@ struct GestureRecognizer {
 	bool enabled;                 // 默认开启
 	bool cancels_touches_in_view; // 识别之后，view 自己的 touch_began 等改为收到 touch_cancelled，默认开启
 	int taps_required;            // 需要连续点击几次，默认为 1
+	float minimum_press_duration; // 长按需要多少秒，默认 0.25，与 AppKit 相同
+	float allowable_movement;     // 长按开始之前最多移动多远，默认 5
 
 	// 以下在 action 中读取。
 	View *view;
 	GestureState state;
 	SDL_FPoint location;    // 与 view 的 x、y 使用同一坐标
-	SDL_FPoint translation; // 拖动开始以来移动的距离
+	SDL_FPoint translation; // 拖动或长按开始以来移动的距离
+	float magnification;    // 缩放开始以来增加了多少，1 + magnification 为倍数，可能小于 0
+	float rotation;         // 旋转开始以来转了多少度，顺时针为正，与 View 的 transform 相同
 	int tap_count;          // 连续点击的次数，双击时先后为 1 和 2
 	SDL_Keymod modifiers;
 
@@ -139,6 +147,10 @@ struct GestureRecognizer {
 // 添加后由 view 持有，随它一起销毁。内存不足时返回 NULL。
 GestureRecognizer *view_add_tap_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 GestureRecognizer *view_add_pan_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
+GestureRecognizer *view_add_press_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
+// 只有触控板。Linux 需要 Wayland，没有旋转；Windows 都没有。
+GestureRecognizer *view_add_magnification_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
+GestureRecognizer *view_add_rotation_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 GestureRecognizer *view_add_hover_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 void view_remove_gesture(View *view, GestureRecognizer *gesture);
 

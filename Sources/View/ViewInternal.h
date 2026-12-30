@@ -1,5 +1,6 @@
 #pragma once
 #include "Platform/SystemDrag.h"
+#include "Platform/TouchpadGesture.h"
 #include "View.h"
 
 // View.c、ViewLayout.c、ViewEvent.c、ViewDraw.c、Responder.c 和 Animation.c 共用的部分，其他文件不要使用。
@@ -35,6 +36,8 @@ View *view_find_modal(const View *root);
 // 由 view_handle_event 调用。
 void view_send_key(View *root, const SDL_KeyboardEvent *key);
 void view_send_text(View *root, const char *text);
+bool view_update_press(const View *root, Uint64 now, Uint64 *next); // 按住达到时间时开始长按
+void view_send_touchpad(View *root, const TouchpadGesture *gesture);
 bool view_send_scroll(View *root, const ScrollGesture *gesture); // 返回是否有视图响应
 void view_send_marked_text(View *root, const char *text, int start, int length);
 // MARK: ---拖放---

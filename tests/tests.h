@@ -24,6 +24,7 @@
 #include "test_window_backdrop.h"
 #include "test_dragging.h"
 #include "test_reorder.h"
+#include "test_gestures.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -194,5 +195,8 @@ void test(){
 	test_table_drop();
 	test_grid_sort();
 	test_grid_sort_sizes();
+	test_press_gesture();
+	test_press_in_table();
+	test_touchpad_gestures();
 	test_color_capacity();
 }

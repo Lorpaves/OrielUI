@@ -1,6 +1,6 @@
 // 读取 macOS 的滚动事件，包括手指放上、离开和惯性阶段。
-#import <AppKit/AppKit.h>
 #include "ScrollGesture.h"
+#import "SystemWindow.h"
 
 // 手势通过 SDL 事件队列传递，与其他输入保持先后顺序。事件里只存放下标，用完即可覆盖。
 enum { QUEUE_SIZE = 256 };
@@ -17,32 +17,20 @@ static ScrollPhase get_phase(NSEvent *event) {
 	return event.phase & (NSEventPhaseMayBegin | NSEventPhaseBegan) ? SCROLL_PHASE_BEGAN : SCROLL_PHASE_CHANGED;
 }
 
-static SDL_WindowID find_window(NSWindow *target) {
-	SDL_WindowID id = 0;
-	SDL_Window **windows = SDL_GetWindows(NULL);
-	for (int i = 0; windows && windows[i] && !id; i++) {
-		void *pointer = SDL_GetPointerProperty(SDL_GetWindowProperties(windows[i]),
-			SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
-		if (pointer == (__bridge void *)target) id = SDL_GetWindowID(windows[i]);
-	}
-	SDL_free(windows);
-	return id;
-}
-
 static void push_gesture(NSEvent *event) {
-	SDL_WindowID window = event.window ? find_window(event.window) : 0;
+	SDL_WindowID window = system_window_get_id(event.window);
 	if (!window) return;
-	NSPoint point = [event.window.contentView convertPoint:event.locationInWindow fromView:nil];
+	SDL_FPoint point = system_window_get_location(event);
 	double age = NSProcessInfo.processInfo.systemUptime - event.timestamp;
 	float unit = event.hasPreciseScrollingDeltas ? 1 : 10; // 普通滚轮以行为单位，NSScrollView 每行滚动 10
 	Uint32 index = queue_count++ % QUEUE_SIZE;
 	queue[index] = (ScrollGesture){
 		.phase = get_phase(event),
-		.x = (float)point.x, .y = (float)(event.window.contentView.bounds.size.height - point.y),
+		.x = point.x, .y = point.y,
 		.dx = (float)-event.scrollingDeltaX * unit, .dy = (float)-event.scrollingDeltaY * unit,
 		.time = (double)SDL_GetTicksNS() / SDL_NS_PER_SECOND - SDL_clamp(age, 0.0, 1.0)
 	};
-	SDL_Event pushed = {.user = {.type = event_type, .windowID = window, .code = (Sint32)index}};
+	SDL_Event pushed = {.user = {.type = event_type, .windowID = window, .code = (Sint32)index, .data1 = queue}};
 	SDL_PushEvent(&pushed);
 }
 
@@ -73,7 +61,8 @@ bool scroll_gesture_from_event(const SDL_Event *event, ScrollGesture *gesture) {
 			return received;
 		}];
 	}
-	if (!event_type || event->type != event_type || event->user.code < 0) return false;
+	// 应用可能没有注册就使用 SDL_EVENT_USER，编号相同，所以还要看是不是自己发送的。
+	if (!event_type || event->type != event_type || event->user.data1 != queue) return false;
 	*gesture = queue[event->user.code];
 	return true;
 }
