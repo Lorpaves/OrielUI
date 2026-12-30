@@ -1,5 +1,6 @@
 #include "TableView.h"
 #include "Menu.h"
+#include "Reorder.h"
 #include "Foundation/utils.h"
 #include <float.h>
 
@@ -16,6 +17,49 @@ typedef struct TableCell {
 	int last_row; // 上次显示的是哪一行
 	bool moving;  // 刚刚增删过行，移动的动画还没有开始
 } TableCell;
+
+#define DRAG_DISTANCE 5.0f // 按住移动多远才算拖动，与拖动手势相同
+#define DROP_LINE_WIDTH 2.0f // 以下与 NSTableView 相同
+#define MOVE_ANIMATION ANIMATION_EASE_IN_OUT(0.25f)
+
+typedef struct TableDrag {
+	int pressed_row; // 按下的行，还不知道是点击还是拖动，没有时为 -1
+	SDL_FPoint pressed_point;
+	SDL_Keymod pressed_modifiers;
+	bool refused; // 这一行不能拖动，松开时仍然选择
+
+	Reorder *reorder;  // 正在拖动自己的行。只要不为 NULL，这些行就隐藏着
+	bool sorts;        // 可以拖动排序
+	int *rows;         // 拖动的行在数据中的位置，用于 ended
+	int row_count;
+	int grabbed;       // 按住的是其中第几行
+	int landing_first, landing_count; // 刚刚放下的行，预览图滑到之后才显示
+
+	bool drop_shown; // 正在接收，显示放在哪里
+	int drop_row;
+	TableDropOperation drop;
+} TableDrag;
+
+// MARK: ---拖动时的位置---
+// 拖动排序时，行号都是显示的位置，只有询问应用时换算为数据的位置。
+static ReorderPath to_path(int row) {
+	return (ReorderPath){0, row};
+}
+
+static int get_source_row(const TableView *table, int row) {
+	return table->drag && table->drag->reorder ? reorder_get_source(table->drag->reorder, to_path(row)).item : row;
+}
+
+static int get_shown_row(const TableView *table, int row) {
+	return row >= 0 && table->drag && table->drag->reorder ? reorder_get_shown(table->drag->reorder, to_path(row)).item : row;
+}
+
+// 正在拖动，由预览图代替。
+static bool is_dragged(const TableView *table, int row) {
+	const TableDrag *drag = table->drag;
+	if (!drag || row < 0) return false;
+	return (drag->reorder && reorder_is_gap(drag->reorder, to_path(row))) || (row >= drag->landing_first && row < drag->landing_first + drag->landing_count);
+}
 
 // MARK: ---Row---
 static float get_row_height(const TableView *table, int row) {
@@ -133,6 +177,13 @@ static void change_headers(TableView *table, int row, int removed, int inserted)
 }
 
 // MARK: ---Selection---
+static bool is_selected(const TableView *table, int row) {
+	if (row < 0 || row >= table->count) return false;
+	return table->selected ? table->selected[row] : row == table->selected_row;
+}
+
+static void clear_drag(TableView *table);
+
 static void clear_selection(TableView *table) {
 	if (table->selected) SDL_memset(table->selected, 0, (size_t)table->count);
 	table->selected_count = 0;
@@ -155,7 +206,7 @@ static void set_flag(TableView *table, int row, bool selected) {
 
 // selected_row 取消选择后，换成其他选中的行。
 static void update_selected_row(TableView *table) {
-	if (table->selected && !table_view_is_selected(table, table->selected_row)) table->selected_row = table_view_next_selected(table, -1);
+	if (table->selected && !is_selected(table, table->selected_row)) table->selected_row = table_view_next_selected(table, -1);
 }
 
 // 把 row 开始的 removed 行换成 inserted 行，更新选中的行。next 为新的行数。
@@ -317,6 +368,7 @@ static float get_old_y(const TableView *table, int row, float y) {
 	int first = table->change.row, end = first + table->change.inserted;
 	double inserted = get_row_offset(table, end) - get_row_offset(table, first);
 	if (row >= end) y += (float)(table->change.removed_height - inserted);
+	if (row >= table->change.shifted_first && row < table->change.shifted_last) y += (float)table->change.shifted;
 	return y + (float)table->change.moved;
 }
 
@@ -324,7 +376,7 @@ static float get_old_y(const TableView *table, int row, float y) {
 static bool show_row(TableView *table, int row, bool keeps) {
 	table->requested = NULL;
 	table->showing_row = row;
-	View *view = table->cell_for_row ? table->cell_for_row(table, row) : NULL;
+	View *view = table->cell_for_row ? table->cell_for_row(table, get_source_row(table, row)) : NULL;
 	table->showing_row = -1;
 	if (!view) return false;
 	TableCell *cell = NULL;
@@ -339,7 +391,7 @@ static bool show_row(TableView *table, int row, bool keeps) {
 	bool inserted = table->change.active && row >= table->change.row && row < table->change.row + table->change.inserted;
 	if (!keeps || cell->last_row != row) animation_reset(view); // 换成了另一行，不从原来的位置移动过来
 	view->transition = inserted ? table->row_transition : TRANSITION_NONE; // 滚动时直接出现
-	view->omitted = false;
+	view->omitted = is_dragged(table, row);
 	view->shift = (SDL_FPoint){0};
 	cell->row = cell->last_row = row;
 	cell->moving = table->change.active;
@@ -552,7 +604,8 @@ static bool change_heights(TableView *table, int row, int removed, int inserted)
 
 static void change_rows(TableView *table, int row, int removed, int inserted) {
 	if (!table->loaded) return; // 显示时会读取新的内容
-	bool valid = row >= 0 && removed >= 0 && inserted >= 0 && row + removed <= table->count;
+	bool dragging = table->drag && table->drag->reorder; // 显示的顺序与数据不同，重新读取全部内容
+	bool valid = !dragging && row >= 0 && removed >= 0 && inserted >= 0 && row + removed <= table->count;
 	if (!valid || !table->row_count || table->row_count(table) != table->count - removed + inserted || (!table->heights && table->count == 0)) {
 		table_view_reload(table);
 		return;
@@ -568,7 +621,8 @@ static void change_rows(TableView *table, int row, int removed, int inserted) {
 	table->change.row = row;
 	table->change.inserted = inserted;
 	table->change.removed_height = removed_height;
-	table->change.moved = 0;
+	table->change.moved = table->change.shifted = 0;
+	table->change.shifted_first = table->change.shifted_last = 0;
 	for (int i = 0; i < table->cell_count; i++) {
 		TableCell *cell = &table->cells[i];
 		if (cell->row < row) {
@@ -609,6 +663,84 @@ void table_view_insert_rows(TableView *table, int row, int count) {
 
 void table_view_remove_rows(TableView *table, int row, int count) {
 	change_rows(table, row, count, 0);
+}
+
+// MARK: ---Move---
+// 把 from 开始的 count 行移到 to（先取出再放入）之后，row 在哪里。
+static int get_moved_row(int row, int from, int count, int to) {
+	if (row < 0) return row;
+	if (row >= from && row < from + count) return to + row - from;
+	int rest = row < from ? row : row - count;
+	return rest >= to ? rest + count : rest;
+}
+
+static int SDLCALL compare_rows(const void *a, const void *b) {
+	return *(const int *)a - *(const int *)b;
+}
+
+// 只改变记录的顺序，之后调用 end_move。内存不足时返回 false。
+static bool move_rows(TableView *table, int from, int count, int to) {
+	int first = SDL_min(from, to), length = SDL_max(from, to) + count - first;
+	if (from == to || !count) return true;
+	double start = get_row_offset(table, from), moved = get_row_offset(table, from + count) - start;
+	struct { float height; Uint8 automatic, selected; } *old = SDL_malloc((size_t)length * sizeof *old);
+	if (!old) return false;
+	for (int i = 0; i < length; i++) {
+		old[i].height = table->heights ? table->heights[first + i] : 0;
+		old[i].automatic = table->automatic ? table->automatic[first + i] : 0;
+		old[i].selected = table->selected ? table->selected[first + i] : 0;
+	}
+	for (int i = 0; i < length; i++) {
+		int row = get_moved_row(first + i, from, count, to);
+		if (table->heights) table->heights[row] = old[i].height;
+		if (table->automatic) table->automatic[row] = old[i].automatic;
+		if (table->selected) table->selected[row] = old[i].selected;
+	}
+	SDL_free(old);
+	if (table->heights) build_sums(table);
+	int *rows[] = {&table->selected_row, &table->anchor_row, &table->lead_row, &table->floating, &table->clicked_row, &table->acted_row};
+	for (size_t i = 0; i < SDL_arraysize(rows); i++) *rows[i] = get_moved_row(*rows[i], from, count, to);
+	for (int i = 0; i < table->header_count; i++) table->headers[i] = get_moved_row(table->headers[i], from, count, to);
+	SDL_qsort(table->headers, (size_t)table->header_count, sizeof *table->headers, compare_rows);
+	for (int i = 0; i < table->cell_count; i++) {
+		TableCell *cell = &table->cells[i];
+		cell->last_row = cell->row < 0 ? -1 : get_moved_row(cell->row, from, count, to);
+		cell->row = get_moved_row(cell->row, from, count, to);
+	}
+	table->pending.row = -1;
+	// 让开的行之前在哪里，用于从屏幕以外移进来的行。
+	table->change.shifted_first = from < to ? from : to + count;
+	table->change.shifted_last = from < to ? to : from + count;
+	table->change.shifted = from < to ? moved : -moved;
+	return true;
+}
+
+static void update_dragged_cells(TableView *table) {
+	for (int i = 0; i < table->cell_count; i++) {
+		const TableCell *cell = &table->cells[i];
+		if (cell->row >= 0) cell->view->omitted = is_dragged(table, cell->row);
+	}
+}
+
+// 移动到新的位置，补上新露出来的行。
+static void end_move(TableView *table) {
+	table->change.active = true;
+	table->change.row = table->change.inserted = 0;
+	table->change.removed_height = table->change.moved = 0;
+	for (int i = 0; i < table->cell_count; i++) table->cells[i].moving = table->cells[i].row >= 0;
+	update_dragged_cells(table);
+	fill(table, false);
+	sort_cells(table);
+	table->change.active = false;
+	table->change.shifted_first = table->change.shifted_last = 0;
+	view_set_needs_display(&table->base);
+}
+
+void table_view_move_row(TableView *table, int from, int to) {
+	if (!table->loaded) return;
+	bool valid = !(table->drag && table->drag->reorder) && from >= 0 && to >= 0 && from < table->count && to < table->count;
+	if (!valid || !table->row_count || table->row_count(table) != table->count || !move_rows(table, from, 1, to)) table_view_reload(table);
+	else end_move(table);
 }
 
 // MARK: ---Select---
@@ -667,19 +799,349 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	return view->menu;
 }
 
+static void select_pressed(TableView *table, int row, SDL_Keymod modifiers) {
+	bool multiple = table->allows_multiple_selection;
+	if (multiple && modifiers & SDL_KMOD_SHIFT) select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row);
+	else if (multiple && modifiers & COMMAND_MOD) table_view_set_selected(table, row, !is_selected(table, row));
+	else table_view_select(table, row);
+	send_selection(table, row);
+}
+
+// MARK: ---拖动自己的行---
+static TableDrag *get_drag(TableView *table) {
+	if (!table->drag) table->drag = SDL_calloc(1, sizeof *table->drag);
+	if (table->drag) table->drag->pressed_row = -1;
+	return table->drag;
+}
+
+static bool can_sort(TableView *table, int row) {
+	const TableDragging *dragging = table->dragging;
+	return dragging && dragging->move_row && !is_header(table, row) && (!dragging->can_move_row || dragging->can_move_row(table, row));
+}
+
+static bool can_drag(TableView *table, int row) {
+	return row >= 0 && table->dragging && (can_sort(table, row) || (table->dragging->item_for_row && !is_header(table, row)));
+}
+
+static void clear_drag(TableView *table) {
+	TableDrag *drag = table->drag;
+	if (!drag) return;
+	SDL_free(drag->reorder);
+	SDL_free(drag->rows);
+	*drag = (TableDrag){.pressed_row = -1};
+	update_dragged_cells(table);
+}
+
+// 按现在的缺口，把拖动的几行连在一起，或者放回各自原来的位置。
+static void set_gathered(TableView *table, bool gathered) {
+	Reorder *reorder = table->drag->reorder;
+	if (reorder->gathered == gathered) return;
+	reorder->gathered = gathered;
+	for (int k = 0; k < reorder->count; k++) {
+		ReorderPath from, to;
+		reorder_get_move(reorder, gathered ? k : reorder->count - 1 - k, &from, &to);
+		move_rows(table, gathered ? from.item : to.item, 1, gathered ? to.item : from.item);
+	}
+	table->change.shifted_first = table->change.shifted_last = 0; // 移动了几次，不再从原来的位置移进来
+	animation_begin(&table->base, MOVE_ANIMATION);
+	end_move(table);
+	animation_end();
+}
+
+static void move_gap(TableView *table, int row) {
+	Reorder *reorder = table->drag->reorder;
+	int from = reorder->gap.item;
+	if (row == from || !move_rows(table, from, reorder->count, row)) return;
+	reorder->gap.item = row;
+	animation_begin(&table->base, MOVE_ANIMATION);
+	end_move(table);
+	animation_end();
+}
+
+// 按应用的限制调整后，移动或打开缺口。
+static void place_gap(TableView *table, int row) {
+	Reorder *reorder = table->drag->reorder;
+	const TableDragging *dragging = table->dragging;
+	if (dragging->target_row) row = dragging->target_row(table, reorder->dragged[0].item, row);
+	int last = table->count - reorder->count;
+	row = SDL_clamp(row, last > 0 && is_header(table, 0) ? 1 : 0, last); // 第一个标题的前面没有分组
+	if (reorder->gathered) {
+		move_gap(table, row);
+	} else {
+		reorder->gap = to_path(row);
+		set_gathered(table, true);
+	}
+}
+
+// 指针移到 y 处，让其他行让开。
+static void sort_at(TableView *table, float y) {
+	Reorder *reorder = table->drag->reorder;
+	double offset = (double)(y - table->base.y - table->base.padding.top) + (double)scroll_view_get_offset(&table->scroll).y;
+	if (!reorder->gathered) place_gap(table, reorder_get_place(reorder, to_path(find_row(table, offset))).item);
+	ReorderPath gap;
+	if (offset < 0 || offset >= get_total_height(table)) { // 在空白处，放到开头或末尾
+		reorder_leave(reorder);
+		place_gap(table, offset < 0 ? 0 : table->count - reorder->count);
+	} else if (reorder_cross(reorder, to_path(find_row(table, offset)), &gap)) {
+		place_gap(table, gap.item);
+		if (reorder_is_gap(reorder, to_path(find_row(table, offset)))) reorder_leave(reorder); // 指针已经不在越过的行上
+	}
+	// 几行一起拖动时，按住的一行与缺口中对应的一行对齐。高度不同时可能来回跳动，所以不对齐。
+	int row = find_row(table, offset);
+	if (!table->heights && reorder_is_gap(reorder, to_path(row))) place_gap(table, row - table->drag->grabbed);
+}
+
+static SDL_FRect get_window_frame(const TableView *table, int row) {
+	SDL_FRect rect = get_row_rect(table, row);
+	// 所有的行使用同一坐标，包括没有显示的。
+	const View probe = {.parent = (View *)&table->base, .x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h, .transform = TRANSFORM_IDENTITY};
+	SDL_FPoint origin = view_convert_to_root(&probe, (SDL_FPoint){rect.x, rect.y});
+	return (SDL_FRect){origin.x, origin.y, rect.w, rect.h};
+}
+
+// 放下：依次修改应用的数据。显示的顺序已经是这样，不需要再改变。
+static bool finish_sorting(TableView *table) {
+	TableDrag *drag = table->drag;
+	Reorder *reorder = drag->reorder;
+	int count = reorder->count;
+	const TableDragging *dragging = table->dragging;
+	SDL_FRect *frames = SDL_malloc((size_t)count * sizeof *frames);
+	for (int i = 0; frames && i < count; i++) frames[i] = get_window_frame(table, reorder->gap.item + i);
+	if (frames) dragging_animate_to(frames, count);
+	SDL_free(frames);
+	drag->reorder = NULL; // 从现在起两种位置相同
+	drag->landing_first = reorder->gap.item;
+	drag->landing_count = count;
+	for (int i = 0; i < count; i++) {
+		ReorderPath from, to;
+		reorder_get_move(reorder, i, &from, &to);
+		if (from.item != to.item) dragging->move_row(table, from.item, to.item);
+	}
+	SDL_free(reorder);
+	return true;
+}
+
+static void SDLCALL source_ended(View *view, SDL_FPoint location, DragOperation operation) {
+	(void)location;
+	TableView *table = TO_VIEW(view, TableView);
+	TableDrag *drag = table->drag;
+	if (!drag || !drag->reorder) return; // 已经在自己里面放下，或者重新读取过
+	set_gathered(table, false);
+	int *rows = drag->rows, count = drag->row_count;
+	drag->rows = NULL;
+	clear_drag(table);
+	if (table->dragging && table->dragging->ended) table->dragging->ended(table, rows, count, operation); // 可能销毁列表
+	SDL_free(rows);
+}
+
+static const char *copy_text(const char *text) {
+	return text ? SDL_strdup(text) : NULL;
+}
+
+// 几行的预览图与缺口一样连在一起，按下的一行保持不动，与 NSDraggingFormationList 相同。
+static void stack_previews(const TableView *table, DraggingItem *items, int count, int first) {
+	float spacing = table->base.spacing, x = items[first].frame.x, top = items[first].frame.y, bottom = top + items[first].frame.h + spacing;
+	for (int i = first - 1; i >= 0; i--) {
+		if (items[i].frame.w < 0) continue;
+		top -= items[i].frame.h + spacing;
+		items[i].frame.x = x;
+		items[i].frame.y = top;
+	}
+	for (int i = first + 1; i < count; i++) {
+		if (items[i].frame.w < 0) continue;
+		items[i].frame.x = x;
+		items[i].frame.y = bottom;
+		bottom += items[i].frame.h + spacing;
+	}
+}
+
+static bool begin_dragging(TableView *table, int pressed) {
+	TableDrag *drag = table->drag;
+	const TableDragging *dragging = table->dragging;
+	bool several = is_selected(table, pressed) && table_view_get_selected_count(table) > 1;
+	int capacity = several ? table_view_get_selected_count(table) : 1, count = 0;
+	bool sorts = can_sort(table, pressed);
+	DraggingItem *items = SDL_calloc((size_t)capacity, sizeof *items);
+	ReorderPath *paths = SDL_malloc((size_t)capacity * sizeof *paths);
+	for (int row = several ? table_view_next_selected(table, -1) : pressed; items && paths && row >= 0 && count < capacity; row = several ? table_view_next_selected(table, row) : -1) {
+		DraggingItem item = {0};
+		bool provides = dragging->item_for_row && dragging->item_for_row(table, row, &item);
+		if (!provides && !can_sort(table, row)) continue;
+		sorts &= can_sort(table, row);
+		item.text = copy_text(item.text); // 应用可能每次使用同一个缓冲区
+		item.url = copy_text(item.url);
+		item.file = copy_text(item.file);
+		const TableCell *cell = find_cell(table, row);
+		if (cell) {
+			SDL_FRect frame = get_window_frame(table, row);
+			SDL_FPoint origin = view_convert_from_root(&table->base, (SDL_FPoint){frame.x, frame.y});
+			item.frame = (SDL_FRect){origin.x, origin.y, frame.w, frame.h};
+			if (item.image) item.image->refcount++;
+			else item.image = view_create_dragging_image(cell->view);
+		} else {
+			item.image = NULL;
+			item.frame.w = -1; // 不在屏幕上，没有预览图
+		}
+		paths[count] = to_path(row);
+		items[count++] = item;
+	}
+	int grabbed = 0;
+	while (grabbed < count - 1 && paths[grabbed].item != pressed) grabbed++;
+	if (count > 1) stack_previews(table, items, count, grabbed);
+	const DraggingSource source = {
+		.within_application = dragging->within_application | (sorts ? DRAG_OPERATION_MOVE : 0), .outside_application = dragging->outside_application,
+		.ignores_modifier_keys = !dragging->item_for_row, .ended = source_ended
+	};
+	bool begun = false;
+	Reorder *reorder = count ? reorder_create(paths, count) : NULL;
+	int *rows = reorder ? SDL_malloc((size_t)count * sizeof *rows) : NULL;
+	if (rows) {
+		for (int i = 0; i < count; i++) rows[i] = reorder->dragged[i].item;
+		*drag = (TableDrag){.pressed_row = -1, .reorder = reorder, .rows = rows, .row_count = count, .grabbed = grabbed, .sorts = sorts};
+		update_dragged_cells(table);
+		begun = view_begin_dragging_session(&table->base, items, count, &source);
+		if (!begun) clear_drag(table);
+	} else {
+		SDL_free(reorder);
+	}
+	for (int i = 0; i < count; i++) {
+		SDL_free((char *)items[i].text);
+		SDL_free((char *)items[i].url);
+		SDL_free((char *)items[i].file);
+		SDL_DestroySurface(items[i].image);
+	}
+	SDL_free(items);
+	SDL_free(paths);
+	return begun;
+}
+
+// MARK: ---接收拖放---
+static bool sorts_own(const TableView *table, const DraggingInfo *info) {
+	return info->source == &table->base && table->drag && table->drag->reorder && table->drag->sorts;
+}
+
+static bool SDLCALL accepts_drag(const View *view, const DraggingInfo *info) {
+	const TableView *table = TO_VIEW(view, TableView);
+	const TableDragging *dragging = table->dragging;
+	return sorts_own(table, info) || (dragging && dragging->validate_drop && dragging->types & info->types);
+}
+
+// 建议放在哪里，与 NSTableView 相同：离两行之间不到行高的四分之一时插入，否则放到这一行上。
+static int propose_drop(const TableView *table, float y, TableDropOperation *drop) {
+	double offset = (double)(y - table->base.y - table->base.padding.top) + (double)scroll_view_get_offset(&table->scroll).y;
+	*drop = TABLE_DROP_ABOVE;
+	if (!table->count || offset < 0) return 0;
+	if (offset >= get_total_height(table)) return table->count;
+	int row = find_row(table, offset);
+	double before = offset - get_row_offset(table, row), height = (double)get_row_height(table, row);
+	if (before < height / 4) return row;
+	if (height - before < height / 4) return row + 1;
+	*drop = TABLE_DROP_ON;
+	return row;
+}
+
+static void hide_drop(TableView *table) {
+	if (table->drag && table->drag->drop_shown) view_set_needs_display(&table->base);
+	if (table->drag) table->drag->drop_shown = false;
+}
+
+static DragOperation SDLCALL drag_updated(View *view, const DraggingInfo *info) {
+	TableView *table = TO_VIEW(view, TableView);
+	const TableDragging *dragging = table->dragging;
+	if (!dragging || !table->loaded) return DRAG_OPERATION_NONE;
+	float y = dragging_info_get_location(info, view).y;
+	if (sorts_own(table, info)) {
+		sort_at(table, y);
+		return DRAG_OPERATION_MOVE;
+	}
+	TableDrag *drag = table->drag ? table->drag : get_drag(table);
+	if (!drag || !dragging->validate_drop) return DRAG_OPERATION_NONE;
+	TableDropOperation drop;
+	int row = propose_drop(table, y, &drop);
+	DragOperation operation = dragging->validate_drop(table, info, &row, &drop) & info->source_operations;
+	bool shown = operation != DRAG_OPERATION_NONE && row >= 0 && row <= table->count - (drop == TABLE_DROP_ON);
+	if (shown != drag->drop_shown || row != drag->drop_row || drop != drag->drop) view_set_needs_display(view);
+	drag->drop_shown = shown;
+	drag->drop_row = row;
+	drag->drop = drop;
+	return shown ? operation : DRAG_OPERATION_NONE;
+}
+
+static void SDLCALL drag_exited(View *view, const DraggingInfo *info) {
+	TableView *table = TO_VIEW(view, TableView);
+	hide_drop(table);
+	if (sorts_own(table, info)) set_gathered(table, false); // 拖到外面时恢复原来的顺序
+}
+
+static bool SDLCALL perform_drag(View *view, const DraggingInfo *info) {
+	TableView *table = TO_VIEW(view, TableView);
+	if (sorts_own(table, info)) return finish_sorting(table);
+	if (!table->drag || !table->drag->drop_shown || !table->dragging || !table->dragging->accept_drop) return false;
+	hide_drop(table);
+	return table->dragging->accept_drop(table, info, table->drag->drop_row, table->drag->drop);
+}
+
+static void SDLCALL drag_ended(View *view, const DraggingInfo *info) {
+	TableView *table = TO_VIEW(view, TableView);
+	(void)info;
+	hide_drop(table);
+	if (table->drag && table->drag->landing_count) clear_drag(table);
+}
+
+static const DraggingDestination drag_destination = {
+	.accepts = accepts_drag, .entered = drag_updated, .updated = drag_updated, .exited = drag_exited, .perform = perform_drag, .ended = drag_ended
+};
+
+// MARK: ---按下---
 static bool SDLCALL touch_began(View *view, Touch *touch) {
 	TableView *table = TO_VIEW(view, TableView);
 	if (scroll_view_responder.touch_began(view, touch)) return true;
-	if (!table->allows_selection || !table->loaded || !table->count) return false;
-	view_become_first_responder(view);
-	int row = find_row_at(table, touch_get_location(touch, view).y);
-	if (row < 0) return true;
-	bool multiple = table->allows_multiple_selection;
-	if (multiple && touch->modifiers & SDL_KMOD_SHIFT) select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row);
-	else if (multiple && touch->modifiers & COMMAND_MOD) table_view_set_selected(table, row, !table_view_is_selected(table, row));
-	else table_view_select(table, row);
-	send_selection(table, row);
+	if (!table->loaded || !table->count) return false;
+	SDL_FPoint point = touch_get_location(touch, view);
+	int row = find_row_at(table, point.y);
+	bool drags = can_drag(table, row) && get_drag(table);
+	if (!table->allows_selection && !drags) return false;
+	if (table->allows_selection) view_become_first_responder(view);
+	if (drags) { // 移动之后才知道是不是拖动，所以松开时才选择
+		table->drag->pressed_row = row;
+		table->drag->pressed_point = touch->location;
+		table->drag->pressed_modifiers = touch->modifiers;
+		table->drag->refused = false;
+	} else if (row >= 0) {
+		select_pressed(table, row, touch->modifiers);
+	}
 	return true;
+}
+
+static void SDLCALL touch_moved(View *view, Touch *touch) {
+	TableView *table = TO_VIEW(view, TableView);
+	int row = table->drag ? table->drag->pressed_row : -1;
+	if (row < 0) {
+		scroll_view_responder.touch_moved(view, touch);
+		return;
+	}
+	if (table->drag->refused) return;
+	SDL_FPoint start = table->drag->pressed_point;
+	if (SDL_fabsf(touch->location.x - start.x) < DRAG_DISTANCE && SDL_fabsf(touch->location.y - start.y) < DRAG_DISTANCE) return;
+	table->drag->refused = row >= table->count || !begin_dragging(table, row); // 按住时行数可能改变
+}
+
+static void SDLCALL touch_ended(View *view, Touch *touch) {
+	TableView *table = TO_VIEW(view, TableView);
+	int row = table->drag ? table->drag->pressed_row : -1;
+	if (row < 0) {
+		scroll_view_responder.touch_ended(view, touch);
+		return;
+	}
+	table->drag->pressed_row = -1;
+	if (table->allows_selection && row < table->count) select_pressed(table, row, table->drag->pressed_modifiers);
+}
+
+static void SDLCALL touch_cancelled(View *view, Touch *touch) {
+	TableView *table = TO_VIEW(view, TableView);
+	if (table->drag && table->drag->reorder) return; // 改为拖动
+	if (table->drag && table->drag->pressed_row >= 0) table->drag->pressed_row = -1;
+	else scroll_view_responder.touch_cancelled(view, touch);
 }
 
 static bool SDLCALL press_began(View *view, const KeyPress *press) {
@@ -731,14 +1193,40 @@ static void float_header(const TableView *table, float top) {
 static bool draw_selection(const TableView *table, const TableCell *cell, ViewDrawContext *ctx) {
 	bool joins = table->base.spacing <= 0;
 	float radius = table->selected_corner_radius;
-	float top = joins && table_view_is_selected(table, cell->row - 1) ? 0 : radius;
-	float bottom = joins && table_view_is_selected(table, cell->row + 1) ? 0 : radius;
+	float top = joins && is_selected(table, cell->row - 1) ? 0 : radius;
+	float bottom = joins && is_selected(table, cell->row + 1) ? 0 : radius;
 	const View *view = cell->view;
 	View row = {
 		.x = view->x, .y = view->y, .width = view->width, .height = view->height, .opacity = 1,
 		.background = background_color(table->selected_color), .corner_radius = {top, top, bottom, bottom}
 	};
 	return view_draw_background(&row, ctx);
+}
+
+// 接收拖放时，松开后放到的一行。
+static bool draw_drop_row(const TableView *table, const TableCell *cell, ViewDrawContext *ctx) {
+	const View *view = cell->view;
+	float radius = table->selected_corner_radius;
+	const View row = {
+		.x = view->x + 1, .y = view->y + 1, .width = view->width - 2, .height = view->height - 2, .opacity = 1, .corner_radius = {radius, radius, radius, radius},
+		.background = background_color(table->selected_color), .border = {.width = 2, .color = COLOR_SELECTED_CONTENT}
+	};
+	return view_draw_background(&row, ctx);
+}
+
+// 插到两行之间时的线，画在行的上面。
+static bool SDLCALL draw_above(const View *view, ViewDrawContext *ctx) {
+	const TableView *table = TO_VIEW(view, TableView);
+	const TableDrag *drag = table->drag;
+	if (drag && drag->drop_shown && drag->drop == TABLE_DROP_ABOVE) {
+		double offset = get_row_offset(table, drag->drop_row) - (drag->drop_row ? (double)view->spacing / 2 : 0) - (double)scroll_view_get_offset(&table->scroll).y;
+		const View line = {
+			.x = view->x + view->padding.left, .y = (float)((double)(view->y + view->padding.top) + offset) - DROP_LINE_WIDTH / 2,
+			.width = view->width - view->padding.left - view->padding.right, .height = DROP_LINE_WIDTH, .opacity = 1, .background = background_color(COLOR_SELECTED_CONTENT)
+		};
+		if (!view_draw_background(&line, ctx)) return false;
+	}
+	return scroll_view_class.draw_above(view, ctx);
 }
 
 static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
@@ -748,13 +1236,16 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	float offset = SDL_roundf(scroll_view_get_offset(&table->scroll).y * ctx->scale) / ctx->scale;
 	float_header(table, view->y - shift.y + offset);
 	bool outlined = view->menu && view->menu->is_open && view->menu->view == view && table->clicked_row >= 0;
-	if (!table->selected_color.a && !outlined) return true;
+	const TableDrag *drag = table->drag;
+	int drop_row = drag && drag->drop_shown && drag->drop == TABLE_DROP_ON ? drag->drop_row : -1;
+	if (!table->selected_color.a && !outlined && drop_row < 0) return true;
 	ViewDrawContext inner = *ctx;
 	inner.offset_x += shift.x;
 	inner.offset_y += shift.y - offset;
 	for (int i = 0; i < table->cell_count; i++) {
 		const TableCell *cell = &table->cells[i];
-		if (cell->row >= 0 && table->selected_color.a && table_view_is_selected(table, cell->row) && !draw_selection(table, cell, &inner)) return false;
+		if (cell->row >= 0 && table->selected_color.a && is_selected(table, cell->row) && !is_dragged(table, cell->row) && !draw_selection(table, cell, &inner)) return false;
+		if (drop_row >= 0 && cell->row == drop_row && !draw_drop_row(table, cell, &inner)) return false;
 		if (!outlined || cell->row != table->clicked_row) continue;
 		float radius = table->selected_corner_radius;
 		const View outline = {
@@ -769,6 +1260,7 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 // MARK: ---Public---
 void table_view_reload(TableView *table) {
 	table->loaded = false;
+	clear_drag(table);
 	table->pending.row = -1;
 	for (int i = table->cell_count - 1; i >= 0; i--) {
 		if (table->cells[i].row != -1) recycle(table, i);
@@ -777,6 +1269,7 @@ void table_view_reload(TableView *table) {
 }
 
 void table_view_reload_row(TableView *table, int row) {
+	row = get_shown_row(table, row);
 	TableCell *cell = row >= 0 && table->loaded && row < table->count ? find_cell(table, row) : NULL;
 	if (!cell) return;
 	const View *view = cell->view;
@@ -804,7 +1297,7 @@ bool table_view_select(TableView *table, int row) {
 bool table_view_set_selected(TableView *table, int row, bool selected) {
 	load(table);
 	if (row < 0 || row >= table->count || is_header(table, row)) return false;
-	bool changed = table_view_is_selected(table, row) != selected;
+	bool changed = is_selected(table, row) != selected;
 	if (!prepare_flags(table)) return changed && table_view_select(table, selected ? row : -1);
 	set_flag(table, row, selected);
 	table->anchor_row = table->lead_row = row;
@@ -823,8 +1316,7 @@ bool table_view_select_all(TableView *table) {
 }
 
 bool table_view_is_selected(const TableView *table, int row) {
-	if (row < 0 || row >= table->count) return false;
-	return table->selected ? table->selected[row] : row == table->selected_row;
+	return is_selected(table, get_shown_row(table, row));
 }
 
 int table_view_get_selected_count(const TableView *table) {
@@ -857,14 +1349,14 @@ bool table_view_scroll_to_row(TableView *table, int row) {
 }
 
 View *table_view_get_cell(const TableView *table, int row) {
-	const TableCell *cell = row >= 0 ? find_cell(table, row) : NULL;
+	const TableCell *cell = row >= 0 ? find_cell(table, get_shown_row(table, row)) : NULL;
 	return cell ? cell->view : NULL;
 }
 
 int table_view_get_row(const TableView *table, const View *view) {
 	while (view && view->parent != &table->base) view = view->parent;
 	for (int i = 0; view && i < table->cell_count; i++) {
-		if (table->cells[i].view == view) return table->cells[i].row;
+		if (table->cells[i].view == view) return get_source_row(table, table->cells[i].row);
 	}
 	return -1;
 }
@@ -872,6 +1364,12 @@ int table_view_get_row(const TableView *table, const View *view) {
 // MARK: ---LifeCycle---
 static void SDLCALL deinit_view(View *view) {
 	TableView *table = TO_VIEW(view, TableView);
+	if (table->drag) {
+		SDL_free(table->drag->reorder);
+		SDL_free(table->drag->rows);
+		SDL_free(table->drag);
+		table->drag = NULL;
+	}
 	free_heights(table);
 	SDL_free(table->headers);
 	SDL_free(table->selected);
@@ -892,6 +1390,7 @@ static const ViewClass *get_class(void) {
 	view_class.layout_subviews = layout_subviews;
 	view_class.prepare_draw = prepare_draw;
 	view_class.draw_content = draw_content;
+	view_class.draw_above = draw_above;
 	view_class.deinit = deinit_view;
 	return &view_class;
 }
@@ -906,6 +1405,10 @@ static const ViewResponder *get_responder(void) {
 	static ViewResponder responder;
 	responder = scroll_view_responder;
 	responder.touch_began = touch_began;
+	responder.touch_moved = touch_moved;
+	responder.touch_ended = touch_ended;
+	responder.touch_cancelled = touch_cancelled;
+	responder.dragging_destination = &drag_destination;
 	responder.press_began = press_began;
 	responder.menu_for_location = menu_for_location;
 	responder.autoscroll = autoscroll;

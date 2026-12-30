@@ -1,6 +1,7 @@
 #include "GridView.h"
 #include "Foundation/math.h"
 #include "Menu.h"
+#include "Reorder.h"
 #include <float.h>
 #include <stdlib.h>
 
@@ -11,6 +12,9 @@
 #endif
 
 #define FLICK_VELOCITY 100.0f // 松手时超过这个速度就翻到下一页
+#define DRAG_DISTANCE 5.0f    // 按住移动多远才算拖动，与拖动手势相同
+#define DROP_LINE_WIDTH 2.0f  // 与 NSCollectionView 相同
+#define MOVE_ANIMATION ANIMATION_EASE_IN_OUT(0.25f)
 
 // 按同一个分区中从前到后的顺序排列。
 typedef enum ElementKind {
@@ -57,6 +61,10 @@ typedef struct GridSectionState {
 	int selected_count;
 } GridSectionState;
 
+typedef struct GridMove {
+	GridPath from, to; // 先取出再放入
+} GridMove;
+
 // 改变之前的布局，用来得到动画的起点。
 typedef struct GridChange {
 	GridPath path; // 从这里开始，把 removed 项换成 inserted 项
@@ -65,7 +73,27 @@ typedef struct GridChange {
 	double *tops;
 	int count;
 	double moved; // 同时滚动的距离
+	const GridMove *moves; // 移动时依次移动了哪些项
+	int move_count;
 } GridChange;
+
+typedef struct GridDrag {
+	GridPath pressed; // 按下的项，还不知道是点击还是拖动，没有时为 GRID_PATH_NONE
+	SDL_FPoint pressed_point;
+	SDL_Keymod pressed_modifiers;
+	bool refused; // 这一项不能拖动，松开时仍然选择
+
+	Reorder *reorder;  // 正在拖动自己的项。只要不为 NULL，这些项就隐藏着
+	bool sorts;        // 可以拖动排序
+	GridPath *paths;   // 拖动的项在数据中的位置，用于 ended
+	int path_count;
+	GridPath landing;  // 刚刚放下的项，预览图滑到之后才显示
+	int landing_count;
+
+	bool drop_shown; // 正在接收，显示放在哪里
+	GridPath drop_path;
+	GridDropOperation drop;
+} GridDrag;
 
 static const GridElement no_element = {ELEMENT_ITEM, {-1, -1}};
 
@@ -87,6 +115,42 @@ static bool has_path(const GridView *grid, GridPath path) {
 
 static bool scrolls_across(const GridSectionState *state) {
 	return state->layout.section.orthogonal_scrolling != GRID_ORTHOGONAL_NONE;
+}
+
+// MARK: ---拖动时的位置---
+// 拖动排序时，path 都是显示的位置，只有询问应用时换算为数据的位置。
+static ReorderPath to_reorder(GridPath path) {
+	return (ReorderPath){path.section, path.item};
+}
+
+static GridPath from_reorder(ReorderPath path) {
+	return GRID_PATH(path.section, path.item);
+}
+
+static GridPath get_source_path(const GridView *grid, GridPath path) {
+	bool moved = grid->drag && grid->drag->reorder && path.section >= 0;
+	return moved ? from_reorder(reorder_get_source(grid->drag->reorder, to_reorder(path))) : path;
+}
+
+static GridPath get_shown_path(const GridView *grid, GridPath path) {
+	bool moved = grid->drag && grid->drag->reorder && path.section >= 0;
+	return moved ? from_reorder(reorder_get_shown(grid->drag->reorder, to_reorder(path))) : path;
+}
+
+// 正在拖动，由预览图代替。
+static bool is_dragged(const GridView *grid, GridElement element) {
+	const GridDrag *drag = grid->drag;
+	if (!drag || element.kind != ELEMENT_ITEM || element.path.section < 0) return false;
+	if (drag->reorder && reorder_is_gap(drag->reorder, to_reorder(element.path))) return true;
+	return drag->landing_count && element.path.section == drag->landing.section && element.path.item >= drag->landing.item && element.path.item < drag->landing.item + drag->landing_count;
+}
+
+// 把 from 移到 to 之后，path 在哪里。
+static GridPath get_moved_path(GridPath path, GridPath from, GridPath to) {
+	if (is_same_path(path, from)) return to;
+	if (path.section == from.section && path.item > from.item) path.item--;
+	if (path.section == to.section && path.item >= to.item) path.item++;
+	return path;
 }
 
 // MARK: ---位置---
@@ -250,8 +314,10 @@ static void change_flags(GridSectionState *state, int item, int removed, int ins
 	SDL_memset(grown + item, 0, (size_t)inserted);
 }
 
+static bool is_selected(const GridView *grid, GridPath path);
+
 static void update_selected_path(GridView *grid) {
-	if (!grid_view_is_selected(grid, grid->selected_path)) grid->selected_path = grid_view_next_selected(grid, GRID_PATH_NONE);
+	if (!is_selected(grid, grid->selected_path)) grid->selected_path = grid_view_next_selected(grid, GRID_PATH_NONE);
 }
 
 // 按 container 重新计算每个分区。
@@ -485,7 +551,7 @@ static View *request_view(GridView *grid, GridElement element) {
 		element.kind == ELEMENT_FOOTER ? grid->footer_for_section : grid->background_for_section;
 	grid->requested = NULL;
 	grid->showing = &element;
-	View *view = element.kind == ELEMENT_ITEM ? (grid->cell_for_item ? grid->cell_for_item(grid, element.path) : NULL) :
+	View *view = element.kind == ELEMENT_ITEM ? (grid->cell_for_item ? grid->cell_for_item(grid, get_source_path(grid, element.path)) : NULL) :
 		provider ? provider(grid, element.path.section) : NULL;
 	grid->showing = NULL;
 	return view;
@@ -519,10 +585,12 @@ static bool measure(GridView *grid, View *view, GridElement element) {
 // 改变之前所在的位置，新插入的项返回 false。
 static bool get_old_frame(const GridView *grid, GridElement element, SDL_FRect *frame) {
 	const GridChange *change = grid->change;
+	int section = element.path.section;
+	for (int i = change->move_count - 1; i >= 0 && element.kind == ELEMENT_ITEM; i--) element.path = get_moved_path(element.path, change->moves[i].to, change->moves[i].from);
 	const GridSectionState *state = &grid->sections[element.path.section];
-	if (element.path.section >= change->count) return false;
+	if (element.path.section >= change->count || element.path.section != section) return false; // 从其他分区移来的直接出现
 	const GridSectionLayout *old = &change->layouts[element.path.section];
-	if (element.kind == ELEMENT_ITEM && element.path.section == change->path.section && element.path.item >= change->path.item) {
+	if (!change->move_count && element.kind == ELEMENT_ITEM && element.path.section == change->path.section && element.path.item >= change->path.item) {
 		if (element.path.item < change->path.item + change->inserted) return false;
 		element.path.item += change->removed - change->inserted;
 	}
@@ -553,7 +621,7 @@ static bool show(GridView *grid, GridElement element, bool keeps) {
 	bool existed = !grid->change || get_old_frame(grid, element, &old);
 	if (!keeps || !is_same_element(cell->last, element)) animation_reset(view); // 换成了其他内容，不从原来的位置移动过来
 	view->transition = existed ? TRANSITION_NONE : grid->item_transition; // 滚动时直接出现
-	view->omitted = false;
+	view->omitted = is_dragged(grid, element);
 	view->shift = (SDL_FPoint){0};
 	cell->element = cell->last = element;
 	cell->wanted = true;
@@ -913,6 +981,9 @@ static Size SDLCALL fitting_size(View *view, float width, float height) {
 
 // MARK: ---改变---
 // 记录现在的布局，之后的变化以它为起点。
+static bool mark(GridView *grid, GridPath path, bool selected);
+static void clear_drag(GridView *grid);
+
 static void begin_change(GridView *grid, GridChange *change) {
 	change->layouts = SDL_calloc((size_t)grid->count + 1, sizeof *change->layouts);
 	change->tops = SDL_calloc((size_t)grid->count + 1, sizeof *change->tops);
@@ -940,8 +1011,9 @@ static GridPath shift_path(GridPath path, GridPath from, int removed, int insert
 
 static void change_items(GridView *grid, GridPath path, int removed, int inserted) {
 	if (!grid->loaded) return; // 显示时会读取新的内容
+	bool dragging = grid->drag && grid->drag->reorder; // 显示的顺序与数据不同，重新读取全部内容
 	GridSectionState *state = path.section >= 0 && path.section < grid->count ? &grid->sections[path.section] : NULL;
-	bool valid = state && path.item >= 0 && removed >= 0 && inserted >= 0 && path.item + removed <= state->count && state->layout.count == state->count;
+	bool valid = !dragging && state && path.item >= 0 && removed >= 0 && inserted >= 0 && path.item + removed <= state->count && state->layout.count == state->count;
 	if (!valid || !grid->item_count || grid->item_count(grid, path.section) != state->count - removed + inserted) {
 		grid_view_reload(grid);
 		return;
@@ -991,6 +1063,63 @@ void grid_view_remove_items(GridView *grid, GridPath path, int count) {
 	change_items(grid, path, count, 0);
 }
 
+// 只改变记录的顺序和布局，内存不足时返回 false。
+static bool move_item(GridView *grid, GridPath from, GridPath to) {
+	GridSectionState *source = &grid->sections[from.section], *target = &grid->sections[to.section];
+	Size size = source->layout.uniform ? (Size){-1, -1} : source->layout.sizes[from.item];
+	bool selected = is_selected(grid, from);
+	change_flags(source, from.item, 1, 0);
+	source->count--;
+	bool ok = grid_layout_change(&source->layout, from.item, 1, 0) || !source->count;
+	change_flags(target, to.item, 0, 1);
+	target->count++;
+	ok &= grid_layout_change(&target->layout, to.item, 0, 1);
+	if (size.width >= 0 && size.height >= 0 && grid_layout_set_size(&target->layout, to.item, size)) grid_layout_update(&target->layout);
+	if (selected) mark(grid, to, true);
+	GridPath *paths[] = {&grid->selected_path, &grid->anchor_path, &grid->lead_path, &grid->clicked_path};
+	for (size_t i = 0; i < SDL_arraysize(paths); i++) *paths[i] = get_moved_path(*paths[i], from, to);
+	for (int i = 0; i < grid->cell_count; i++) {
+		GridCell *cell = &grid->cells[i];
+		if (!is_shown(cell)) cell->last = no_element;
+		else if (cell->element.kind == ELEMENT_ITEM) cell->element.path = cell->last.path = get_moved_path(cell->element.path, from, to);
+	}
+	return ok;
+}
+
+static void update_dragged_cells(GridView *grid) {
+	for (int i = 0; i < grid->cell_count; i++) {
+		if (is_shown(&grid->cells[i])) grid->cells[i].view->omitted = is_dragged(grid, grid->cells[i].element);
+	}
+}
+
+// 依次移动，再一起移到新的位置。
+static void move_items(GridView *grid, const GridMove *moves, int count) {
+	Anchor anchor = {GRID_PATH_NONE, 0};
+	GridChange change = {.path = GRID_PATH_NONE, .moves = moves, .move_count = count};
+	begin_change(grid, &change);
+	bool ok = true;
+	for (int i = 0; i < count; i++) ok &= move_item(grid, moves[i].from, moves[i].to);
+	if (!ok) grid->loaded = false; // 内存不足，之后重新读取
+	grid->pending.path = GRID_PATH_NONE;
+	update_tops(grid);
+	update_dragged_cells(grid);
+	restore_anchor(grid, anchor);
+	resize_content(grid);
+	end_change(grid);
+	sort_views(grid);
+	view_set_needs_display(&grid->base);
+}
+
+void grid_view_move_item(GridView *grid, GridPath from, GridPath to) {
+	if (!grid->loaded) return;
+	bool valid = !(grid->drag && grid->drag->reorder) && has_path(grid, from) && to.section >= 0 && to.section < grid->count && to.item >= 0 && grid->item_count;
+	bool same = from.section == to.section;
+	valid = valid && to.item <= grid->sections[to.section].count - same;
+	valid = valid && grid->item_count(grid, from.section) == grid->sections[from.section].count - !same && grid->item_count(grid, to.section) == grid->sections[to.section].count + !same;
+	if (!valid) grid_view_reload(grid);
+	else if (!is_same_path(from, to)) move_items(grid, &(GridMove){from, to}, 1);
+}
+
 void grid_view_invalidate_layout(GridView *grid) {
 	if (!grid->loaded || grid->container.width <= 0) return;
 	Anchor anchor = find_anchor(grid);
@@ -1009,6 +1138,7 @@ void grid_view_invalidate_layout(GridView *grid) {
 
 void grid_view_reload(GridView *grid) {
 	grid->loaded = false;
+	clear_drag(grid);
 	grid->pending.path = GRID_PATH_NONE;
 	for (int i = grid->cell_count - 1; i >= 0; i--) {
 		if (is_shown(&grid->cells[i])) recycle(grid, i);
@@ -1017,6 +1147,7 @@ void grid_view_reload(GridView *grid) {
 }
 
 void grid_view_reload_item(GridView *grid, GridPath path) {
+	path = get_shown_path(grid, path);
 	const GridElement element = {ELEMENT_ITEM, path};
 	GridCell *cell = grid->loaded && has_path(grid, path) ? find_cell(grid, element) : NULL;
 	if (!cell) return;
@@ -1033,8 +1164,12 @@ void grid_view_reload_item(GridView *grid, GridPath path) {
 }
 
 // MARK: ---选择---
-bool grid_view_is_selected(const GridView *grid, GridPath path) {
+static bool is_selected(const GridView *grid, GridPath path) {
 	return has_path(grid, path) && grid->sections[path.section].selected && grid->sections[path.section].selected[path.item];
+}
+
+bool grid_view_is_selected(const GridView *grid, GridPath path) {
+	return is_selected(grid, get_shown_path(grid, path));
 }
 
 int grid_view_get_selected_count(const GridView *grid) {
@@ -1083,7 +1218,7 @@ bool grid_view_select(GridView *grid, GridPath path) {
 bool grid_view_set_selected(GridView *grid, GridPath path, bool selected) {
 	load(grid, get_container(grid));
 	if (!has_path(grid, path)) return false;
-	bool changed = grid_view_is_selected(grid, path) != selected;
+	bool changed = is_selected(grid, path) != selected;
 	if (!grid->allows_multiple_selection) return changed && grid_view_select(grid, selected ? path : GRID_PATH_NONE);
 	if (!mark(grid, path, selected)) return false;
 	grid->anchor_path = grid->lead_path = path;
@@ -1160,19 +1295,391 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	return view->menu;
 }
 
+static void select_pressed(GridView *grid, GridPath path, SDL_Keymod modifiers) {
+	bool multiple = grid->allows_multiple_selection;
+	if (multiple && modifiers & SDL_KMOD_SHIFT) select_range(grid, has_path(grid, grid->anchor_path) ? grid->anchor_path : path, path);
+	else if (multiple && modifiers & COMMAND_MOD) grid_view_set_selected(grid, path, !is_selected(grid, path));
+	else grid_view_select(grid, path);
+	send_selection(grid, path);
+}
+
+// MARK: ---拖动自己的项---
+static GridDrag *get_drag(GridView *grid) {
+	if (!grid->drag) grid->drag = SDL_calloc(1, sizeof *grid->drag);
+	if (grid->drag) grid->drag->pressed = GRID_PATH_NONE;
+	return grid->drag;
+}
+
+static bool can_sort(GridView *grid, GridPath path) {
+	const GridDragging *dragging = grid->dragging;
+	return dragging && dragging->move_item && (!dragging->can_move_item || dragging->can_move_item(grid, path));
+}
+
+static bool can_drag(GridView *grid, GridPath path) {
+	return path.section >= 0 && grid->dragging && (grid->dragging->item_for_path || can_sort(grid, path));
+}
+
+static void clear_drag(GridView *grid) {
+	GridDrag *drag = grid->drag;
+	if (!drag) return;
+	SDL_free(drag->reorder);
+	SDL_free(drag->paths);
+	*drag = (GridDrag){.pressed = GRID_PATH_NONE};
+	update_dragged_cells(grid);
+}
+
+static void animate_moves(GridView *grid, const GridMove *moves, int count) {
+	animation_begin(&grid->base, MOVE_ANIMATION);
+	move_items(grid, moves, count);
+	animation_end();
+}
+
+// 按现在的缺口，把拖动的几项连在一起，或者放回各自原来的位置。
+static void set_gathered(GridView *grid, bool gathered) {
+	Reorder *reorder = grid->drag->reorder;
+	GridMove *moves = reorder->gathered == gathered ? NULL : SDL_malloc((size_t)reorder->count * sizeof *moves);
+	if (!moves) return;
+	int count = 0;
+	for (int k = 0; k < reorder->count; k++) {
+		ReorderPath from, to;
+		reorder_get_move(reorder, gathered ? k : reorder->count - 1 - k, &from, &to);
+		GridPath a = from_reorder(from), b = from_reorder(to);
+		if (!is_same_path(a, b)) moves[count++] = gathered ? (GridMove){a, b} : (GridMove){b, a};
+	}
+	reorder->gathered = gathered;
+	animate_moves(grid, moves, count);
+	SDL_free(moves);
+}
+
+static void move_gap(GridView *grid, GridPath to) {
+	Reorder *reorder = grid->drag->reorder;
+	GridPath from = from_reorder(reorder->gap);
+	int count = reorder->count;
+	GridMove *moves = is_same_path(from, to) ? NULL : SDL_malloc((size_t)count * sizeof *moves);
+	if (!moves) return;
+	for (int i = 0; i < count; i++) {
+		bool forward = from.section == to.section && to.item > from.item; // 向后移动时，每次都取第一个
+		moves[i] = forward ? (GridMove){from, GRID_PATH(to.section, to.item + count - 1)} :
+			(GridMove){GRID_PATH(from.section, from.item + (from.section == to.section ? i : 0)), GRID_PATH(to.section, to.item + i)};
+	}
+	reorder->gap = to_reorder(to);
+	animate_moves(grid, moves, count);
+	SDL_free(moves);
+}
+
+// 按应用的限制调整后，移动或打开缺口。
+static void place_gap(GridView *grid, GridPath gap) {
+	Reorder *reorder = grid->drag->reorder;
+	const GridDragging *dragging = grid->dragging;
+	if (dragging->target_path) gap = dragging->target_path(grid, from_reorder(reorder->dragged[0]), gap);
+	if (gap.section < 0 || gap.section >= grid->count) return;
+	int count = grid->sections[gap.section].count; // 不包括拖动的项
+	for (int i = 0; i < reorder->count; i++) count -= reorder->gathered ? reorder->gap.section == gap.section : reorder->dragged[i].section == gap.section;
+	gap.item = SDL_clamp(gap.item, 0, count);
+	if (reorder->gathered) {
+		move_gap(grid, gap);
+	} else {
+		reorder->gap = to_reorder(gap);
+		set_gathered(grid, true);
+	}
+}
+
+// point 在某个分区的最后一项之后时，返回这个分区。
+static int find_section_end(const GridView *grid, SDL_FPoint point) {
+	if (!grid->count) return -1;
+	double y = (double)(point.y - grid->base.y) + get_top(grid);
+	int section = find_section(grid, y);
+	const GridSectionState *state = &grid->sections[section];
+	if (y < state->top) return -1; // 最后一个分区下面的空白也算
+	if (!state->count) return section;
+	SDL_FRect last = get_shown_frame(grid, GRID_PATH(section, state->count - 1));
+	point.y += scroll_view_get_offset(&grid->scroll).y;
+	return point.y >= last.y + last.h || (point.y >= last.y && point.x >= last.x + last.w) ? section : -1;
+}
+
+// 指针移到 point 处，让其他项让开。
+static void sort_at(GridView *grid, SDL_FPoint point) {
+	Reorder *reorder = grid->drag->reorder;
+	GridPath path = find_path_at(grid, point);
+	if (!reorder->gathered) {
+		int end = path.section < 0 ? find_section_end(grid, point) : -1;
+		GridPath source = path.section >= 0 ? path : end >= 0 ? GRID_PATH(end, grid->sections[end].count) : from_reorder(reorder->dragged[0]);
+		place_gap(grid, from_reorder(reorder_get_place(reorder, to_reorder(source))));
+		path = find_path_at(grid, point);
+	}
+	ReorderPath gap;
+	if (path.section < 0) { // 在空白处
+		reorder_leave(reorder);
+		int end = find_section_end(grid, point);
+		if (end >= 0) place_gap(grid, GRID_PATH(end, grid->sections[end].count));
+	} else if (reorder_cross(reorder, to_reorder(path), &gap)) {
+		place_gap(grid, from_reorder(gap));
+		path = find_path_at(grid, point);
+		if (path.section < 0 || reorder_is_gap(reorder, to_reorder(path))) reorder_leave(reorder); // 指针已经不在越过的项上
+	}
+}
+
+static SDL_FRect get_window_frame(GridView *grid, GridPath path) {
+	const GridElement element = {ELEMENT_ITEM, path};
+	SDL_FRect frame = get_frame(grid, element);
+	const View probe = {.parent = get_parent(grid, element), .x = frame.x, .y = frame.y, .width = frame.w, .height = frame.h, .transform = TRANSFORM_IDENTITY};
+	SDL_FPoint origin = view_convert_to_root(&probe, (SDL_FPoint){frame.x, frame.y});
+	return (SDL_FRect){origin.x, origin.y, frame.w, frame.h};
+}
+
+// 放下：依次修改应用的数据。显示的顺序已经是这样，不需要再改变。
+static bool finish_sorting(GridView *grid) {
+	GridDrag *drag = grid->drag;
+	Reorder *reorder = drag->reorder;
+	int count = reorder->count;
+	const GridDragging *dragging = grid->dragging;
+	GridPath gap = from_reorder(reorder->gap);
+	SDL_FRect *frames = SDL_malloc((size_t)count * sizeof *frames);
+	for (int i = 0; frames && i < count; i++) frames[i] = get_window_frame(grid, GRID_PATH(gap.section, gap.item + i));
+	if (frames) dragging_animate_to(frames, count);
+	SDL_free(frames);
+	drag->reorder = NULL; // 从现在起两种位置相同
+	drag->landing = gap;
+	drag->landing_count = count;
+	for (int i = 0; i < count; i++) {
+		ReorderPath from, to;
+		reorder_get_move(reorder, i, &from, &to);
+		if (!is_same_path(from_reorder(from), from_reorder(to))) dragging->move_item(grid, from_reorder(from), from_reorder(to));
+	}
+	SDL_free(reorder);
+	return true;
+}
+
+static void SDLCALL source_ended(View *view, SDL_FPoint location, DragOperation operation) {
+	(void)location;
+	GridView *grid = TO_VIEW(view, GridView);
+	GridDrag *drag = grid->drag;
+	if (!drag || !drag->reorder) return; // 已经在自己里面放下，或者重新读取过
+	set_gathered(grid, false);
+	GridPath *paths = drag->paths;
+	int count = drag->path_count;
+	drag->paths = NULL;
+	clear_drag(grid);
+	if (grid->dragging && grid->dragging->ended) grid->dragging->ended(grid, paths, count, operation); // 可能销毁网格
+	SDL_free(paths);
+}
+
+static const char *copy_text(const char *text) {
+	return text ? SDL_strdup(text) : NULL;
+}
+
+// 几项的预览图斜着叠在按下的一项周围，与 NSDraggingFormationStack 相同。
+static void stack_previews(DraggingItem *items, const ReorderPath *paths, int count, GridPath pressed) {
+	const float step = 6;
+	int first = 0;
+	while (first < count - 1 && !is_same_path(from_reorder(paths[first]), pressed)) first++;
+	const SDL_FRect base = items[first].frame;
+	for (int i = 0; i < count; i++) {
+		SDL_FRect *frame = &items[i].frame;
+		float offset = (float)SDL_clamp(i - first, -3, 3) * step;
+		if (frame->w < 0) continue;
+		frame->x = base.x + (base.w - frame->w) / 2 + offset;
+		frame->y = base.y + (base.h - frame->h) / 2 + offset;
+	}
+}
+
+static bool begin_dragging(GridView *grid, GridPath pressed) {
+	GridDrag *drag = grid->drag;
+	const GridDragging *dragging = grid->dragging;
+	bool several = is_selected(grid, pressed) && grid_view_get_selected_count(grid) > 1, sorts = can_sort(grid, pressed);
+	int capacity = several ? grid_view_get_selected_count(grid) : 1, count = 0;
+	DraggingItem *items = SDL_calloc((size_t)capacity, sizeof *items);
+	ReorderPath *paths = SDL_malloc((size_t)capacity * sizeof *paths);
+	GridPath path = several ? grid_view_next_selected(grid, GRID_PATH_NONE) : pressed;
+	for (; items && paths && path.section >= 0 && count < capacity; path = several ? grid_view_next_selected(grid, path) : GRID_PATH_NONE) {
+		DraggingItem item = {0};
+		bool provides = dragging->item_for_path && dragging->item_for_path(grid, path, &item);
+		if (!provides && !can_sort(grid, path)) continue;
+		sorts &= can_sort(grid, path);
+		item.text = copy_text(item.text); // 应用可能每次使用同一个缓冲区
+		item.url = copy_text(item.url);
+		item.file = copy_text(item.file);
+		const GridCell *cell = find_cell(grid, (GridElement){ELEMENT_ITEM, path});
+		if (cell) {
+			SDL_FRect frame = get_window_frame(grid, path);
+			SDL_FPoint origin = view_convert_from_root(&grid->base, (SDL_FPoint){frame.x, frame.y});
+			item.frame = (SDL_FRect){origin.x, origin.y, frame.w, frame.h};
+			if (item.image) item.image->refcount++;
+			else item.image = view_create_dragging_image(cell->view);
+		} else {
+			item.image = NULL;
+			item.frame.w = -1; // 不在屏幕上，没有预览图
+		}
+		paths[count] = to_reorder(path);
+		items[count++] = item;
+	}
+	if (count > 1) stack_previews(items, paths, count, pressed);
+	const DraggingSource source = {
+		.within_application = dragging->within_application | (sorts ? DRAG_OPERATION_MOVE : 0), .outside_application = dragging->outside_application,
+		.ignores_modifier_keys = !dragging->item_for_path, .ended = source_ended
+	};
+	bool begun = false;
+	Reorder *reorder = count ? reorder_create(paths, count) : NULL;
+	GridPath *dragged = reorder ? SDL_malloc((size_t)count * sizeof *dragged) : NULL;
+	if (dragged) {
+		for (int i = 0; i < count; i++) dragged[i] = from_reorder(reorder->dragged[i]);
+		*drag = (GridDrag){.pressed = GRID_PATH_NONE, .reorder = reorder, .paths = dragged, .path_count = count, .sorts = sorts};
+		update_dragged_cells(grid);
+		begun = view_begin_dragging_session(&grid->base, items, count, &source);
+		if (!begun) clear_drag(grid);
+	} else {
+		SDL_free(reorder);
+	}
+	for (int i = 0; i < count; i++) {
+		SDL_free((char *)items[i].text);
+		SDL_free((char *)items[i].url);
+		SDL_free((char *)items[i].file);
+		SDL_DestroySurface(items[i].image);
+	}
+	SDL_free(items);
+	SDL_free(paths);
+	return begun;
+}
+
+// MARK: ---接收拖放---
+static bool sorts_own(const GridView *grid, const DraggingInfo *info) {
+	return info->source == &grid->base && grid->drag && grid->drag->reorder && grid->drag->sorts;
+}
+
+static bool SDLCALL accepts_drag(const View *view, const DraggingInfo *info) {
+	const GridView *grid = TO_VIEW(view, GridView);
+	const GridDragging *dragging = grid->dragging;
+	return sorts_own(grid, info) || (dragging && dragging->validate_drop && dragging->types & info->types);
+}
+
+// 一行只有一项时上下排列，否则左右排列。
+static bool stacks_vertically(const GridView *grid, GridPath path) {
+	const GridSectionState *state = &grid->sections[path.section];
+	if (scrolls_across(state)) return false;
+	int beside = path.item + 1 < state->count ? path.item + 1 : path.item - 1;
+	if (beside < 0) return true;
+	SDL_FRect a = get_item_frame(grid, path), b = get_item_frame(grid, GRID_PATH(path.section, beside));
+	return a.y >= b.y + b.h || b.y >= a.y + a.h ? a.w >= state->layout.container.width / 2 : false;
+}
+
+// 与 TableView 相同：离前后边缘不到四分之一时插入，否则放到这一项上。
+static GridPath propose_drop(const GridView *grid, SDL_FPoint point, GridDropOperation *drop) {
+	GridPath path = find_path_at(grid, point);
+	*drop = GRID_DROP_BEFORE;
+	if (path.section < 0) {
+		int end = find_section_end(grid, point);
+		return end >= 0 ? GRID_PATH(end, grid->sections[end].count) : GRID_PATH_NONE;
+	}
+	SDL_FRect frame = get_shown_frame(grid, path);
+	bool vertical = stacks_vertically(grid, path);
+	float before = vertical ? point.y + scroll_view_get_offset(&grid->scroll).y - frame.y : point.x - frame.x, length = vertical ? frame.h : frame.w;
+	if (before < length / 4) return path;
+	if (length - before < length / 4) return GRID_PATH(path.section, path.item + 1);
+	*drop = GRID_DROP_ON;
+	return path;
+}
+
+static void hide_drop(GridView *grid) {
+	if (grid->drag && grid->drag->drop_shown) view_set_needs_display(&grid->base);
+	if (grid->drag) grid->drag->drop_shown = false;
+}
+
+static DragOperation SDLCALL drag_updated(View *view, const DraggingInfo *info) {
+	GridView *grid = TO_VIEW(view, GridView);
+	const GridDragging *dragging = grid->dragging;
+	if (!dragging || !grid->loaded) return DRAG_OPERATION_NONE;
+	SDL_FPoint point = dragging_info_get_location(info, view);
+	if (sorts_own(grid, info)) {
+		sort_at(grid, point);
+		return DRAG_OPERATION_MOVE;
+	}
+	GridDrag *drag = grid->drag ? grid->drag : get_drag(grid);
+	if (!drag || !dragging->validate_drop) return DRAG_OPERATION_NONE;
+	GridDropOperation drop;
+	GridPath path = propose_drop(grid, point, &drop);
+	DragOperation operation = path.section >= 0 ? dragging->validate_drop(grid, info, &path, &drop) & info->source_operations : DRAG_OPERATION_NONE;
+	bool shown = operation != DRAG_OPERATION_NONE && path.section >= 0 && path.section < grid->count && path.item >= 0 &&
+		path.item <= grid->sections[path.section].count - (drop == GRID_DROP_ON);
+	if (shown != drag->drop_shown || !is_same_path(path, drag->drop_path) || drop != drag->drop) view_set_needs_display(view);
+	drag->drop_shown = shown;
+	drag->drop_path = path;
+	drag->drop = drop;
+	return shown ? operation : DRAG_OPERATION_NONE;
+}
+
+static void SDLCALL drag_exited(View *view, const DraggingInfo *info) {
+	GridView *grid = TO_VIEW(view, GridView);
+	hide_drop(grid);
+	if (sorts_own(grid, info)) set_gathered(grid, false); // 拖到外面时恢复原来的顺序
+}
+
+static bool SDLCALL perform_drag(View *view, const DraggingInfo *info) {
+	GridView *grid = TO_VIEW(view, GridView);
+	if (sorts_own(grid, info)) return finish_sorting(grid);
+	if (!grid->drag || !grid->drag->drop_shown || !grid->dragging || !grid->dragging->accept_drop) return false;
+	hide_drop(grid);
+	return grid->dragging->accept_drop(grid, info, grid->drag->drop_path, grid->drag->drop);
+}
+
+static void SDLCALL drag_ended(View *view, const DraggingInfo *info) {
+	GridView *grid = TO_VIEW(view, GridView);
+	(void)info;
+	hide_drop(grid);
+	if (grid->drag && grid->drag->landing_count) clear_drag(grid);
+}
+
+static const DraggingDestination drag_destination = {
+	.accepts = accepts_drag, .entered = drag_updated, .updated = drag_updated, .exited = drag_exited, .perform = perform_drag, .ended = drag_ended
+};
+
+// MARK: ---按下---
 static bool SDLCALL touch_began(View *view, Touch *touch) {
 	GridView *grid = TO_VIEW(view, GridView);
 	if (scroll_view_responder.touch_began(view, touch)) return true;
-	if (!grid->allows_selection || !grid->loaded || !grid->count) return false;
-	view_become_first_responder(view);
+	if (!grid->loaded || !grid->count) return false;
 	GridPath path = find_path_at(grid, touch_get_location(touch, view));
-	if (path.section < 0) return true;
-	bool multiple = grid->allows_multiple_selection;
-	if (multiple && touch->modifiers & SDL_KMOD_SHIFT) select_range(grid, has_path(grid, grid->anchor_path) ? grid->anchor_path : path, path);
-	else if (multiple && touch->modifiers & COMMAND_MOD) grid_view_set_selected(grid, path, !grid_view_is_selected(grid, path));
-	else grid_view_select(grid, path);
-	send_selection(grid, path);
+	bool drags = can_drag(grid, path) && get_drag(grid);
+	if (!grid->allows_selection && !drags) return false;
+	if (grid->allows_selection) view_become_first_responder(view);
+	if (drags) { // 移动之后才知道是不是拖动，所以松开时才选择
+		grid->drag->pressed = path;
+		grid->drag->pressed_point = touch->location;
+		grid->drag->pressed_modifiers = touch->modifiers;
+		grid->drag->refused = false;
+	} else if (path.section >= 0) {
+		select_pressed(grid, path, touch->modifiers);
+	}
 	return true;
+}
+
+static void SDLCALL touch_moved(View *view, Touch *touch) {
+	GridView *grid = TO_VIEW(view, GridView);
+	if (!grid->drag || grid->drag->pressed.section < 0) {
+		scroll_view_responder.touch_moved(view, touch);
+		return;
+	}
+	if (grid->drag->refused) return;
+	SDL_FPoint start = grid->drag->pressed_point;
+	if (SDL_fabsf(touch->location.x - start.x) < DRAG_DISTANCE && SDL_fabsf(touch->location.y - start.y) < DRAG_DISTANCE) return;
+	grid->drag->refused = !has_path(grid, grid->drag->pressed) || !begin_dragging(grid, grid->drag->pressed); // 按住时项数可能改变
+}
+
+static void SDLCALL touch_ended(View *view, Touch *touch) {
+	GridView *grid = TO_VIEW(view, GridView);
+	GridPath path = grid->drag ? grid->drag->pressed : GRID_PATH_NONE;
+	if (path.section < 0) {
+		scroll_view_responder.touch_ended(view, touch);
+		return;
+	}
+	grid->drag->pressed = GRID_PATH_NONE;
+	if (grid->allows_selection && has_path(grid, path)) select_pressed(grid, path, grid->drag->pressed_modifiers);
+}
+
+static void SDLCALL touch_cancelled(View *view, Touch *touch) {
+	GridView *grid = TO_VIEW(view, GridView);
+	if (grid->drag && grid->drag->reorder) return; // 改为拖动
+	if (grid->drag && grid->drag->pressed.section >= 0) grid->drag->pressed = GRID_PATH_NONE;
+	else scroll_view_responder.touch_cancelled(view, touch);
 }
 
 // MARK: ---键盘---
@@ -1305,6 +1812,8 @@ static bool draw_frame(const GridView *grid, const View *view, ViewDrawContext *
 
 // 选中的颜色画在 parent 的子视图下面，动画途中跟随它们。
 static bool draw_selection(const GridView *grid, const View *parent, SDL_FPoint offset, ViewDrawContext *ctx) {
+	const GridDrag *drag = grid->drag;
+	bool targeted = drag && drag->drop_shown && drag->drop == GRID_DROP_ON;
 	const View *base = &grid->base;
 	bool outlined = base->menu && base->menu->is_open && base->menu->view == base && grid->clicked_path.section >= 0;
 	SDL_FPoint shift = animation_get_shift(parent);
@@ -1314,8 +1823,9 @@ static bool draw_selection(const GridView *grid, const View *parent, SDL_FPoint 
 	for (int i = 0; i < grid->cell_count; i++) {
 		const GridCell *cell = &grid->cells[i];
 		if (!is_shown(cell) || cell->element.kind != ELEMENT_ITEM || cell->view->parent != parent) continue;
-		if (grid->selected_color.a && grid_view_is_selected(grid, cell->element.path) && !draw_frame(grid, cell->view, &inner, false)) return false;
+		if (grid->selected_color.a && is_selected(grid, cell->element.path) && !is_dragged(grid, cell->element) && !draw_frame(grid, cell->view, &inner, false)) return false;
 		if (outlined && is_same_path(cell->element.path, grid->clicked_path) && !draw_frame(grid, cell->view, &inner, true)) return false;
+		if (targeted && is_same_path(cell->element.path, drag->drop_path) && (!draw_frame(grid, cell->view, &inner, false) || !draw_frame(grid, cell->view, &inner, true))) return false;
 	}
 	return true;
 }
@@ -1336,6 +1846,33 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 static bool SDLCALL draw_scroller(const View *view, ViewDrawContext *ctx) {
 	const GridScroller *scroller = TO_VIEW(view, GridScroller);
 	return scroller->section < 0 || draw_selection(scroller->grid, view, get_drawn_offset(&scroller->scroll, ctx), ctx);
+}
+
+// 插到两项之间时的线，画在间隔的中间。
+static bool SDLCALL draw_above(const View *view, ViewDrawContext *ctx) {
+	const GridView *grid = TO_VIEW(view, GridView);
+	const GridDrag *drag = grid->drag;
+	const GridSectionState *state = drag && drag->drop_shown && drag->drop == GRID_DROP_BEFORE ? &grid->sections[drag->drop_path.section] : NULL;
+	if (state && state->count) {
+		GridPath path = drag->drop_path;
+		bool at_end = path.item == state->count;
+		if (at_end) path.item--;
+		SDL_FRect frame = get_shown_frame(grid, path), previous = frame;
+		bool vertical = stacks_vertically(grid, path);
+		if (!at_end && path.item) previous = get_shown_frame(grid, GRID_PATH(path.section, path.item - 1));
+		float start = vertical ? frame.y : frame.x, end = vertical ? frame.y + frame.h : frame.x + frame.w;
+		float before = vertical ? previous.y + previous.h : previous.x + previous.w, position = at_end ? end : start;
+		if (!at_end && before < start) position = (before + start) / 2;
+		View line = {.opacity = 1, .background = background_color(COLOR_SELECTED_CONTENT)};
+		frame.y -= scroll_view_get_offset(&grid->scroll).y;
+		position -= vertical ? scroll_view_get_offset(&grid->scroll).y : 0;
+		line.x = vertical ? frame.x : position - DROP_LINE_WIDTH / 2;
+		line.y = vertical ? position - DROP_LINE_WIDTH / 2 : frame.y;
+		line.width = vertical ? frame.w : DROP_LINE_WIDTH;
+		line.height = vertical ? DROP_LINE_WIDTH : frame.h;
+		if (!view_draw_background(&line, ctx)) return false;
+	}
+	return scroll_view_class.draw_above(view, ctx);
 }
 
 // MARK: ---公开---
@@ -1369,7 +1906,7 @@ ScrollView *grid_view_get_scroll_view(const GridView *grid, int section) {
 }
 
 View *grid_view_get_cell(const GridView *grid, GridPath path) {
-	const GridCell *cell = path.section >= 0 ? find_cell(grid, (GridElement){ELEMENT_ITEM, path}) : NULL;
+	const GridCell *cell = path.section >= 0 ? find_cell(grid, (GridElement){ELEMENT_ITEM, get_shown_path(grid, path)}) : NULL;
 	return cell ? cell->view : NULL;
 }
 
@@ -1377,7 +1914,7 @@ GridPath grid_view_get_path(const GridView *grid, const View *view) {
 	for (; view && view != &grid->base; view = view->parent) {
 		for (int i = 0; i < grid->cell_count; i++) {
 			const GridCell *cell = &grid->cells[i];
-			if (cell->view == view && is_shown(cell) && cell->element.kind == ELEMENT_ITEM) return cell->element.path;
+			if (cell->view == view && is_shown(cell) && cell->element.kind == ELEMENT_ITEM) return get_source_path(grid, cell->element.path);
 		}
 	}
 	return GRID_PATH_NONE;
@@ -1385,12 +1922,19 @@ GridPath grid_view_get_path(const GridView *grid, const View *view) {
 
 SDL_FRect grid_view_get_item_frame(GridView *grid, GridPath path) {
 	load(grid, get_container(grid));
+	path = get_shown_path(grid, path);
 	return has_path(grid, path) ? get_item_frame(grid, path) : (SDL_FRect){0};
 }
 
 // MARK: ---创建---
 static void SDLCALL deinit_view(View *view) {
 	GridView *grid = TO_VIEW(view, GridView);
+	if (grid->drag) {
+		SDL_free(grid->drag->reorder);
+		SDL_free(grid->drag->paths);
+		SDL_free(grid->drag);
+		grid->drag = NULL;
+	}
 	for (int i = 0; i < grid->count; i++) grid->sections[i].scroller = NULL; // 已经随子视图释放
 	resize_sections(grid, 0);
 	SDL_free(grid->sections);
@@ -1413,6 +1957,7 @@ static const ViewClass *get_class(void) {
 	view_class.layout_subviews = layout_subviews;
 	view_class.prepare_draw = prepare_draw;
 	view_class.draw_content = draw_content;
+	view_class.draw_above = draw_above;
 	view_class.deinit = deinit_view;
 	return &view_class;
 }
@@ -1421,6 +1966,10 @@ static const ViewResponder *get_responder(void) {
 	static ViewResponder responder;
 	responder = scroll_view_responder;
 	responder.touch_began = touch_began;
+	responder.touch_moved = touch_moved;
+	responder.touch_ended = touch_ended;
+	responder.touch_cancelled = touch_cancelled;
+	responder.dragging_destination = &drag_destination;
 	responder.press_began = press_began;
 	responder.menu_for_location = menu_for_location;
 	return &responder;

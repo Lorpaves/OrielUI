@@ -40,6 +40,8 @@ SDL_FPoint dragging_info_get_location(const DraggingInfo *info, const View *view
 // 与 NSDraggingDestination 相同，都可以省略。只有 types 相符的内容才会收到，由指针下面最里面的一个接收。
 typedef struct DraggingDestination {
 	DragTypes types; // 与 registerForDraggedTypes: 相同
+	// 设置后代替 types，由每个视图自己决定，如没有打开拖放的 TableView 不接收。这时 info 的 location 无效。
+	bool (SDLCALL *accepts)(const View *view, const DraggingInfo *info);
 	// 返回松开后要做的操作，必须是 source_operations 中的，DRAG_OPERATION_NONE 表示不接受。没有 updated 时沿用 entered 的结果。
 	DragOperation (SDLCALL *entered)(View *view, const DraggingInfo *info);
 	DragOperation (SDLCALL *updated)(View *view, const DraggingInfo *info); // 移动，停住不动时也会定时调用
@@ -56,6 +58,13 @@ typedef struct DraggingSource {
 	void (SDLCALL *ended)(View *view, SDL_FPoint location, DragOperation operation);
 } DraggingSource;
 
+// 在 perform 中调用，预览图滑到 frames 的位置之后再消失，与 animatesToDestination 相同。之后才调用双方的 ended，
+// 所以可以先隐藏刚刚放下的内容，在 ended 中显示。frames 为窗口中的位置，每一项一个。从窗口以外拖回来或来自其他应用时没有作用，立即结束。
+void dragging_animate_to(const SDL_FRect *frames, int count);
+
+// view 现在的样子，用作 DraggingItem 的 image，用 SDL_DestroySurface 释放。没有按住时返回 NULL。
+SDL_Surface *view_create_dragging_image(View *view);
+
 // 在按住时调用，如 touch_moved 或拖动手势的 GESTURE_BEGAN 中，之后 view 不再收到移动和松开。
-// items 会复制一份，其中的 frame 与 view 的 x、y 使用同一坐标，宽度为 0 时使用整个 view。没有按住时返回 false。
+// items 会复制一份，其中的 frame 与 view 的 x、y 使用同一坐标，宽度为 0 时使用整个 view，为负数时没有预览图。没有按住时返回 false。
 bool view_begin_dragging_session(View *view, const DraggingItem *items, int count, const DraggingSource *source);

@@ -36,7 +36,7 @@ static void test_view_class(void) {
 	table_view_init(&table);
 	grid_view_init(&grid);
 	assert(view_is_kind_of(&table.base, &scroll_view_class) && view_is_kind_of(&grid.base, &scroll_view_class));
-	assert(table.base.view_class != grid.base.view_class && table.base.view_class->draw_above == scroll_view_class.draw_above);
+	assert(table.base.view_class != grid.base.view_class && table.base.view_class->update == scroll_view_class.update);
 	assert(!view_is_kind_of(&first.base, &scroll_view_class));
 
 	// 没有设置时为普通的视图，按子视图计算大小。

@@ -34,16 +34,20 @@ static struct {
 	Uint64 update_time;               // 上次询问 target 的时间
 	double held;                      // 已经滚动了多久
 	bool stays_inside;                // 系统不支持拖出窗口
+	SDL_FRect *landing;               // 松开后预览图滑到哪里，没有时为 NULL
 } drag;
 
-// 取消之后，预览图滑回原来的位置。
+// 松开之后，预览图滑回原来的位置，或者滑到放下的地方。
 static struct {
 	const View *root;
-	View *source;
+	View *source, *target;
 	DraggingSource rules;
-	DraggingItem *items;
+	DraggingItem *items; // frame 为开始滑动的位置
+	SDL_FRect *frames;   // 滑到哪里
 	int item_count;
-	SDL_FPoint offset, location;
+	DragOperation operation;
+	DragTypes types;
+	SDL_FPoint location;
 	Uint64 start; // 0 表示还没有开始
 	float progress;
 } returning;
@@ -80,11 +84,12 @@ static DragTypes get_types(const DraggingItem *items, int count) {
 		if (items[i].url) types |= DRAG_TYPE_URL;
 		if (items[i].file) types |= DRAG_TYPE_FILE;
 	}
-	return types;
+	return types ? types : DRAG_TYPE_PRIVATE;
 }
 
 static void clear_drag(void) {
 	free_items(drag.items, drag.item_count);
+	SDL_free(drag.landing);
 	SDL_zero(drag);
 }
 
@@ -104,9 +109,15 @@ static const DraggingDestination *get_destination(const View *view) {
 	return view->responder ? view->responder->dragging_destination : NULL;
 }
 
+static bool accepts(const View *view, const DraggingInfo *info) {
+	const DraggingDestination *destination = get_destination(view);
+	return destination && (destination->accepts ? destination->accepts(view, info) : destination->types & info->types);
+}
+
 static View *find_target(const View *root) {
+	DraggingInfo info = get_info();
 	View *view = view_hit_test((View *)root, drag.location);
-	while (view && !(get_destination(view) && get_destination(view)->types & drag.types)) view = view->parent;
+	while (view && !accepts(view, &info)) view = view->parent;
 	return view;
 }
 
@@ -156,6 +167,11 @@ static DragOperation perform_drop(void) {
 	} else {
 		operation = DRAG_OPERATION_NONE;
 	}
+	if (!operation || drag.kind != DRAG_LOCAL) {
+		SDL_free(drag.landing);
+		drag.landing = NULL;
+	}
+	if (drag.landing) return operation; // 滑到之后才结束，见 end_session
 	View *target = drag.target;
 	if (target && get_destination(target)->ended) {
 		DraggingInfo info = get_info();
@@ -165,9 +181,17 @@ static DragOperation perform_drop(void) {
 	return operation;
 }
 
-static bool has_destination(const View *view) {
-	bool found = get_destination(view) != NULL;
-	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = has_destination(child);
+void dragging_animate_to(const SDL_FRect *frames, int count) {
+	if (drag.kind != DRAG_LOCAL || count != drag.item_count) return;
+	SDL_free(drag.landing);
+	drag.landing = SDL_malloc((size_t)count * sizeof *frames);
+	if (drag.landing) SDL_memcpy(drag.landing, frames, (size_t)count * sizeof *frames);
+}
+
+static bool has_destination(const View *view, const DraggingInfo *info) {
+	const DraggingDestination *destination = get_destination(view);
+	bool found = destination && (!destination->accepts || destination->accepts(view, info));
+	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = has_destination(child, info);
 	return found;
 }
 
@@ -193,31 +217,52 @@ static SDL_FPoint get_offset(void) {
 }
 
 static void end_returning(void) {
+	View *target = returning.target;
+	DraggingInfo info = {.location = returning.location, .source_operations = returning.operation, .types = returning.types, .source = returning.source};
+	returning.target = NULL;
+	if (target && get_destination(target)->ended) {
+		view_set_needs_display(target);
+		get_destination(target)->ended(target, &info); // 可能销毁 source
+	}
 	View *source = returning.source;
 	void (SDLCALL *ended)(View *view, SDL_FPoint location, DragOperation operation) = returning.rules.ended;
-	SDL_FPoint location = returning.location;
+	DragOperation operation = returning.operation;
 	free_items(returning.items, returning.item_count);
+	SDL_free(returning.frames);
 	SDL_zero(returning);
 	if (!source) return;
 	view_set_needs_display(source);
-	if (ended) ended(source, location, DRAG_OPERATION_NONE);
+	if (ended) ended(source, info.location, operation);
 }
 
-// slides 为真时预览图先滑回原来的位置，再告诉来源。
+// 取消时预览图先滑回原来的位置，放下时滑到 landing，再告诉双方。slides 为假时已经由系统移动过。
 static void end_session(DragOperation operation, bool slides) {
 	View *source = drag.source;
 	DraggingSource rules = drag.rules;
-	SDL_FPoint location = drag.location;
-	if (slides && drag.root) {
+	SDL_FPoint location = drag.location, offset = get_offset();
+	SDL_FRect *frames = slides && drag.root ? drag.landing : NULL;
+	if (slides && drag.root && !frames && !operation) {
+		frames = SDL_malloc((size_t)drag.item_count * sizeof *frames);
+		for (int i = 0; frames && i < drag.item_count; i++) frames[i] = drag.items[i].frame;
+	}
+	if (frames) {
 		returning.root = drag.root;
 		returning.source = source;
+		returning.target = drag.landing ? drag.target : NULL;
 		returning.rules = rules;
 		returning.items = drag.items;
 		returning.item_count = drag.item_count;
-		returning.offset = get_offset();
+		returning.frames = frames;
+		returning.operation = operation;
+		returning.types = drag.types;
 		returning.location = location;
+		for (int i = 0; i < drag.item_count; i++) {
+			returning.items[i].frame.x += offset.x;
+			returning.items[i].frame.y += offset.y;
+		}
 		drag.items = NULL;
 		drag.item_count = 0;
+		drag.landing = NULL;
 		clear_drag();
 		view_set_needs_display(source);
 		return;
@@ -225,6 +270,15 @@ static void end_session(DragOperation operation, bool slides) {
 	clear_drag();
 	view_set_needs_display(source);
 	if (source && rules.ended) rules.ended(source, location, operation);
+}
+
+SDL_Surface *view_create_dragging_image(View *view) {
+	Touch touch;
+	SDL_FPoint start;
+	SDL_WindowID window;
+	const View *root;
+	Renderer *renderer = view && view_get_touch(&touch, &start, &root, &window) ? renderer_find(SDL_GetWindowFromID(window)) : NULL;
+	return renderer ? view_cache_display(view, renderer, 0) : NULL;
 }
 
 bool view_begin_dragging_session(View *view, const DraggingItem *items, int count, const DraggingSource *source) {
@@ -242,9 +296,10 @@ bool view_begin_dragging_session(View *view, const DraggingItem *items, int coun
 	for (int i = 0; i < count; i++) {
 		DraggingItem item = items[i];
 		SDL_Surface *created = NULL;
+		bool shown = item.frame.w >= 0;
 		if (item.frame.w <= 0) item.frame = (SDL_FRect){view->x, view->y, view->width, view->height};
 		// 之后 view 可能改变样子，所以现在就画好。
-		if (!item.image && renderer) item.image = created = view_cache_display_in_rect(view, item.frame, renderer, 0);
+		if (!item.image && shown && renderer) item.image = created = view_cache_display_in_rect(view, item.frame, renderer, 0);
 		SDL_FPoint origin = view_convert_to_root(view, (SDL_FPoint){item.frame.x, item.frame.y});
 		item.frame.x = origin.x;
 		item.frame.y = origin.y;
@@ -321,15 +376,17 @@ void view_end_dragging(bool cancelled) {
 	if (drag.kind != DRAG_LOCAL) return;
 	if (cancelled) leave_target();
 	DragOperation operation = cancelled ? DRAG_OPERATION_NONE : perform_drop();
-	end_session(operation, !operation);
+	end_session(operation, true);
 }
 
 void view_forget_dragging(const View *view) {
 	if (drag.source == view) drag.source = NULL;
 	if (drag.target == view) drag.target = NULL;
 	if (returning.source == view) returning.source = NULL;
+	if (returning.target == view) returning.target = NULL;
 	if (returning.root == view) {
 		free_items(returning.items, returning.item_count);
+		SDL_free(returning.frames);
 		SDL_zero(returning);
 	}
 	if (drag.root != view) return;
@@ -421,7 +478,7 @@ static DragOperation handle_system_drag(SDL_Window *window, const SystemDragEven
 		leave_target();
 		if (!ours) clear_drag();
 	} else if (event->phase != SYSTEM_DRAG_TICK) {
-		if (!ours && !has_destination(root)) return SYSTEM_DRAG_IGNORED;
+		if (!ours && !has_destination(root, &(DraggingInfo){.types = event->types, .source_operations = event->operation})) return SYSTEM_DRAG_IGNORED;
 		if (ours) drag.allowed = event->operation;
 		else enter_external(root, SDL_GetWindowID(window), event->types, event->operation);
 		drag.root = root;
@@ -494,11 +551,19 @@ bool view_draw_dragging(const View *root, ViewDrawContext *ctx) {
 	if (!slides && (drag.kind != DRAG_LOCAL || drag.root != root)) return true;
 	const DraggingItem *items = slides ? returning.items : drag.items;
 	int count = slides ? returning.item_count : drag.item_count;
-	SDL_FPoint offset = slides ? (SDL_FPoint){returning.offset.x * (1 - returning.progress), returning.offset.y * (1 - returning.progress)} : get_offset();
+	SDL_FPoint offset = slides ? (SDL_FPoint){0} : get_offset();
 	for (int i = 0; i < count; i++) {
 		SDL_FRect frame = items[i].frame;
 		frame.x += offset.x;
 		frame.y += offset.y;
+		if (slides) {
+			const SDL_FRect *end = &returning.frames[i];
+			float progress = returning.progress;
+			frame = (SDL_FRect){
+				frame.x + (end->x - frame.x) * progress, frame.y + (end->y - frame.y) * progress,
+				frame.w + (end->w - frame.w) * progress, frame.h + (end->h - frame.h) * progress
+			};
+		}
 		if (items[i].image && !image_draw_surface(ctx, items[i].image, frame, (SDL_FRect){0, 0, 1, 1})) return false;
 	}
 	return true;

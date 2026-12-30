@@ -1,5 +1,6 @@
 #pragma once
 #include "ScrollView.h"
+#include "View/Dragging.h"
 
 // 只创建看得见的行的列表，用法与 UITableView 相同，几十万行也只有十几个视图。
 // 滚出去的行会留下来重复使用，滚动时不需要重新布局。
@@ -22,6 +23,43 @@
 typedef struct TableView TableView;
 
 #define TABLE_AUTOMATIC_HEIGHT -1.0f
+
+// 与 NSTableViewDropOperation 相同。
+typedef enum TableDropOperation {
+	TABLE_DROP_ON,   // 放到这一行上，这一行显示为选中
+	TABLE_DROP_ABOVE // 插到这一行前面，显示一条线。为行数时插到最后
+} TableDropOperation;
+
+// 拖动排序和拖放，方法与 UITableViewDataSource 和 NSTableViewDataSource 相同，都可以省略。写成 static const，可以由多个列表共用。
+//
+//	static void SDLCALL move_row(TableView *table, int from, int to) { … 从 items 中取出 from，再放到 to … }
+//	static const TableDragging dragging = {.move_row = move_row};
+//	table.dragging = &dragging;
+//
+// 可以拖动的行松开后才选中，按住移动时不改变选择。拖动选中的几行之一时，几行一起拖动。
+typedef struct TableDragging {
+	// 设置后可以拖动排序，其他行会让开。松开后调用，这时把数据中的 from 移到 to（先取出再放入），不需要再通知列表。
+	// 拖动几行时依次调用几次。里面不能销毁列表。
+	void (SDLCALL *move_row)(TableView *table, int from, int to);
+	bool (SDLCALL *can_move_row)(TableView *table, int row); // 默认除了标题都可以。标题总是不能拖动
+	// 限制能放的位置，如只能在同一组中移动，与 targetIndexPathForMoveFromRowAtIndexPath: 相同。
+	// proposed 为松开后 row 将在第几行，返回允许的位置。
+	int (SDLCALL *target_row)(TableView *table, int row, int proposed);
+
+	// 设置后可以拖到其他视图和应用，与 pasteboardWriterForRow: 相同：填写 item 的 text、url 或 file，返回 false 时不能拖动这一行。
+	// 其中的文字会立即复制。没有设置 image 时使用这一行的样子。
+	bool (SDLCALL *item_for_row)(TableView *table, int row, DraggingItem *item);
+	DragOperation within_application, outside_application; // 允许的操作
+	// 放到其他地方，或者取消之后调用。rows 为拖动的行，从小到大。operation 为 DRAG_OPERATION_MOVE 时应该移除它们。
+	void (SDLCALL *ended)(TableView *table, const int *rows, int count, DragOperation operation);
+
+	// 接收其他地方的内容，types 为接收的种类。拖动排序不需要设置。
+	DragTypes types;
+	// 与 validateDrop: 相同，row 和 drop 为按指针的位置建议的，可以修改。返回松开后的操作，DRAG_OPERATION_NONE 表示不接受。
+	DragOperation (SDLCALL *validate_drop)(TableView *table, const DraggingInfo *info, int *row, TableDropOperation *drop);
+	// 松开，返回是否完成。一般在这里修改数据，再调用 table_view_insert_rows。
+	bool (SDLCALL *accept_drop)(TableView *table, const DraggingInfo *info, int row, TableDropOperation drop);
+} TableDragging;
 
 typedef struct TableView {
 	union {
@@ -56,6 +94,8 @@ typedef struct TableView {
 	SDL_Color selected_color;
 	float selected_corner_radius;
 
+	const TableDragging *dragging; // 拖动排序和拖放，借用，默认为 NULL
+
 	Uint32 row_transition; // 在动画中插入和删除行时的效果，ViewTransition 的组合，默认淡入淡出
 
 	// 以下由 TableView 管理。
@@ -78,7 +118,8 @@ typedef struct TableView {
 	int acted_row;            // 最近一次点击的行
 	struct { int row; bool top; } pending; // 正在滚动到的行，自动行高改变后需要重新计算位置。没有时为 -1
 	// 正在插入和删除的行。
-	struct { bool active; int row, inserted; double removed_height, moved; } change;
+	struct { bool active; int row, inserted; double removed_height, moved; int shifted_first, shifted_last; double shifted; } change;
+	struct TableDrag *drag; // 正在按下、拖动或接收拖放，没有用过时为 NULL
 } TableView;
 
 TableView *table_view_create(void);
@@ -102,6 +143,8 @@ void table_view_reload_row(TableView *table, int row);
 //	animation_end();
 void table_view_insert_rows(TableView *table, int row, int count);
 void table_view_remove_rows(TableView *table, int row, int count);
+// 把 from 移到 to，与 moveRowAtIndex:toIndex: 相同：先修改数据（取出再放入），再调用。放在动画中时平滑地移动，保留选择。
+void table_view_move_row(TableView *table, int from, int to);
 
 // 只选中一行，-1 表示全部取消。不会调用 on_select，也不会滚动。返回 true 时需要重新 view_draw。
 bool table_view_select(TableView *table, int row);

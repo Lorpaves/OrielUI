@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder
 ```
 
 ## 目录
@@ -52,7 +52,8 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Image` | 图片、动图、图片着色 |
 | `Shape` | 显示 `Graphics/Path` 的矢量图形 |
 | `ScrollView` | 滚动，内容可以在边缘淡出 |
-| `TableView` | 重复使用行的列表，在 `ScrollView` 的基础上实现 |
+| `TableView` | 重复使用行的列表，可以拖动排序，在 `ScrollView` 的基础上实现 |
+| `Reorder` | 拖动排序时，显示的位置与数据的位置之间的换算，由 `TableView` 和 `GridView` 共用。只有计算 |
 | `GridView` | 重复使用项的网格，用法与 `UICollectionView` 相同，在 `ScrollView` 的基础上实现 |
 | `GridLayout` | `GridView` 的布局，由项、组和分区组合而成，与 `UICollectionViewCompositionalLayout` 相同 |
 

@@ -1872,6 +1872,173 @@ static void create_dragging(ReviewDemo *review) {
 	add_control(review, "慢放：关", toggle_slow);
 }
 
+// MARK: ---拖动排序---
+enum { TASK_COUNT = 20, TILE_SECTIONS = 2, TILE_COUNT = 24 };
+
+// 负数为分组的标题。
+static int tasks[TASK_COUNT];
+static struct { int items[TILE_COUNT], count; } tiles[TILE_SECTIONS];
+static char dragged_task[32];
+
+static const char *get_task_name(int task) {
+	static char *const groups[] = {"待办", "已完成"};
+	static char *const names[] = {
+		"买菜", "写周报", "给妈妈打电话", "交水电费", "整理照片", "预约体检", "回复邮件", "取快递", "浇花",
+		"修自行车", "续借图书", "订车票", "打扫房间", "看牙医", "练琴", "备份电脑", "洗衣服", "遛狗"
+	};
+	return task < 0 ? groups[-task - 1] : names[task];
+}
+
+static int SDLCALL get_task_count(TableView *table) {
+	(void)table;
+	return TASK_COUNT;
+}
+
+static bool SDLCALL is_task_group(TableView *table, int row) {
+	(void)table;
+	return tasks[row] < 0;
+}
+
+static View *SDLCALL get_task_cell(TableView *table, int row) {
+	bool group = tasks[row] < 0;
+	Label *label = (Label *)table_view_dequeue(table, group ? "group" : "task");
+	if (!label) {
+		label = label_create(NULL);
+		label_set_font(label, group ? 12 : 14, group ? FONT_WEIGHT_BOLD : FONT_WEIGHT_REGULAR);
+		label->text_color = group ? COLOR_SECONDARY_LABEL : COLOR_LABEL;
+		label->base.padding.left = 12;
+		label->base.alignment_y = 0.5f;
+		if (group) label->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	}
+	label->text = (char *)get_task_name(tasks[row]);
+	return &label->base;
+}
+
+static void show_moved(const char *name, const char *place) {
+	SDL_snprintf(current->info_text, sizeof current->info_text, "%s移到了%s", name, place);
+	update_info(current);
+}
+
+static void SDLCALL move_task(TableView *table, int from, int to) {
+	(void)table;
+	int task = tasks[from], step = from < to ? 1 : -1;
+	for (int i = from; i != to; i += step) tasks[i] = tasks[i + step];
+	tasks[to] = task;
+	int row = to;
+	while (row > 0 && tasks[row] >= 0) row--;
+	show_moved(get_task_name(task), get_task_name(tasks[row]));
+}
+
+static bool SDLCALL get_task_content(TableView *table, int row, DraggingItem *item) {
+	(void)table;
+	SDL_strlcpy(dragged_task, get_task_name(tasks[row]), sizeof dragged_task);
+	item->text = dragged_task;
+	return true;
+}
+
+static int SDLCALL get_tile_sections(GridView *grid) {
+	(void)grid;
+	return TILE_SECTIONS;
+}
+
+static int SDLCALL get_tile_count(GridView *grid, int section) {
+	(void)grid;
+	return tiles[section].count;
+}
+
+static View *SDLCALL get_tile_cell(GridView *grid, GridPath path) {
+	Label *label = (Label *)grid_view_dequeue(grid, "tile");
+	if (!label) {
+		label = label_create(NULL);
+		label_set_font(label, 17, FONT_WEIGHT_BOLD);
+		label->text_color = (SDL_Color){255, 255, 255, 255};
+		label->base.alignment_x = label->base.alignment_y = 0.5f;
+		label->base.corner_radius = (CornerRadii){10, 10, 10, 10};
+	}
+	static char names[TILE_COUNT][4];
+	int tile = tiles[path.section].items[path.item];
+	SDL_snprintf(names[tile], sizeof names[tile], "%d", tile + 1);
+	label->text = names[tile];
+	float hue = (float)tile / TILE_COUNT * 2 * SDL_PI_F;
+	label->base.background = background_color((SDL_Color){
+		(Uint8)(130 + 100 * SDL_cosf(hue)), (Uint8)(130 + 100 * SDL_cosf(hue - 2.1f)), (Uint8)(130 + 100 * SDL_cosf(hue + 2.1f)), 255
+	});
+	return &label->base;
+}
+
+static View *SDLCALL get_tile_header(GridView *grid, int section) {
+	Label *label = (Label *)grid_view_dequeue(grid, "header");
+	if (!label) {
+		label = label_create(NULL);
+		label_set_font(label, 12, FONT_WEIGHT_BOLD);
+		label->text_color = COLOR_SECONDARY_LABEL;
+		label->base.alignment_y = 0.5f;
+	}
+	label->text = section ? "收藏" : "全部";
+	return &label->base;
+}
+
+static void SDLCALL move_tile(GridView *grid, GridPath from, GridPath to) {
+	(void)grid;
+	int tile = tiles[from.section].items[from.item];
+	for (int i = from.item; i < tiles[from.section].count - 1; i++) tiles[from.section].items[i] = tiles[from.section].items[i + 1];
+	tiles[from.section].count--;
+	for (int i = tiles[to.section].count++; i > to.item; i--) tiles[to.section].items[i] = tiles[to.section].items[i - 1];
+	tiles[to.section].items[to.item] = tile;
+	char name[24], place[48];
+	SDL_snprintf(name, sizeof name, "方块 %d ", tile + 1);
+	SDL_snprintf(place, sizeof place, "“%s”第 %d 个", to.section ? "收藏" : "全部", to.item + 1);
+	show_moved(name, place);
+}
+
+static void create_reorder(ReviewDemo *review) {
+	static const TableDragging task_dragging = {.move_row = move_task, .item_for_row = get_task_content, .outside_application = DRAG_OPERATION_COPY};
+	static const GridDragging tile_dragging = {.move_item = move_tile};
+	for (int i = 0, task = 0; i < TASK_COUNT; i++) tasks[i] = i == 0 ? -1 : i == 8 ? -2 : task++;
+	for (int i = 0; i < TILE_COUNT; i++) {
+		int section = i >= 14;
+		tiles[section].items[section ? i - 14 : i] = i;
+	}
+	tiles[0].count = 14;
+	tiles[1].count = TILE_COUNT - 14;
+
+	add_caption(review, "表格", 0, 0);
+	TableView *table = &review->table;
+	table_view_init(table);
+	table->row_count = get_task_count;
+	table->cell_for_row = get_task_cell;
+	table->is_header = is_task_group;
+	table->row_height = 32;
+	table->allows_multiple_selection = true;
+	table->dragging = &task_dragging;
+	set_size(&table->base, 200, 316);
+	table->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	table->base.corner_radius = (CornerRadii){12, 12, 12, 12};
+	place(review, &review->stage, &table->base, 0, 24);
+
+	add_caption(review, "网格", 220, 0);
+	static const GridItem tile = {.width = GRID_FRACTIONAL_WIDTH(1 / 4.0f), .height = GRID_FRACTIONAL_HEIGHT(1), .content_insets = {3, 3, 3, 3}};
+	static const GridGroup line = {.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_FRACTIONAL_WIDTH(1 / 4.0f), .axis = AXIS_HORIZONTAL, .subitems = {&tile}};
+	static const GridSection section = {.group = &line, .header = {.height = GRID_ABSOLUTE(26)}};
+	GridView *grid = &review->grid;
+	grid_view_init(grid);
+	grid->layout = &section;
+	grid->section_count = get_tile_sections;
+	grid->item_count = get_tile_count;
+	grid->cell_for_item = get_tile_cell;
+	grid->header_for_section = get_tile_header;
+	grid->allows_multiple_selection = true;
+	grid->dragging = &tile_dragging;
+	grid->base.padding = (EdgeInset){6, 10, 10, 10};
+	set_size(&grid->base, 220, 316);
+	grid->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	grid->base.corner_radius = (CornerRadii){12, 12, 12, 12};
+	place(review, &review->stage, &grid->base, 220, 24);
+	SDL_strlcpy(review->info_text, "按住一行或一个方块拖动", sizeof review->info_text);
+	add_info(review, 0, 356);
+	add_control(review, "慢放：关", toggle_slow);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -1915,7 +2082,9 @@ static const ReviewPage pages[] = {
 	{"desktop", "透出桌面的毛玻璃", "操作：把窗口拖到不同的壁纸和其他窗口上面，再点下面的按钮。点一下别的应用，看窗口没有激活时的样子。",
 		"应看到：面板里是窗口后面的内容，已经模糊。移动时边缘不露出缝隙。没有激活时变成不透明的颜色。", create_desktop},
 	{"drag", "拖放", "操作：把方块拖到下面的框、右边的列表、别的应用，再从访达拖文件进来。途中可以按 Option 或 Esc。",
-		"应看到：接受的框变大并高亮，指针带加号表示复制。放开后显示内容，取消时滑回原位。", create_dragging}
+		"应看到：接受的框变大并高亮，指针带加号表示复制。放开后显示内容，取消时滑回原位。", create_dragging},
+	{"reorder", "拖动排序", "操作：拖动行和方块，也可以移到另一组。按住 Command 选几个一起拖，停在边缘会滚动，Esc 取消。",
+		"应看到：其他的平滑地让开，放开后滑到空位里。行可以拖到别的应用，如备忘录。", create_reorder}
 };
 
 static void destroy_paths(ReviewDemo *review) {

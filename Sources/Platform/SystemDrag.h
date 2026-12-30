@@ -20,7 +20,8 @@ typedef Uint32 DragTypes;
 enum {
 	DRAG_TYPE_TEXT = 1,
 	DRAG_TYPE_URL = 2,  // 网址
-	DRAG_TYPE_FILE = 4  // 文件和文件夹
+	DRAG_TYPE_FILE = 4, // 文件和文件夹
+	DRAG_TYPE_PRIVATE = 8 // 没有提供以上内容，只能放到同一个应用中，由 DraggingInfo 的 source 判断
 };
 
 // 拖动的一项，与 NSDraggingItem 相同。同一项可以同时提供几种内容，由接收的一方选择，不提供的为 NULL。

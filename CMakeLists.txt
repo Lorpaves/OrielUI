@@ -58,6 +58,7 @@ add_library(
 	Sources/Controls/GridLayout.c
 	Sources/Controls/GridView.c
 	Sources/Controls/Image.c
+	Sources/Controls/Reorder.c
 	Sources/Controls/Label.c
 	Sources/Controls/Menu.c
 	Sources/Controls/ScrollView.c

@@ -1,6 +1,7 @@
 #pragma once
 #include "GridLayout.h"
 #include "ScrollView.h"
+#include "View/Dragging.h"
 
 // 网格，用法与 UICollectionView 和 UICollectionViewCompositionalLayout 相同。只创建看得见的项，滚出去的留下来重复使用。
 // 布局的写法见 GridLayout.h。
@@ -37,6 +38,32 @@ typedef struct GridPath {
 #define GRID_PATH(section_index, item_index) ((GridPath){(section_index), (item_index)})
 #define GRID_PATH_NONE GRID_PATH(-1, -1)
 
+// 与 NSCollectionViewDropOperation 相同。
+typedef enum GridDropOperation {
+	GRID_DROP_ON,    // 放到这一项上，这一项显示为选中
+	GRID_DROP_BEFORE // 插到这一项前面，显示一条线。为项数时插到分区的最后
+} GridDropOperation;
+
+// 拖动排序和拖放，方法与 UICollectionViewDataSource 和 NSCollectionViewDelegate 相同，用法见 TableView 的 TableDragging。
+typedef struct GridDragging {
+	// 设置后可以拖动排序，也可以移到其他分区。松开后调用，这时把数据中的 from 移到 to（先取出再放入），不需要再通知网格。
+	void (SDLCALL *move_item)(GridView *grid, GridPath from, GridPath to);
+	bool (SDLCALL *can_move_item)(GridView *grid, GridPath path); // 默认都可以
+	// 限制能放的位置，如不能移到其他分区。proposed 为松开后 path 将在哪里，返回允许的位置。
+	GridPath (SDLCALL *target_path)(GridView *grid, GridPath path, GridPath proposed);
+
+	// 设置后可以拖到其他视图和应用。填写 item 的 text、url 或 file，返回 false 时不能拖动这一项。
+	bool (SDLCALL *item_for_path)(GridView *grid, GridPath path, DraggingItem *item);
+	DragOperation within_application, outside_application; // 允许的操作
+	// 放到其他地方，或者取消之后调用。paths 从前到后。operation 为 DRAG_OPERATION_MOVE 时应该移除它们。
+	void (SDLCALL *ended)(GridView *grid, const GridPath *paths, int count, DragOperation operation);
+
+	// 接收其他地方的内容。拖动排序不需要设置。
+	DragTypes types;
+	DragOperation (SDLCALL *validate_drop)(GridView *grid, const DraggingInfo *info, GridPath *path, GridDropOperation *drop);
+	bool (SDLCALL *accept_drop)(GridView *grid, const DraggingInfo *info, GridPath path, GridDropOperation drop);
+} GridDragging;
+
 struct GridView {
 	union {
 		View base;
@@ -68,6 +95,8 @@ struct GridView {
 	SDL_Color selected_color;
 	float selected_corner_radius, selected_outset; // selected_outset 为比项大多少
 
+	const GridDragging *dragging; // 拖动排序和拖放，借用，默认为 NULL
+
 	Uint32 item_transition; // 在动画中插入和删除时的效果，ViewTransition 的组合，默认淡入淡出并缩放
 
 	// 以下由 GridView 管理。
@@ -86,7 +115,8 @@ struct GridView {
 	const struct GridElement *showing;
 	GridPath anchor_path, lead_path; // 按住 Shift 时，从 anchor_path 选择到 lead_path
 	struct { GridPath path; bool top; } pending; // 正在滚动到的项，自动尺寸改变后需要重新计算位置
-	struct GridChange *change; // 正在插入和删除
+	struct GridChange *change; // 正在插入、删除和移动
+	struct GridDrag *drag;     // 正在按下、拖动或接收拖放，没有用过时为 NULL
 };
 
 GridView *grid_view_create(void);
@@ -108,6 +138,8 @@ void grid_view_invalidate_layout(GridView *grid);
 // 每次修改数据后都要立即调用，否则项数对不上，会改为重新读取全部内容。增删分区时使用 grid_view_reload。
 void grid_view_insert_items(GridView *grid, GridPath path, int count);
 void grid_view_remove_items(GridView *grid, GridPath path, int count);
+// 把 from 移到 to，与 moveItemAtIndexPath:toIndexPath: 相同：先修改数据（取出再放入），再调用。放在动画中时平滑地移动，保留选择。
+void grid_view_move_item(GridView *grid, GridPath from, GridPath to);
 
 // 只选中一项，GRID_PATH_NONE 表示全部取消。不会调用 on_select，也不会滚动。返回 true 时需要重新 view_draw。
 bool grid_view_select(GridView *grid, GridPath path);
