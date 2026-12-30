@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid
 ```
 
 ## 目录
@@ -32,7 +32,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 下面的需要上面的信息时，由上面的提供函数：
 
-- `View` 不知道有哪些控件。控件在 `*_init` 中设置 `draw_content`、`handle_pointer`、`can_focus`、`scrolling` 等函数，说明自己的特点。
+- `View` 不知道有哪些控件。控件在 `*_init` 中设置 `draw_content`、`responder`、`scrolling` 等，说明自己的特点。
 - `TextLayout` 不知道附件中的视图是什么，大小由 `AttributedLabel` 传入的函数提供。
 
 ## 每个文件的用途
@@ -46,13 +46,15 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Label` | 一种样式的文字 |
 | `AttributedLabel` | 富文本，可以有链接、图片和视图 |
 | `Button` | 按钮，其中有一个 `Label` |
-| `Menu` | 右键菜单和弹出菜单 |
+| `Menu` | 右键菜单和弹出菜单，放不下时用其中的 `ScrollView` 滚动 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
 | `Image` | 图片、动图、图片着色 |
 | `Shape` | 显示 `Graphics/Path` 的矢量图形 |
 | `ScrollView` | 滚动 |
 | `TableView` | 重复使用行的列表，在 `ScrollView` 的基础上实现 |
+| `GridView` | 重复使用项的网格，用法与 `UICollectionView` 相同，在 `ScrollView` 的基础上实现 |
+| `GridLayout` | `GridView` 的布局，由项、组和分区组合而成，与 `UICollectionViewCompositionalLayout` 相同 |
 
 ### View
 
@@ -60,11 +62,11 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- |
 | `View` | 视图的属性、父子关系、旋转和缩放 |
 | `ViewLayout` | 计算大小和位置 |
-| `ViewEvent` | 把鼠标、键盘和手势交给对应的视图 |
+| `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。第一响应者、按键、文字和 Tab 切换 |
+| `ViewEvent` | 把鼠标的按下、移动、松开和悬停交给对应的视图，识别手势 |
 | `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪，以及跳过屏幕以外的视图 |
-| `ViewInternal.h` | 只供以上四个文件和 `Animation` 使用 |
+| `ViewInternal.h` | 只供以上几个文件和 `Animation` 使用 |
 | `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同 |
-| `Focus` | 键盘焦点和 Tab 切换 |
 | `ImageDraw` | 在视图中画一张图片，由 `Image`、`Shape` 和富文本共用 |
 | `PathDraw` | 在视图中使用 `Path`，由 `Shape` 和 `clip_path` 共用 |
 | `TextDraw` | 在视图中画文字，由 `Label` 和 `AttributedLabel` 共用 |
@@ -75,6 +77,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- |
 | `Renderer` | 窗口、GPU 资源和绘制命令 |
 | `RenderFrame` | 把一帧的绘制命令提交给 GPU，包括阴影、毛玻璃和液态玻璃 |
+| `Background` | 视图的背景：纯色、渐变、毛玻璃或液态玻璃 |
 | `Gradient` | 线性、径向和角向渐变，用于视图的背景、`Shape` 和文字 |
 | `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |
 | `SystemColor` | 随浅色、深色外观变化的颜色，与 `NSColor` 相同 |
@@ -119,7 +122,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 ## 添加新的功能
 
-- **控件**：放在 `Controls/`，第一个成员为 `View base`，并添加到 `CView.h`。不需要修改 `View/`，自己的特点用 `View.h` 中的函数说明。
+- **控件**：放在 `Controls/`，第一个成员为 `View base`，并添加到 `CView.h`。不需要修改 `View/`，自己的特点用 `View.h` 中的函数说明，响应点击和按键的方法写成一份 `ViewResponder`。
 - **需要系统接口**：在 `Platform/` 添加，三个系统都要有实现。
 - **源文件**：添加到 `CMakeLists.txt`。
 - **测试**：放在 `tests/`，在 `tests/tests.h` 中调用。

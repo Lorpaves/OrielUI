@@ -3,7 +3,8 @@
 
 enum {
 	STAGE_WIDTH = 440, STAGE_HEIGHT = 420, SLOWDOWN = 10,
-	MAX_BOXES = 80, MAX_LABELS = 48, MAX_BUTTONS = 16, MAX_GLASSES = 8, MAX_CONTROLS = 3, MAX_IMAGES = 8, MAX_PLACED = 160
+	MAX_BOXES = 80, MAX_LABELS = 48, MAX_BUTTONS = 16, MAX_GLASSES = 8, MAX_CONTROLS = 3, MAX_IMAGES = 8, MAX_PLACED = 160,
+	GRID_ITEM_COUNT = 3000, MAX_GRID_ITEMS = GRID_ITEM_COUNT + 200
 };
 
 typedef struct ReviewPage {
@@ -28,6 +29,9 @@ struct ReviewDemo {
 	Image images[MAX_IMAGES];
 	TextField fields[2];
 	TableView table;
+	ScrollView scroll;
+	GridView grid;
+	int color_count, colors[MAX_GRID_ITEMS]; // 网格最后一个分区中每一项的颜色
 	Menu *menus[4];
 	int menu_count;
 	char *rows[12];
@@ -40,14 +44,12 @@ struct ReviewDemo {
 	bool dark, changed, translucent;
 	int clicks, spacing, step; // step 为融合进行到哪一步
 
-	View *dragged;
-	SDL_FPoint grabbed;
+	SDL_FPoint grabbed; // 按下的位置，相对于拖动的视图
 	bool slow;
 	Uint64 real_time, shown_time;
 };
 
 static ReviewDemo *current; // 拖动和布局时使用
-static void SDLCALL (*press_glass)(View *view, PointerEvent *event); // GlassEffectView 自己的处理
 
 // MARK: ---放置---
 static bool SDLCALL layout_placed(View *view, LayoutStep step) {
@@ -91,7 +93,7 @@ static View *add_box(ReviewDemo *review, SDL_FRect frame, float radius, SDL_Colo
 	view_init(box);
 	set_size(box, frame.w, frame.h);
 	box->corner_radius = (CornerRadii){radius, radius, radius, radius};
-	box->background_color = color;
+	box->background = background_color(color);
 	box->alignment_x = box->alignment_y = 0.5f;
 	place(review, &review->stage, box, frame.x, frame.y);
 	return box;
@@ -114,7 +116,6 @@ static GlassEffectView *add_glass(ReviewDemo *review, View *parent, SDL_FRect fr
 	set_size(view, frame.w, frame.h);
 	view->corner_radius = (CornerRadii){radius, radius, radius, radius};
 	view->alignment_x = view->alignment_y = 0.5f;
-	press_glass = view->handle_pointer;
 	if (title) view_add_subview(view, &create_text(review, title, 16, (SDL_Color){0, 0, 0, 255})->base);
 	place(review, parent, view, frame.x, frame.y);
 	return glass;
@@ -144,7 +145,7 @@ static void update_info(ReviewDemo *review) {
 	request_layout(review);
 }
 
-static void add_control(ReviewDemo *review, char *title, void SDLCALL (*on_click)(Button *button)) {
+static void add_control(ReviewDemo *review, char *title, void (SDLCALL *on_click)(Button *button)) {
 	SDL_assert(review->control_count < MAX_CONTROLS);
 	Button *button = &review->controls[review->control_count++];
 	button->label.text = title;
@@ -173,7 +174,7 @@ static void add_background(ReviewDemo *review, float height, bool named) {
 	float step = (height + 10) / (float)count;
 	for (int i = 0; i < count; i++) {
 		View *bar = add_box(review, (SDL_FRect){0, step * (float)i, STAGE_WIDTH, step - 10}, 18, (SDL_Color){0});
-		bar->background_gradient = &gradients[i];
+		bar->background = background_gradient(&gradients[i]);
 		if (named) view_add_subview(bar, &create_text(review, names[i], 28, (SDL_Color){255, 255, 255, 255})->base);
 	}
 }
@@ -182,26 +183,26 @@ static void add_background(ReviewDemo *review, float height, bool named) {
 static void update_gap(ReviewDemo *review);
 static void set_drop_icons(ReviewDemo *review, float opacity);
 
-static void SDLCALL drag_glass(View *view, PointerEvent *event) {
-	ReviewDemo *review = current;
-	press_glass(view, event); // 按住时的弹性
-	if (event->phase == POINTER_DOWN && event->over && !event->handled) {
-		review->dragged = view;
-		review->grabbed = (SDL_FPoint){event->x - view->x, event->y - view->y};
-		event->handled = true;
-	}
-	if (review->dragged != view) return;
-	if (!event->held) review->dragged = NULL;
+static void SDLCALL drag_glass(GestureRecognizer *pan) {
+	ReviewDemo *review = pan->userdata;
+	const View *view = pan->view;
 	SDL_FPoint *position = find_position(review, view);
-	if (event->phase != POINTER_MOVED || !event->held || !position) return;
-	position->x = SDL_clamp(event->x - review->grabbed.x - review->stage.x, 0, STAGE_WIDTH - view->width);
-	position->y = SDL_clamp(event->y - review->grabbed.y - review->stage.y, 0, STAGE_HEIGHT - view->height);
-	event->changed = event->handled = true;
+	if (!position) return;
+	if (pan->state == GESTURE_BEGAN) review->grabbed = (SDL_FPoint){pan->location.x - pan->translation.x - view->x, pan->location.y - pan->translation.y - view->y};
+	position->x = SDL_clamp(pan->location.x - review->grabbed.x - review->stage.x, 0, STAGE_WIDTH - view->width);
+	position->y = SDL_clamp(pan->location.y - review->grabbed.y - review->stage.y, 0, STAGE_HEIGHT - view->height);
 	if (review->container.base.parent) {
 		set_drop_icons(review, 1);
 		update_gap(review);
 	}
 	request_layout(review);
+}
+
+static void make_draggable(ReviewDemo *review, View *view) {
+	GestureRecognizer *pan = view_add_pan_gesture(view, drag_glass);
+	if (!pan) return;
+	pan->userdata = review;
+	pan->cancels_touches_in_view = false; // 拖动时仍然是按下的样子
 }
 
 // MARK: ---1 按压---
@@ -296,7 +297,7 @@ static void create_merge(ReviewDemo *review) {
 		GlassEffectView *drop = add_glass(review, group, (SDL_FRect){40 + (float)i * 144, 170, 72, 72}, 36, names[i]);
 		drop->effect_is_interactive = true;
 		drop->effect.tint_amount = 0;
-		drop->base.handle_pointer = drag_glass;
+		make_draggable(review, &drop->base);
 	}
 	add_info(review, 0, 394);
 	update_gap(review);
@@ -333,7 +334,7 @@ static void create_lens(ReviewDemo *review) {
 		GlassEffectView *lens = add_glass(review, &review->stage, (SDL_FRect){30 + (float)i * 180, 50 + (float)i * 190, 200, 130}, 40, names[i]);
 		lens->effect.style = i ? GLASS_STYLE_CLEAR : GLASS_STYLE_REGULAR;
 		lens->effect.tint_amount = 0;
-		lens->base.handle_pointer = drag_glass;
+		make_draggable(review, &lens->base);
 	}
 	add_control(review, "变小", resize_lenses);
 }
@@ -430,7 +431,7 @@ static void create_material(ReviewDemo *review) {
 	for (int i = 0; i < MATERIAL_KIND_COUNT * 2; i++) {
 		bool dark = i % 2;
 		View *panel = add_box(review, (SDL_FRect){10 + (float)dark * 215, 8 + (float)(i / 2) * 59, 205, 50}, 12, (SDL_Color){0});
-		panel->background_material = material_get((MaterialKind)(i / 2), dark);
+		panel->background = background_material(material_get((MaterialKind)(i / 2), dark));
 		view_add_subview(panel, &create_text(review, names[i / 2], 14, dark ? (SDL_Color){255, 255, 255, 230} : (SDL_Color){0, 0, 0, 216})->base);
 	}
 }
@@ -476,9 +477,9 @@ static void create_blend(ReviewDemo *review) {
 		{.color = {0, 0, 0, 255}}, {.color = {200, 60, 40, 255}}, {.color = {128, 128, 128, 255}}, {.color = {255, 255, 255, 255}}}};
 	for (int i = 0; i < (int)SDL_arraysize(names); i++) {
 		float x = 2 + (float)(i % 5) * 89, y = 2 + (float)(i / 5) * 105;
-		add_box(review, (SDL_FRect){x, y, 80, 74}, 10, (SDL_Color){0})->background_gradient = &rainbow;
+		add_box(review, (SDL_FRect){x, y, 80, 74}, 10, (SDL_Color){0})->background = background_gradient(&rainbow);
 		View *front = add_box(review, (SDL_FRect){x + 10, y + 10, 60, 54}, 10, (SDL_Color){0});
-		front->background_gradient = &ink;
+		front->background = background_gradient(&ink);
 		front->blend_mode = (BlendMode)i;
 		place(review, &review->stage, &create_text(review, names[i], 12, current->info_color)->base, x + 4, y + 78);
 	}
@@ -668,9 +669,9 @@ static void create_dark(ReviewDemo *review) {
 
 	// 毛玻璃和液态玻璃也跟随外观。
 	static const Gradient gradient = {.end = {1, 0.6f}, .stop_count = 3, .stops = {{.color = {255, 94, 58, 255}}, {.color = {52, 199, 89, 255}}, {.color = {0, 122, 255, 255}}}};
-	add_box(review, (SDL_FRect){0, 286, STAGE_WIDTH, 92}, 16, (SDL_Color){0})->background_gradient = &gradient;
+	add_box(review, (SDL_FRect){0, 286, STAGE_WIDTH, 92}, 16, (SDL_Color){0})->background = background_gradient(&gradient);
 	View *panel = add_box(review, (SDL_FRect){20, 304, 185, 56}, 14, (SDL_Color){0});
-	panel->background_material = material_get_dynamic(MATERIAL_MENU);
+	panel->background = background_material(material_get_dynamic(MATERIAL_MENU));
 	view_add_subview(panel, &create_text(review, "毛玻璃", 16, COLOR_LABEL)->base);
 	add_glass_button(review, (SDL_FRect){235, 310, 185, 44}, "玻璃按钮", (SDL_Color){0});
 	add_info(review, 0, 392);
@@ -795,7 +796,7 @@ static void create_menus(ReviewDemo *review) {
 	table->row_height = 32;
 	table->userdata = review;
 	table->base.menu = row_menu;
-	table->base.background_color = COLOR_WINDOW_BACKGROUND;
+	table->base.background = background_color(COLOR_WINDOW_BACKGROUND);
 	table->base.corner_radius = (CornerRadii){12, 12, 12, 12};
 	table->base.clip_to_bounds = true;
 	table->base.padding = (EdgeInset){6, 6, 6, 6};
@@ -818,6 +819,253 @@ static void create_menus(ReviewDemo *review) {
 	SDL_strlcpy(review->info_text, "还没有选择", sizeof review->info_text);
 	add_info(review, 0, 392);
 	add_control(review, "外观：浅色", cycle_menu_appearance);
+}
+
+// MARK: ---12 点击和悬停---
+static void show_tap(const char *name, const GestureRecognizer *tap) {
+	ReviewDemo *review = current;
+	SDL_snprintf(review->info_text, sizeof review->info_text, "第 %d 次：%s了%s", ++review->clicks, tap->tap_count == 2 ? "双击" : "点击", name);
+	update_info(review);
+}
+
+static void SDLCALL tap_card(GestureRecognizer *tap) {
+	show_tap("卡片", tap);
+}
+
+static void SDLCALL tap_badge(GestureRecognizer *tap) {
+	show_tap("里面的圆点，外层的卡片不响应", tap);
+}
+
+static void SDLCALL tap_row(GestureRecognizer *tap) {
+	show_tap("一行", tap);
+}
+
+// 指针经过时略微放大，离开后恢复。
+static void set_lifted(View *view, bool hovering) {
+	animation_begin(view, ANIMATION_SPRING(0.3f, 0.25f));
+	view->scale_x = view->scale_y = hovering ? 1.06f : 1;
+	view->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = hovering ? 18 : 6, .offset_y = hovering ? 8 : 2, .opacity = hovering ? 0.3f : 0.15f};
+	animation_end();
+}
+
+static void SDLCALL lift_card(GestureRecognizer *hover) {
+	if (hover->state != GESTURE_CHANGED) set_lifted(hover->view, hover->state == GESTURE_BEGAN);
+}
+
+static void SDLCALL highlight_row(GestureRecognizer *hover) {
+	hover->view->background = background_color(hover->state == GESTURE_ENDED ? (SDL_Color){0} : COLOR_FILL);
+}
+
+static void create_pointer(ReviewDemo *review) {
+	static const SDL_Color colors[] = {{255, 149, 0, 255}, {52, 199, 89, 255}, {88, 86, 214, 255}};
+	static char *const names[] = {"普通箭头", "手形指针", "旋转之后"};
+	for (int i = 0; i < 3; i++) {
+		View *card = add_box(review, (SDL_FRect){(float)i * 150 + 5, 14, 130, 120}, 18, colors[i]);
+		view_add_tap_gesture(card, tap_card);
+		view_add_hover_gesture(card, lift_card);
+		card->cursor = i == 1 ? SDL_SYSTEM_CURSOR_POINTER : SDL_SYSTEM_CURSOR_DEFAULT;
+		card->rotation = i == 2 ? 12 : 0;
+		set_lifted(card, false);
+		card->spacing = 10;
+		view_add_subview(card, &create_text(review, names[i], 16, (SDL_Color){255, 255, 255, 255})->base);
+		View *badge = &review->boxes[review->box_count++];
+		view_init(badge);
+		set_size(badge, 34, 34);
+		badge->corner_radius = (CornerRadii){17, 17, 17, 17};
+		badge->background = background_color((SDL_Color){255, 255, 255, 200});
+		view_add_tap_gesture(badge, tap_badge);
+		view_add_subview(card, badge);
+	}
+	ScrollView *scroll = &review->scroll;
+	scroll_view_init(scroll);
+	set_size(&scroll->base, 440, 210);
+	scroll->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	scroll->base.corner_radius = (CornerRadii){12, 12, 12, 12};
+	scroll->base.padding = (EdgeInset){6, 6, 6, 6};
+	static char titles[24][80];
+	for (int i = 0; i < 24; i++) {
+		SDL_snprintf(titles[i], sizeof titles[i], "第 %d 行，滚动时指针下面的行也会变色", i + 1);
+		View *row = &review->boxes[review->box_count++];
+		view_init(row);
+		row->sizing_rule_horizontal = SIZING_RULE_GROW;
+		row->corner_radius = (CornerRadii){6, 6, 6, 6};
+		row->padding = (EdgeInset){7, 7, 10, 10};
+		view_add_hover_gesture(row, highlight_row);
+		view_add_tap_gesture(row, tap_row);
+		Label *label = create_text(review, titles[i], 14, COLOR_LABEL);
+		label_set_font(label, 14, FONT_WEIGHT_REGULAR);
+		view_add_subview(row, &label->base);
+		view_add_subview(&scroll->base, row);
+	}
+	place(review, &review->stage, &scroll->base, 0, 160);
+	SDL_strlcpy(review->info_text, "还没有点击", sizeof review->info_text);
+	add_info(review, 0, 392);
+}
+
+// MARK: ---13 网格---
+// 有背景色和文字的一格。
+typedef struct Tile {
+	View base;
+	Label label;
+	char text[32];
+} Tile;
+
+static Tile *create_tile(void) {
+	Tile *tile = SDL_calloc(1, sizeof *tile);
+	view_init(&tile->base);
+	tile->base.allocated = true;
+	tile->base.alignment_x = tile->base.alignment_y = 0.5f;
+	label_init(&tile->label, tile->text);
+	tile->label.max_lines = 1;
+	view_add_subview(&tile->base, &tile->label.base);
+	return tile;
+}
+
+static SDL_Color get_tile_color(int index) {
+	static const SDL_Color colors[] = {
+		{255, 69, 58, 255}, {255, 159, 10, 255}, {50, 175, 75, 255}, {0, 160, 190, 255}, {10, 120, 255, 255}, {110, 90, 230, 255}, {200, 80, 220, 255}, {255, 70, 110, 255}
+	};
+	return colors[index % (int)SDL_arraysize(colors)];
+}
+
+enum { GRID_CARDS, GRID_MOSAIC, GRID_TAGS, GRID_ALL, GRID_SECTIONS }; // 网格的分区
+static const char *const tag_names[] = {
+	"旅行", "美食", "Photography", "周末去哪儿", "音乐", "读书笔记", "C", "独立游戏", "咖啡", "城市漫步", "Design", "猫", "天文摄影", "骑行", "老电影"
+};
+
+static int SDLCALL count_grid_sections(GridView *grid) {
+	(void)grid;
+	return GRID_SECTIONS;
+}
+
+static int SDLCALL count_grid_items(GridView *grid, int section) {
+	const int counts[] = {12, 9, (int)SDL_arraysize(tag_names), ((ReviewDemo *)grid->userdata)->color_count};
+	return counts[section];
+}
+
+static View *SDLCALL create_grid_cell(GridView *grid, GridPath path) {
+	const ReviewDemo *review = grid->userdata;
+	bool tag = path.section == GRID_TAGS;
+	Tile *tile = (Tile *)grid_view_dequeue(grid, tag ? "tag" : "tile");
+	if (!tile) {
+		tile = create_tile();
+		float radius = tag ? 14 : 12;
+		tile->base.corner_radius = (CornerRadii){radius, radius, radius, radius};
+		if (tag) tile->base.padding = (EdgeInset){5, 5, 12, 12};
+		label_set_font(&tile->label, tag ? 13 : 16, tag ? FONT_WEIGHT_REGULAR : FONT_WEIGHT_BOLD);
+		tile->label.text_color = tag ? COLOR_LABEL : (SDL_Color){255, 255, 255, 255};
+	}
+	int index = path.section == GRID_ALL ? review->colors[path.item] : path.item;
+	tile->base.background = background_color(tag ? COLOR_FILL : get_tile_color(index + path.section * 3));
+	if (tag) SDL_strlcpy(tile->text, tag_names[path.item], sizeof tile->text);
+	else SDL_snprintf(tile->text, sizeof tile->text, "%d", index + 1);
+	return &tile->base;
+}
+
+static View *SDLCALL create_grid_header(GridView *grid, int section) {
+	static char *const names[] = {"卡片：横向滑动，每次一张", "大小不同的组合", "标签：宽度跟随文字，自动换行", "3000 项：标题停在顶部"};
+	Tile *tile = (Tile *)grid_view_dequeue(grid, "header");
+	if (!tile) {
+		tile = create_tile();
+		tile->base.alignment_x = 0;
+		tile->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+		label_set_font(&tile->label, 14, FONT_WEIGHT_BOLD);
+		tile->label.text_color = COLOR_LABEL;
+	}
+	tile->label.text = names[section];
+	tile->base.padding.left = section == GRID_MOSAIC ? 3 : 0; // 这个分区的边距少 3，由每一格自己留出
+	return &tile->base;
+}
+
+static const GridItem grid_full = {.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_FRACTIONAL_HEIGHT(1)};
+static const GridItem grid_padded = {.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_FRACTIONAL_HEIGHT(0.5f), .content_insets = {3, 3, 3, 3}};
+static const GridItem grid_large = {.width = GRID_FRACTIONAL_WIDTH(0.5f), .height = GRID_FRACTIONAL_HEIGHT(1), .content_insets = {3, 3, 3, 3}};
+static const GridItem grid_tag = {.width = GRID_ESTIMATED(70), .height = GRID_ESTIMATED(28)};
+static const GridGroup grid_card = {.width = GRID_FRACTIONAL_WIDTH(0.7f), .height = GRID_ABSOLUTE(110), .axis = AXIS_HORIZONTAL, .subitems = {&grid_full}};
+static const GridGroup grid_pair = {.width = GRID_FRACTIONAL_WIDTH(0.25f), .height = GRID_FRACTIONAL_HEIGHT(1), .axis = AXIS_VERTICAL, .subitems = {&grid_padded}};
+static const GridGroup grid_mosaic = {.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_ABSOLUTE(150), .axis = AXIS_HORIZONTAL, .subitems = {&grid_large, &grid_pair, &grid_pair}};
+static const GridGroup grid_line = {.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_ESTIMATED(28), .axis = AXIS_HORIZONTAL, .subitems = {&grid_tag}, .interitem_spacing = {.value = 8}};
+
+static const GridSection *SDLCALL get_grid_layout(GridView *grid, int section, Size container) {
+	static const GridItem square = {.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_FRACTIONAL_WIDTH(0.2f)};
+	static const GridItem wide = {.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_ABSOLUTE(36)};
+	static const GridGroup squares = {
+		.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_ESTIMATED(80), .axis = AXIS_HORIZONTAL, .subitems = {&square}, .count = 5, .interitem_spacing = {.value = 8}
+	};
+	static const GridGroup lines = {.width = GRID_FRACTIONAL_WIDTH(1), .height = GRID_ESTIMATED(36), .axis = AXIS_HORIZONTAL, .subitems = {&wide}};
+	static const GridSection sections[] = {
+		{
+			.group = &grid_card, .inter_group_spacing = 10, .content_insets = {4, 12, 12, 12}, .header = {.height = GRID_ABSOLUTE(32)},
+			.orthogonal_scrolling = GRID_ORTHOGONAL_GROUP_PAGING_CENTERED
+		},
+		{.group = &grid_mosaic, .content_insets = {0, 12, 9, 9}, .header = {.height = GRID_ABSOLUTE(32)}},
+		{.group = &grid_line, .inter_group_spacing = 8, .content_insets = {4, 12, 12, 12}, .header = {.height = GRID_ABSOLUTE(32)}},
+		{.group = &squares, .inter_group_spacing = 8, .content_insets = {6, 12, 12, 12}, .header = {.height = GRID_ABSOLUTE(32), .pins_to_visible_bounds = true}},
+		{.group = &lines, .inter_group_spacing = 6, .content_insets = {6, 12, 12, 12}, .header = {.height = GRID_ABSOLUTE(32), .pins_to_visible_bounds = true}}
+	};
+	(void)container;
+	return &sections[section == GRID_ALL && ((ReviewDemo *)grid->userdata)->changed ? GRID_ALL + 1 : section];
+}
+
+static void SDLCALL switch_grid_layout(Button *button) {
+	ReviewDemo *review = button->userdata;
+	review->changed = !review->changed;
+	button->label.text = review->changed ? "布局：一列" : "布局：五列";
+	view_set_needs_layout(&button->base);
+	*review->layout_dirty = true;
+	animation_begin(&review->grid.base, ANIMATION_SMOOTH);
+	grid_view_invalidate_layout(&review->grid);
+	animation_end();
+}
+
+// 选中的项，不在最后一个分区时为第一项。
+static int get_grid_position(const ReviewDemo *review) {
+	GridPath path = review->grid.selected_path;
+	return path.section == GRID_ALL ? path.item : 0;
+}
+
+static void SDLCALL insert_grid_item(Button *button) {
+	ReviewDemo *review = button->userdata;
+	int item = get_grid_position(review);
+	if (review->color_count == MAX_GRID_ITEMS) return;
+	SDL_memmove(&review->colors[item + 1], &review->colors[item], (size_t)(review->color_count - item) * sizeof *review->colors);
+	review->colors[item] = review->step++;
+	review->color_count++;
+	animation_begin(&review->grid.base, ANIMATION_SMOOTH);
+	grid_view_insert_items(&review->grid, GRID_PATH(GRID_ALL, item), 1);
+	animation_end();
+}
+
+static void SDLCALL remove_grid_item(Button *button) {
+	ReviewDemo *review = button->userdata;
+	int item = get_grid_position(review);
+	if (item >= review->color_count) return;
+	SDL_memmove(&review->colors[item], &review->colors[item + 1], (size_t)(--review->color_count - item) * sizeof *review->colors);
+	animation_begin(&review->grid.base, ANIMATION_SMOOTH);
+	grid_view_remove_items(&review->grid, GRID_PATH(GRID_ALL, item), 1);
+	animation_end();
+	if (review->color_count) grid_view_select(&review->grid, GRID_PATH(GRID_ALL, SDL_min(item, review->color_count - 1)));
+}
+
+static void create_grid(ReviewDemo *review) {
+	review->color_count = GRID_ITEM_COUNT;
+	for (int i = 0; i < GRID_ITEM_COUNT; i++) review->colors[i] = i;
+	GridView *grid = &review->grid;
+	grid_view_init(grid);
+	grid->userdata = review;
+	grid->section_count = count_grid_sections;
+	grid->item_count = count_grid_items;
+	grid->layout_for_section = get_grid_layout;
+	grid->cell_for_item = create_grid_cell;
+	grid->header_for_section = create_grid_header;
+	grid->allows_multiple_selection = true;
+	grid->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	grid->base.corner_radius = (CornerRadii){14, 14, 14, 14};
+	set_size(&grid->base, STAGE_WIDTH, STAGE_HEIGHT);
+	place(review, &review->stage, &grid->base, 0, 0);
+	add_control(review, "布局：五列", switch_grid_layout);
+	add_control(review, "插入", insert_grid_item);
+	add_control(review, "删除选中的", remove_grid_item);
 }
 
 // MARK: ---换页---
@@ -843,7 +1091,11 @@ static const ReviewPage pages[] = {
 	{"dark", "深色模式", "操作：点“外观”，或者在“系统设置 → 外观”中切换浅色和深色。",
 		"应看到：跟随系统时立即跟着变。文字、控件、分隔线和玻璃一起变化，都看得清。", create_dark},
 	{"menu", "右键菜单", "操作：在各处点右键（或者两指点按、按住 Control 点击），用鼠标或方向键选择。",
-		"应看到：弹出对应的菜单。列表中针对点击的那一行，输入框中为剪切、拷贝、粘贴。", create_menus}
+		"应看到：弹出对应的菜单，针对点击的那一行。很长的菜单用滚轮、触控板或停在箭头上滚动。", create_menus},
+	{"pointer", "点击和悬停", "操作：指针移到卡片上，点卡片和里面的圆点，双击，再滚动下面的列表。",
+		"应看到：卡片放大，第二张上是手形。点圆点时卡片不响应。滚动时指针下面的行始终变色。", create_pointer},
+	{"grid", "网格", "操作：上下滚动，横向滑动卡片，点击或用方向键选择，再点下面的按钮。",
+		"应看到：卡片每次滑动一张并居中，标签自动换行。切换布局和增删时，每一格平滑移动。", create_grid}
 };
 
 static void show_page(ReviewDemo *review, int page) {
@@ -854,7 +1106,6 @@ static void show_page(ReviewDemo *review, int page) {
 	while (review->menu_count) menu_destroy(review->menus[--review->menu_count]);
 	review->root->appearance = APPEARANCE_LIGHT; // 其他页的颜色是按浅色准备的
 	review->info = NULL;
-	review->dragged = NULL;
 	review->dark = review->changed = review->translucent = review->slow = false;
 	review->clicks = review->step = 0;
 	for (int i = 0; i < MAX_CONTROLS; i++) review->controls[i].base.hidden = true;
@@ -886,7 +1137,7 @@ ReviewDemo *review_create(View *root, const char *name, bool *layout_dirty) {
 	review->layout_dirty = layout_dirty;
 	review->root = root;
 	review->info_color = color_create_dynamic((SDL_Color){60, 66, 80, 255}, (SDL_Color){175, 182, 196, 255});
-	root->background_color = color_create_dynamic((SDL_Color){217, 228, 244, 255}, COLOR_WINDOW_BACKGROUND);
+	root->background = background_color(color_create_dynamic((SDL_Color){217, 228, 244, 255}, COLOR_WINDOW_BACKGROUND));
 	root->alignment_y = 0;
 	root->padding = (EdgeInset){.top = 14, .bottom = 14, .left = 20, .right = 20};
 	View *column = &review->column, *header = &review->header, *box = &review->title_box, *footer = &review->footer;

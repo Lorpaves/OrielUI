@@ -57,7 +57,7 @@ static ListDemo *create_list(View *root) {
 		row->base.padding = (EdgeInset){10, 10, 12, 12};
 		row->base.alignment_y = 0.5f;
 		row->base.sizing_rule_horizontal = SIZING_RULE_GROW;
-		row->base.background_color = (SDL_Color){255, 255, 255, 255};
+		row->base.background = background_color((SDL_Color){255, 255, 255, 255});
 		row->base.corner_radius = (CornerRadii){12, 12, 12, 12};
 		view_add_subview(list, &row->base);
 
@@ -65,7 +65,7 @@ static ListDemo *create_list(View *root) {
 		row->icon.base.sizing_rule_horizontal = row->icon.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 		row->icon.base.width = row->icon.base.height = 36;
 		row->icon.base.corner_radius = (CornerRadii){10, 10, 10, 10};
-		row->icon.base.background_color = (SDL_Color){(Uint8)(i * 37), (Uint8)(120 + i * 13 % 100), 220, 255};
+		row->icon.base.background = background_color((SDL_Color){(Uint8)(i * 37), (Uint8)(120 + i * 13 % 100), 220, 255});
 		view_add_subview(&row->base, &row->icon.base);
 
 		view_init(&row->texts);
@@ -222,7 +222,7 @@ static View *SDLCALL get_table_cell(TableView *table, int index) {
 			label_set_font(&header->label, 12, FONT_WEIGHT_BOLD);
 			header->label.text_color = (SDL_Color){110, 115, 130, 255};
 			header->label.base.padding = (EdgeInset){8, 6, 12, 12};
-			header->label.base.background_color = (SDL_Color){217, 228, 244, 255}; // 与窗口的背景相同，盖住下面的行
+			header->label.base.background = background_color((SDL_Color){217, 228, 244, 255}); // 与窗口的背景相同，盖住下面的行
 		}
 		SDL_snprintf(header->text, sizeof header->text, "第 %d 组", id / 10 + 1);
 		return &header->label.base;
@@ -553,10 +553,10 @@ static void set_effects(EffectDemo *demo) {
 	// 油墨在白纸上越叠越暗，光在黑暗中越叠越亮。
 	static const SDL_Color inks[] = {{0, 200, 255, 255}, {255, 60, 170, 255}, {255, 225, 0, 255}}, lights[] = {{255, 40, 40, 255}, {0, 210, 80, 255}, {50, 80, 255, 255}};
 	for (int i = 0; i < 3; i++) {
-		demo->ink[i].background_color = changed ? lights[i] : inks[i];
+		demo->ink[i].background = background_color(changed ? lights[i] : inks[i]);
 		demo->ink[i].blend_mode = changed ? BLEND_MODE_SCREEN : BLEND_MODE_MULTIPLY;
 	}
-	demo->inks.background_color = changed ? (SDL_Color){20, 20, 28, 255} : (SDL_Color){255, 255, 255, 255};
+	demo->inks.background = background_color(changed ? (SDL_Color){20, 20, 28, 255} : (SDL_Color){255, 255, 255, 255});
 	view_set_needs_layout(&demo->inverted);
 	demo->slot.inner_shadow = (Shadow){.color = {0, 0, 40, 255}, .radius = changed ? 14 : 6, .offset_y = changed ? 6 : 3, .opacity = changed ? 0.6f : 0.35f};
 	demo->knob.inner_shadow = (Shadow){.color = {90, 0, 20, 255}, .radius = 9, .offset_y = changed ? 6 : -6, .opacity = 0.7f};
@@ -600,7 +600,7 @@ static void init_block(View *view, float width, float height, float radius, SDL_
 	view->width = width;
 	view->height = height;
 	view->corner_radius = (CornerRadii){radius, radius, radius, radius};
-	view->background_color = color;
+	view->background = background_color(color);
 }
 
 static void destroy_effects(EffectDemo *demo) {
@@ -688,7 +688,7 @@ static EffectDemo *create_effects(View *root) {
 	demo->wheel.sizing_rule_horizontal = demo->wheel.sizing_rule_vertical = SIZING_RULE_FIXED;
 	demo->wheel.width = demo->wheel.height = 84;
 	demo->wheel.corner_radius = (CornerRadii){42, 42, 42, 42};
-	demo->wheel.background_gradient = &color_wheel;
+	demo->wheel.background = background_gradient(&color_wheel);
 	demo->wheel.border = (Border){.width = 4, .color = {255, 255, 255, 255}};
 	view_add_subview(&demo->footer, &demo->wheel);
 	button_init(&demo->toggle, "切换");
@@ -755,7 +755,6 @@ typedef struct GlassDemo {
 	GlassEffectContainerView drop_group;
 	SDL_FPoint lens_positions[2], grabbed;
 	float drop_gap;
-	int dragging; // 正在拖动哪一块，从 1 开始
 	bool is_dark, shows_menu, shows_gallery, shows_liquid;
 	bool *layout_dirty;
 } GlassDemo;
@@ -778,18 +777,13 @@ static View *SDLCALL hit_subviews(View *view, SDL_FPoint point) {
 	return hit == view ? NULL : hit;
 }
 
-// 只用来看，在上面也能滚动内容。
-static View *SDLCALL hit_nothing(View *view, SDL_FPoint point) {
-	(void)view;
-	(void)point;
-	return NULL;
-}
+static const ViewResponder passes_blank = {.hit_test = hit_subviews};
 
 static void set_glass_colors(GlassDemo *demo) {
 	bool dark = demo->is_dark;
-	demo->header.background_material = material_get(MATERIAL_TITLEBAR, dark);
-	demo->panel.background_material = material_get(MATERIAL_HUD, dark);
-	demo->menu.background_material = material_get(MATERIAL_MENU, dark);
+	demo->header.background = background_material(material_get(MATERIAL_TITLEBAR, dark));
+	demo->panel.background = background_material(material_get(MATERIAL_HUD, dark));
+	demo->menu.background = background_material(material_get(MATERIAL_MENU, dark));
 	SDL_Color text = dark ? (SDL_Color){255, 255, 255, 230} : (SDL_Color){0, 0, 0, 216}, line = dark ? (SDL_Color){255, 255, 255, 40} : (SDL_Color){0, 0, 0, 30};
 	demo->title.text_color = demo->all.label.text_color = demo->liquid.label.text_color = demo->tint.label.text_color = demo->dye.label.text_color = demo->dark.label.text_color = demo->popup.label.text_color = text;
 	for (int i = 0; i < GLASS_ITEMS; i++) demo->items[i].text_color = text;
@@ -805,8 +799,10 @@ static void set_glass_colors(GlassDemo *demo) {
 		demo->drops[i].glass.dark = dark;
 		demo->drops[i].glass.tint_color = dyes[demo->dye_index];
 	}
-	demo->line.background_color = demo->panel.border.color = demo->menu.border.color = line;
-	demo->all.base.background_color = demo->liquid.base.background_color = demo->tint.base.background_color = demo->dye.base.background_color = demo->dark.base.background_color = demo->popup.base.background_color = dark ? (SDL_Color){255, 255, 255, 40} : (SDL_Color){0, 0, 0, 20};
+	demo->panel.border.color = demo->menu.border.color = line;
+	demo->line.background = background_color(line);
+	Button *buttons[] = {&demo->all, &demo->liquid, &demo->tint, &demo->dye, &demo->dark, &demo->popup};
+	for (size_t i = 0; i < SDL_arraysize(buttons); i++) buttons[i]->base.background = background_color(dark ? (SDL_Color){255, 255, 255, 40} : (SDL_Color){0, 0, 0, 20});
 }
 
 static void SDLCALL toggle_glass_dark(Button *button) {
@@ -903,24 +899,15 @@ static bool SDLCALL layout_liquid(View *view, LayoutStep step) {
 	return true;
 }
 
-static void SDLCALL (*press_lens)(View *view, PointerEvent *event); // GlassEffectView 自己的处理
-
-static void SDLCALL drag_lens(View *view, PointerEvent *event) {
-	GlassDemo *demo = view == &demo_glass->lenses[0].base || view == &demo_glass->lenses[1].base ? demo_glass : NULL;
-	if (!demo) return;
-	press_lens(view, event);
-	int index = view == &demo->lenses[1].base;
-	if (event->over && event->phase == POINTER_DOWN && !event->handled) {
-		demo->dragging = index + 1;
-		demo->grabbed = (SDL_FPoint){event->x - view->x, event->y - view->y};
-		event->handled = true;
-	}
-	if (demo->dragging != index + 1) return;
-	if (!event->held) demo->dragging = 0;
-	if (event->phase != POINTER_MOVED || !event->held) return;
-	demo->lens_positions[index] = (SDL_FPoint){event->x - demo->grabbed.x - demo->liquid_page.x, event->y - demo->grabbed.y - demo->liquid_page.y};
+static void SDLCALL drag_lens(GestureRecognizer *pan) {
+	GlassDemo *demo = pan->userdata;
+	const View *view = pan->view;
+	if (pan->state == GESTURE_BEGAN) demo->grabbed = (SDL_FPoint){pan->location.x - pan->translation.x - view->x, pan->location.y - pan->translation.y - view->y};
+	demo->lens_positions[view == &demo->lenses[1].base] = (SDL_FPoint){
+		pan->location.x - demo->grabbed.x - demo->liquid_page.x, pan->location.y - demo->grabbed.y - demo->liquid_page.y
+	};
 	view_set_needs_layout(&demo->liquid_page);
-	*demo->layout_dirty = event->changed = event->handled = true;
+	*demo->layout_dirty = true;
 }
 
 static void SDLCALL toggle_drops(Button *button) {
@@ -939,7 +926,7 @@ static void create_liquid(GlassDemo *demo) {
 	View *page = &demo->liquid_page;
 	view_init(page);
 	page->layout_subviews = layout_liquid;
-	page->hit_test = hit_subviews;
+	page->responder = &passes_blank;
 	page->transition = 0;
 	view_add_subview(&demo->stage, page);
 	static char *const names[] = {"Regular 拖动我", "Clear 拖动我"};
@@ -955,8 +942,11 @@ static void create_liquid(GlassDemo *demo) {
 		view->corner_radius = (CornerRadii){48, 48, 48, 48};
 		view->alignment_x = view->alignment_y = 0.5f;
 		lens->effect_is_interactive = true;
-		press_lens = view->handle_pointer;
-		view->handle_pointer = drag_lens;
+		GestureRecognizer *pan = view_add_pan_gesture(view, drag_lens);
+		if (pan) {
+			pan->userdata = demo;
+			pan->cancels_touches_in_view = false; // 拖动时仍然是按下的样子
+		}
 		demo->lens_positions[i] = positions[i];
 		label_init(&demo->lens_names[i], names[i]);
 		label_set_font(&demo->lens_names[i], 18, FONT_WEIGHT_BOLD);
@@ -969,7 +959,7 @@ static void create_liquid(GlassDemo *demo) {
 	glass_effect_container_view_set_spacing(group, 24);
 	group->base.axis = AXIS_HORIZONTAL;
 	group->base.spacing = demo->drop_gap = 44;
-	group->base.hit_test = hit_subviews;
+	group->base.responder = &passes_blank;
 	static char *const symbols[] = {"♥", "★", "♪"};
 	for (int i = 0; i < 3; i++) {
 		Button *drop = &demo->drops[i];
@@ -1014,7 +1004,7 @@ static GlassDemo *create_glass(View *root, bool *layout_dirty) {
 		card->alignment_y = 0.5f;
 		card->corner_radius = (CornerRadii){18, 18, 18, 18};
 		demo->gradients[i] = (Gradient){.end = {1, 1}, .stop_count = 2, .stops = {{.color = colors[i % kinds]}, {.color = colors[(i + 2) % kinds]}}};
-		card->background_gradient = &demo->gradients[i];
+		card->background = background_gradient(&demo->gradients[i]);
 		label_init(&demo->emojis[i], emojis[i % kinds]);
 		label_set_font(&demo->emojis[i], 26, FONT_WEIGHT_BOLD);
 		demo->emojis[i].text_color = (SDL_Color){255, 255, 255, 255};
@@ -1030,7 +1020,7 @@ static GlassDemo *create_glass(View *root, bool *layout_dirty) {
 	view_init(&demo->gallery);
 	demo->gallery.axis = AXIS_HORIZONTAL;
 	demo->gallery.spacing = 12;
-	demo->gallery.hit_test = hit_nothing;
+	demo->gallery.user_interaction_enabled = false; // 只用来看，在上面也能滚动内容
 	demo->gallery.padding = (EdgeInset){.top = 62, .left = 28, .right = 28};
 	view_add_subview(&demo->stage, &demo->gallery);
 	for (int dark = 0; dark < 2; dark++) {
@@ -1048,7 +1038,7 @@ static GlassDemo *create_glass(View *root, bool *layout_dirty) {
 			sample->alignment_x = sample->alignment_y = 0.5f;
 			sample->corner_radius = (CornerRadii){14, 14, 14, 14};
 			sample->border = (Border){.width = 0.5f, .color = dark ? (SDL_Color){255, 255, 255, 40} : (SDL_Color){0, 0, 0, 30}};
-			sample->background_material = material_get((MaterialKind)kind, dark);
+			sample->background = background_material(material_get((MaterialKind)kind, dark));
 			Label *name = &demo->names[kind][dark];
 			label_init(name, names[kind]);
 			label_set_font(name, 15, FONT_WEIGHT_BOLD);
@@ -1131,7 +1121,7 @@ static GlassDemo *create_glass(View *root, bool *layout_dirty) {
 	}
 	view_add_subview(&demo->menu_box, &demo->menu);
 	view_add_subview(&demo->stage, &demo->menu_box);
-	demo->header_box.hit_test = demo->panel_box.hit_test = demo->menu_box.hit_test = hit_subviews;
+	demo->header_box.responder = demo->panel_box.responder = demo->menu_box.responder = &passes_blank;
 	demo->menu.transition = demo->gallery.transition = 0; // 自己改变 opacity，不需要默认的淡入
 	show_glass(demo, false, false, true);
 	hide_glass(demo);
@@ -1190,7 +1180,7 @@ static FormDemo *create_form(View *root, bool *layout_dirty) {
 	label_set_font(&form->greeting, 13, FONT_WEIGHT_REGULAR);
 	View *views[] = {&form->heading.base, &form->name.base, &form->note.base, &form->submit.base, &form->greeting.base};
 	for (size_t i = 0; i < SDL_arraysize(views); i++) view_add_subview(&form->fields, views[i]);
-	focus_set(root, &form->name.base);
+	view_become_first_responder(&form->name.base);
 	return form;
 }
 
@@ -1238,7 +1228,7 @@ static void add_tag(TextDemo *demo, char *title, SDL_Color color) {
 	}
 	tag->padding = (EdgeInset){2, 2, 8, 8};
 	tag->corner_radius = (CornerRadii){9, 9, 9, 9};
-	tag->background_color = color;
+	tag->background = background_color(color);
 	label_set_font(label, 12, FONT_WEIGHT_REGULAR);
 	label->text_color = (SDL_Color){255, 255, 255, 255};
 	view_add_subview(tag, &label->base);
@@ -1356,7 +1346,7 @@ static void SDLCALL move_ball(Button *button) {
 	animation_begin(&button->base, ANIMATION_BOUNCY);
 	demo->stage.alignment_x = demo->moved ? 1 : 0;
 	demo->ball.width = demo->moved ? 120 : 56;
-	demo->ball.background_color = demo->moved ? (SDL_Color){255, 149, 0, 255} : (SDL_Color){0, 122, 255, 255};
+	demo->ball.background = background_color(demo->moved ? (SDL_Color){255, 149, 0, 255} : (SDL_Color){0, 122, 255, 255});
 	demo->ball.rotation = demo->moved ? 180 : 0;
 	float radius = demo->moved ? 28 : 14;
 	demo->ball.corner_radius = (CornerRadii){radius, radius, radius, radius};
@@ -1374,7 +1364,7 @@ static void SDLCALL add_chip(Button *button) {
 	chip->width = 48;
 	chip->height = 32;
 	chip->corner_radius = (CornerRadii){10, 10, 10, 10};
-	chip->background_color = colors[demo->added_count % 3];
+	chip->background = background_color(colors[demo->added_count % 3]);
 	chip->transition = TRANSITION_OPACITY | TRANSITION_SCALE;
 	animation_begin(&button->base, ANIMATION_SNAPPY);
 	view_insert_subview_left(&demo->chips, chip, demo->added_count ? demo->added[demo->added_count - 1] : &demo->spinner);
@@ -1452,7 +1442,7 @@ static void SDLCALL switch_gradient(Button *button) {
 	AnimationDemo *demo = button->userdata;
 	demo->gradient_index = (demo->gradient_index + 1) % 4;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.8f));
-	demo->panel.background_gradient = demo->gradient_index < 3 ? &demo_gradients[demo->gradient_index] : NULL;
+	demo->panel.background = demo->gradient_index < 3 ? background_gradient(&demo_gradients[demo->gradient_index]) : background_color((SDL_Color){88, 86, 214, 255});
 	animation_end();
 }
 
@@ -1476,7 +1466,7 @@ static AnimationDemo *create_animation(View *root, bool *layout_dirty) {
 	demo->buttons.axis = AXIS_HORIZONTAL;
 	demo->buttons.spacing = 8;
 	view_add_subview(&demo->column, &demo->buttons);
-	static const struct { char *title; void SDLCALL (*on_click)(Button *button); } controls[ANIMATION_BUTTONS] = {
+	static const struct { char *title; void (SDLCALL *on_click)(Button *button); } controls[ANIMATION_BUTTONS] = {
 		{"移动", move_ball}, {"添加", add_chip}, {"移除", remove_chip},
 		{"图片", switch_picture}, {"字号", switch_size}, {"粗细", switch_weight}, {"渐变", switch_gradient}
 	};
@@ -1490,14 +1480,14 @@ static AnimationDemo *create_animation(View *root, bool *layout_dirty) {
 	demo->stage.axis = AXIS_HORIZONTAL;
 	demo->stage.sizing_rule_horizontal = SIZING_RULE_GROW;
 	demo->stage.padding = (EdgeInset){12, 12, 12, 12};
-	demo->stage.background_color = (SDL_Color){255, 255, 255, 160};
+	demo->stage.background = background_color((SDL_Color){255, 255, 255, 160});
 	demo->stage.corner_radius = (CornerRadii){16, 16, 16, 16};
 	view_add_subview(&demo->column, &demo->stage);
 	View *ball = &demo->ball, *spinner = &demo->spinner;
 	ball->sizing_rule_horizontal = ball->sizing_rule_vertical = SIZING_RULE_FIXED;
 	ball->width = ball->height = 56;
 	ball->corner_radius = (CornerRadii){14, 14, 14, 14};
-	ball->background_color = (SDL_Color){0, 122, 255, 255};
+	ball->background = background_color((SDL_Color){0, 122, 255, 255});
 	ball->shadow = (Shadow){.color = {0, 0, 0, 90}, .radius = 8, .offset_y = 4, .opacity = 1};
 	view_add_subview(&demo->stage, ball);
 
@@ -1508,7 +1498,7 @@ static AnimationDemo *create_animation(View *root, bool *layout_dirty) {
 	spinner->sizing_rule_horizontal = spinner->sizing_rule_vertical = SIZING_RULE_FIXED;
 	spinner->width = spinner->height = 24;
 	spinner->corner_radius = (CornerRadii){12, 2, 12, 12};
-	spinner->background_color = (SDL_Color){90, 100, 130, 255};
+	spinner->background = background_color((SDL_Color){90, 100, 130, 255});
 	view_add_subview(&demo->chips, spinner);
 	// 一直旋转。
 	Animation forever = ANIMATION_LINEAR(1.2f);
@@ -1535,8 +1525,7 @@ static AnimationDemo *create_animation(View *root, bool *layout_dirty) {
 	panel->height = 72;
 	panel->alignment_x = panel->alignment_y = 0.5f;
 	panel->corner_radius = (CornerRadii){16, 16, 16, 16};
-	panel->background_color = (SDL_Color){88, 86, 214, 255};
-	panel->background_gradient = &demo_gradients[0];
+	panel->background = background_gradient(&demo_gradients[0]);
 	view_add_subview(&demo->media, panel);
 	label_init(&demo->caption, "字号 Font 😀");
 	label_set_font(&demo->caption, 16, FONT_WEIGHT_REGULAR);
@@ -1600,7 +1589,7 @@ int render_demo(DemoMode mode, const char *argument) {
 	view_add_subview(&card, &footer);
 	root.sizing_rule_horizontal = root.sizing_rule_vertical = SIZING_RULE_FIXED;
 	root.alignment_x = root.alignment_y = 0.5f;
-	root.background_color = (SDL_Color){217, 228, 244, 255};
+	root.background = background_color((SDL_Color){217, 228, 244, 255});
 	root.appearance = APPEARANCE_LIGHT; // 演示中的颜色都是写死的浅色。深色外观见 --review dark
 
 	card.sizing_rule_horizontal = card.sizing_rule_vertical = SIZING_RULE_FIXED;
@@ -1611,7 +1600,7 @@ int render_demo(DemoMode mode, const char *argument) {
 	static const Gradient blue = {
 		.end = {1, 1}, .stop_count = 2, .stops = {{.color = {64, 148, 255, 255}}, {.color = {34, 68, 210, 255}}}
 	};
-	card.background_gradient = &blue;
+	card.background = background_gradient(&blue);
 	card.border = (Border){.width = 3, .color = {255, 255, 255, 255}};
 	card.shadow = (Shadow){.color = {10, 23, 51, 128}, .radius = 24, .offset_y = 12, .opacity = 1};
 
@@ -1633,7 +1622,7 @@ int render_demo(DemoMode mode, const char *argument) {
 		base->sizing_rule_horizontal = base->sizing_rule_vertical = SIZING_RULE_FIXED;
 		base->width = widths[i];
 		base->height = 44;
-		base->background_color = (SDL_Color){255, 255, 255, 255};
+		base->background = background_color((SDL_Color){255, 255, 255, 255});
 		base->shadow = (Shadow){.color = {5, 19, 75, 180}, .radius = 12, .offset_y = 6, .opacity = 1};
 		base->corner_radius = (CornerRadii){14, 14, 14, 14};
 		view_add_subview(&footer, base);
@@ -1687,7 +1676,7 @@ int render_demo(DemoMode mode, const char *argument) {
 		if (!animation) goto done;
 	} else {
 		view_add_subview(&root, &card);
-		focus_set(&root, &toggle.base);
+		view_become_first_responder(&toggle.base);
 	}
 
 	Uint64 next_update = 0;

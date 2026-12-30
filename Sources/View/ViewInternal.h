@@ -1,7 +1,7 @@
 #pragma once
 #include "View.h"
 
-// View.c、ViewLayout.c、ViewEvent.c、ViewDraw.c 和 Animation.c 共用的部分，其他文件不要使用。
+// View.c、ViewLayout.c、ViewEvent.c、ViewDraw.c、Responder.c 和 Animation.c 共用的部分，其他文件不要使用。
 
 // 普通 View 的 draw_content，什么也不画。
 bool SDLCALL view_draw_default_content(const View *view, ViewDrawContext *ctx);
@@ -9,6 +9,27 @@ bool SDLCALL view_draw_default_content(const View *view, ViewDrawContext *ctx);
 bool view_has_transform(const View *view);
 void view_get_rotation(const View *view, float *cosine, float *sine);
 SDL_FPoint view_to_parent_delta(const View *view, SDL_FPoint delta); // 与 view_to_local_delta 相反
+
+// MARK: ---事件---
+bool view_take_needs_display(void); // 是否调用过 view_set_needs_display，并重新开始记录
+bool view_is_tracking_touch(void);  // 正在处理按下，这时不滚动
+void view_forget_events(View *view); // view 即将销毁，不再向它发送事件，并释放它的手势
+// 依次调用 method 时，view 可能在回调中销毁。返回 view 是否仍然存在，用法见 Responder.c。
+void view_guard(View *view);
+bool view_is_guarded(void);
+
+// 指针下面的视图与上次不同，需要更新 hovered。
+bool view_needs_hover_update(View *root);
+void view_update_hover(View *root);
+
+// 盖在最上面、接收全部事件的视图，如菜单。没有时返回 NULL。
+View *view_find_modal(const View *root);
+
+// 由 view_handle_event 调用。
+void view_send_key(View *root, const SDL_KeyboardEvent *key);
+void view_send_text(View *root, const char *text);
+void view_send_marked_text(View *root, const char *text, int start, int length);
+bool view_draw_focus_ring(const View *view, ViewDrawContext *ctx);
 
 // 更新 displayed，父视图需要先更新。隐藏时视为没有显示过，再次显示时直接出现在新的位置。
 void view_update_displayed(View *view);

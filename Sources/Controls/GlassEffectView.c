@@ -2,7 +2,9 @@
 #include <stdlib.h>
 
 static void resolve_effect(GlassEffectView *glass) {
+	GlassPress press = glass->shown.press;
 	glass->shown = glass_resolve(glass->effect);
+	glass->shown.press = press;
 	glass->shown.dark |= view_is_dark(&glass->base);
 	glass->shown.tint_color = color_resolve(glass->effect.tint_color, glass->shown.dark);
 }
@@ -10,32 +12,39 @@ static void resolve_effect(GlassEffectView *glass) {
 static void SDLCALL animatable(View *view, AnimatableList *list) {
 	GlassEffectView *glass = TO_VIEW(view, GlassEffectView);
 	resolve_effect(glass);
-	animatable_add_color(list, &glass->shown.tint_color);
-	animatable_add_number(list, &glass->shown.tint_amount);
+	animatable_add_glass(list, &glass->shown);
 }
 
 static void SDLCALL prepare_draw(View *view) {
 	resolve_effect(TO_VIEW(view, GlassEffectView));
 }
 
-static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
-	GlassEffectView *glass = TO_VIEW(view, GlassEffectView);
-	bool tracking = glass->tracking;
-	if (event->phase == POINTER_DOWN) tracking = glass->effect_is_interactive && event->over && !event->handled;
-	if (!event->held) tracking = false;
+static void set_tracking(GlassEffectView *glass, const Touch *touch, bool tracking) {
 	if (tracking == glass->tracking) return;
 	glass->tracking = tracking;
-	view_press_glass(view, tracking, (SDL_FPoint){event->x, event->y}, 0);
-	event->changed = true;
+	view_press_glass(&glass->base, &glass->shown, tracking, touch_get_location(touch, &glass->base), 0);
+	view_set_needs_display(&glass->base);
 }
+
+static bool SDLCALL touch_began(View *view, Touch *touch) {
+	GlassEffectView *glass = TO_VIEW(view, GlassEffectView);
+	set_tracking(glass, touch, glass->effect_is_interactive);
+	return glass->effect_is_interactive;
+}
+
+static void SDLCALL touch_ended(View *view, Touch *touch) {
+	set_tracking(TO_VIEW(view, GlassEffectView), touch, false);
+}
+
+static const ViewResponder responder = {.touch_began = touch_began, .touch_ended = touch_ended, .touch_cancelled = touch_ended};
 
 void glass_effect_view_init(GlassEffectView *glass) {
 	*glass = (GlassEffectView){0};
 	view_init(&glass->base);
 	glass->effect.tint_amount = GLASS_TINT_SYSTEM;
-	glass->base.background_glass = &glass->shown;
+	glass->base.background = background_glass(&glass->shown);
 	glass->base.prepare_draw = prepare_draw;
-	glass->base.handle_pointer = handle_pointer;
+	glass->base.responder = &responder;
 	glass->base.animatable = animatable;
 }
 
@@ -50,7 +59,7 @@ GlassEffectView *glass_effect_view_create(void) {
 void glass_effect_container_view_init(GlassEffectContainerView *container) {
 	*container = (GlassEffectContainerView){0};
 	view_init(&container->base);
-	container->base.merges_glass = true;
+	container->base.background.type = BACKGROUND_GLASS_GROUP;
 }
 
 GlassEffectContainerView *glass_effect_container_view_create(void) {
@@ -62,5 +71,5 @@ GlassEffectContainerView *glass_effect_container_view_create(void) {
 }
 
 void glass_effect_container_view_set_spacing(GlassEffectContainerView *container, float spacing) {
-	container->base.glass_spacing = SDL_max(0, spacing);
+	container->base.background.glass_spacing = SDL_max(0, spacing);
 }

@@ -4,7 +4,6 @@
 #include "Text/Bidi.h"
 #include "Controls/Button.h"
 #include "Text/Emoji.h"
-#include "View/Focus.h"
 #include "Text/Font.h"
 #include "Controls/Image.h"
 #include "Graphics/ImageLoader.h"
@@ -46,7 +45,7 @@ static bool SDLCALL draw_marker(const View *view, ViewDrawContext *ctx) {
 	View marker = {
 		.x = view->x + 4, .y = view->y + 4,
 		.width = 8, .height = 8, .opacity = 1,
-		.background_color = {255, 0, 0, 255}
+		.background = background_color((SDL_Color){255, 0, 0, 255})
 	};
 	return view_draw_background(&marker, ctx);
 }
@@ -67,10 +66,10 @@ static void test_view_draw_content(void) {
 	assert(plain && plain->draw_content == parent.draw_content);
 	free(plain);
 	parent.width = parent.height = 40;
-	parent.background_color = (SDL_Color){0, 0, 255, 255};
+	parent.background = background_color((SDL_Color){0, 0, 255, 255});
 	parent.draw_content = draw_marker;
 	child.width = child.height = 20;
-	child.background_color = (SDL_Color){0, 255, 0, 255};
+	child.background = background_color((SDL_Color){0, 255, 0, 255});
 	view_add_subview(&parent, &child);
 
 	bool ok = view_prepare_draw(&parent, &r);
@@ -85,7 +84,7 @@ static void test_view_draw_content(void) {
 
 	// 没有可见背景时，仍然调用内容回调。
 	child.draw_content = NULL;
-	parent.background_color.a = 0;
+	parent.background.color.a = 0;
 	ok = view_prepare_draw(&parent, &r);
 	assert(ok && r.view_count == 2 && r.views[0].color[0] == 1);
 	renderer_deinit(&r);
@@ -107,10 +106,10 @@ static void test_view_draw(void) {
 	}
 	root.width = root.height = 160;
 	root.padding.left = 10;
-	root.background_color = (SDL_Color){255, 255, 255, 255};
+	root.background = background_color((SDL_Color){255, 255, 255, 255});
 	panel.width = panel.height = 60;
 	panel.padding.left = 6;
-	card.background_color = (SDL_Color){0, 128, 255, 255};
+	card.background = background_color((SDL_Color){0, 128, 255, 255});
 	card.corner_radius = (CornerRadii){
 		.top_left = 1, .top_right = 3, .bottom_left = 5, .bottom_right = 7
 	};
@@ -183,7 +182,7 @@ static void init_box(View *view, float width, float height) {
 	view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
 	view->width = width;
 	view->height = height;
-	view->background_color = (SDL_Color){255, 255, 255, 255};
+	view->background = background_color((SDL_Color){255, 255, 255, 255});
 }
 
 static bool rect_is(SDL_Rect rect, int x, int y, int w, int h) {
@@ -276,9 +275,8 @@ static void test_view_gradient(void) {
 		init_box(nodes[i], 10, 10);
 		view_add_subview(&root, nodes[i]);
 	}
-	a.background_gradient = b.background_gradient = &sunset;
-	b.background_color.a = 0; // 没有背景色时渐变仍然显示
-	c.background_gradient = &glow;
+	a.background = b.background = background_gradient(&sunset);
+	c.background = background_gradient(&glow);
 	view_layout(&root);
 
 	// 相邻视图共用同一份数据，与纯色视图合并为一次绘制。
@@ -294,7 +292,7 @@ static void test_view_gradient(void) {
 	assert(data[1].radial && data[1].positions[0] == 0.2f && data[1].positions[1] == 0.8f);
 
 	Gradient invalid = {.stop_count = 1};
-	d.background_gradient = &invalid;
+	d.background = background_gradient(&invalid);
 	ok = view_prepare_draw(&root, &r);
 	assert(!ok && !r.view_count && !r.list.gradient_count);
 	renderer_deinit(&r);
@@ -331,7 +329,7 @@ static void test_view_opacity(void) {
 
 	// 只有一层内容时不会重叠，直接相乘，不使用离屏纹理。
 	card.shadow.opacity = 0;
-	panel.background_color.a = 0;
+	panel.background.color.a = 0;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && !r.list.group_count && r.views[1].opacity == 0.125f);
 
@@ -398,7 +396,7 @@ static void test_scroll_layout(void) {
 		view_init(&rows[i]);
 		rows[i].min_height = 20;
 		rows[i].sizing_rule_horizontal = SIZING_RULE_GROW;
-		rows[i].background_color = (SDL_Color){(Uint8)i, 0, 0, 255};
+		rows[i].background = background_color((SDL_Color){(Uint8)i, 0, 0, 255});
 		view_add_subview(&list.base, &rows[i]);
 	}
 	view_layout(&root);
@@ -621,8 +619,14 @@ static void test_scroll_nested(void) {
 	printf("PASS: %s\n", __func__);
 }
 
+// 清除之前的重新绘制请求，这样返回值只反映接下来的事件。
+static void drain_display(View *root) {
+	view_handle_event(root, &(SDL_Event){0});
+}
+
 static bool send_mouse(View *root, Uint32 type, float x, float y) {
 	static bool held;
+	drain_display(root);
 	if (type != SDL_EVENT_MOUSE_MOTION) held = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
 	SDL_Event event = {.type = type};
 	if (type == SDL_EVENT_MOUSE_MOTION) {
@@ -1054,8 +1058,9 @@ static void test_button_in_scroll(void) {
 	scroll.bar_alpha = 1;
 	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, 95, 60);
 	assert(!scroll.y.hovered);
-	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, 95, 60);
-	assert(scroll.y.hovered && clicks[2] == 2);
+	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, 95, 60); // 仍在按钮的范围以内，与 NSButton 和 UIControl 相同，算作点击
+	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, 95, 60);
+	assert(scroll.y.hovered && clicks[2] == 3);
 
 	// 按住时内容滚走了，松开不算点击。
 	scroll_view_scroll_to(&scroll, 0, 0);
@@ -1085,7 +1090,7 @@ static void test_button_draw(void) {
 	View icon;
 	button_init(&button, NULL);
 	init_box(&icon, 16, 16);
-	icon.background_color = (SDL_Color){255, 0, 0, 255};
+	icon.background = background_color((SDL_Color){255, 0, 0, 255});
 	view_add_subview(&button.base, &icon);
 	view_layout(&button.base);
 	assert(button.base.width == 40 && button.base.height == 24 && icon.x == 12 && icon.y == 4);
@@ -1114,6 +1119,7 @@ static void test_button_draw(void) {
 }
 
 static bool send_key(View *root, SDL_Keycode key, SDL_Keymod mod, bool repeat) {
+	drain_display(root);
 	SDL_Event event = {.key = {.type = SDL_EVENT_KEY_DOWN, .key = key, .mod = mod, .repeat = repeat, .down = true}};
 	return view_handle_event(root, &event);
 }
@@ -1141,43 +1147,44 @@ static void test_focus_order(void) {
 	view_layout(&root);
 
 	// 以下顺序与 NSWindow 一致：跳过关闭的按钮，到头后循环。
-	assert(!focus_get(&root));
-	assert(send_key(&root, SDLK_TAB, 0, false) && focus_get(&root) == a);
+	assert(!view_get_first_responder(&root));
+	assert(send_key(&root, SDLK_TAB, 0, false) && view_get_first_responder(&root) == a);
 	View *forward[] = {b, d, a, b}, *backward[] = {a, d, b};
 	for (size_t i = 0; i < SDL_arraysize(forward); i++) {
 		send_key(&root, SDLK_TAB, 0, false);
-		assert(focus_get(&root) == forward[i]);
+		assert(view_get_first_responder(&root) == forward[i]);
 	}
 	for (size_t i = 0; i < SDL_arraysize(backward); i++) {
 		send_key(&root, SDLK_TAB, SDL_KMOD_LSHIFT, false);
-		assert(focus_get(&root) == backward[i]);
+		assert(view_get_first_responder(&root) == backward[i]);
 	}
-	assert(!send_key(&root, SDLK_TAB, SDL_KMOD_LCTRL, false) && focus_get(&root) == b);
+	assert(!send_key(&root, SDLK_TAB, SDL_KMOD_LCTRL, false) && view_get_first_responder(&root) == b);
 
 	// 焦点所在的按钮关闭或隐藏后不再接收按键，从它的位置继续切换。
 	buttons[1].enabled = false;
-	assert(!focus_get(&root) && send_key(&root, SDLK_TAB, 0, false) && focus_get(&root) == d);
+	assert(!view_get_first_responder(&root) && send_key(&root, SDLK_TAB, 0, false) && view_get_first_responder(&root) == d);
 	buttons[1].enabled = true;
-	focus_set(&root, b);
+	view_become_first_responder(b);
 	group.opacity = 0;
-	assert(focus_get(&root) == b); // 完全透明时仍然接收
+	assert(view_get_first_responder(&root) == b); // 完全透明时仍然接收
 	group.opacity = 1;
 	group.hidden = true;
-	assert(!focus_get(&root) && send_key(&root, SDLK_TAB, SDL_KMOD_LSHIFT, false) && focus_get(&root) == a);
+	assert(!view_get_first_responder(&root) && send_key(&root, SDLK_TAB, SDL_KMOD_LSHIFT, false) && view_get_first_responder(&root) == a);
 	group.hidden = false;
 
 	// 点击不改变焦点。
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, d->x + 5, d->y + 5);
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, d->x + 5, d->y + 5);
-	assert(focus_get(&root) == a);
-	assert(focus_set(&root, NULL) && !focus_get(&root) && !focus_set(&root, NULL));
-	assert(send_key(&root, SDLK_TAB, SDL_KMOD_LSHIFT, false) && focus_get(&root) == d); // 没有焦点时从末尾开始
+	assert(view_get_first_responder(&root) == a);
+	assert(view_end_editing(&root) && !view_get_first_responder(&root) && !view_end_editing(&root));
+	assert(send_key(&root, SDLK_TAB, SDL_KMOD_LSHIFT, false) && view_get_first_responder(&root) == d); // 没有焦点时从末尾开始
 
 	// 默认跟随系统的“键盘导航”设置。
-	focus_set(&root, NULL);
+	view_end_editing(&root);
 	for (int i = 0; i < 4; i++) buttons[i].base.focus_rule = FOCUS_SYSTEM;
 	bool enabled = focus_get_preferences(false).keyboard_navigation;
-	assert(send_key(&root, SDLK_TAB, 0, false) == enabled && (focus_get(&root) != NULL) == enabled);
+	send_key(&root, SDLK_TAB, 0, false);
+	assert((view_get_first_responder(&root) != NULL) == enabled);
 	for (int i = 0; i < 4; i++) button_deinit(&buttons[i]);
 	printf("PASS: %s\n", __func__);
 }
@@ -1200,7 +1207,7 @@ static void test_button_keys(void) {
 
 	// 没有焦点时空格无效。回车只触发默认按钮，与焦点无关。
 	assert(!send_key(&root, SDLK_SPACE, 0, false) && clicks == 0);
-	focus_set(&root, &button.base);
+	view_become_first_responder(&button.base);
 	assert(send_key(&root, SDLK_SPACE, 0, false) && clicks == 1 && defaults == 0);
 	assert(send_key(&root, SDLK_RETURN, 0, false) && clicks == 1 && defaults == 1);
 	assert(send_key(&root, SDLK_KP_ENTER, 0, false) && clicks == 1 && defaults == 2);
@@ -1244,7 +1251,7 @@ static void test_focus_ring(void) {
 	view_layout(&button.base);
 	bool ok = view_prepare_draw(&button.base, &r);
 	assert(ok && r.view_count == 1);
-	focus_set(&button.base, &button.base);
+	view_become_first_responder(&button.base);
 	ok = view_prepare_draw(&button.base, &r);
 	assert(ok && r.view_count == 2);
 	// 与系统一致：外扩 3，宽 3.5，圆角同步变大。
@@ -1255,7 +1262,7 @@ static void test_focus_ring(void) {
 	// 可以单独隐藏，焦点不受影响。
 	button.base.shows_focus_ring = false;
 	ok = view_prepare_draw(&button.base, &r);
-	assert(ok && r.view_count == 1 && focus_get(&button.base) == &button.base);
+	assert(ok && r.view_count == 1 && view_get_first_responder(&button.base) == &button.base);
 	button.base.shows_focus_ring = true;
 	button.enabled = false;
 	ok = view_prepare_draw(&button.base, &r);
@@ -1290,19 +1297,19 @@ static void test_focus_scroll(void) {
 	view_layout(&root);
 
 	// 内层滚到 item 完整露出为止，多留 8。此时它在内层的 72–92，外层再滚到能看见这一段。
-	assert(send_key(&root, SDLK_TAB, 0, false) && item.focused);
+	assert(send_key(&root, SDLK_TAB, 0, false) && item.is_first_responder);
 	assert(inner.y.animating && inner.y.target == 428 && outer.y.target == 300);
 	Uint64 now = SDL_GetTicksNS();
 	for (int i = 0; i < 90; i++) update_ns(&root, now + SDL_MS_TO_NS(i * 16));
 	assert(inner.y.position == 428 && outer.y.position == 300 && !inner.y.animating);
 	// 已经能看见时不滚动。
-	focus_set(&root, NULL);
-	focus_set(&root, &item);
+	view_end_editing(&root);
+	view_become_first_responder(&item);
 	assert(!inner.y.animating && !outer.y.animating);
 	// 在上方看不见时滚回来，靠近顶部。
 	scroll_view_scroll_to(&inner, 0, 900);
-	focus_set(&root, NULL);
-	focus_set(&root, &item);
+	view_end_editing(&root);
+	view_become_first_responder(&item);
 	assert(inner.y.target == 492);
 	printf("PASS: %s\n", __func__);
 }
@@ -1316,10 +1323,12 @@ static bool field_is(const TextField *field, const char *text, size_t anchor, si
 }
 
 static bool type_text(View *root, const char *text) {
+	drain_display(root);
 	return view_handle_event(root, &(SDL_Event){.text = {.type = SDL_EVENT_TEXT_INPUT, .text = text}});
 }
 
 static bool compose(View *root, const char *text, int start, int length) {
+	drain_display(root);
 	return view_handle_event(root, &(SDL_Event){
 		.edit = {.type = SDL_EVENT_TEXT_EDITING, .text = text, .start = start, .length = length}
 	});
@@ -1371,7 +1380,7 @@ static void test_text_field_keys(void) {
 
 	// 没有焦点时不接收文字。
 	assert(!type_text(root, "x") && !field.length);
-	focus_set(root, root);
+	view_become_first_responder(root);
 	assert(type_text(root, "Hello") && field_is(&field, "Hello", 5, 5) && change_count == 1);
 	type_text(root, " 世界😀");
 	assert(field_is(&field, "Hello 世界😀", 16, 16));
@@ -1446,7 +1455,7 @@ static void test_text_field_edit(void) {
 	text_field_init(&field, "one two");
 	View *root = &field.base;
 	view_layout(root);
-	focus_set(root, root);
+	view_become_first_responder(root);
 	assert(field_is(&field, "one two", 0, 7)); // 切换过来时全选
 
 	if (started) {
@@ -1512,7 +1521,7 @@ static void test_text_field_composition(void) {
 	field.on_change = count_change;
 	View *root = &field.base;
 	view_layout(root);
-	focus_set(root, root);
+	view_become_first_responder(root);
 	text_field_select(&field, 3, 3);
 	change_count = 0;
 
@@ -1525,7 +1534,7 @@ static void test_text_field_composition(void) {
 	// 组字时的回车、方向键和空格由输入法处理。
 	const SDL_Keycode ignored[] = {SDLK_RETURN, SDLK_BACKSPACE, SDLK_LEFT, SDLK_SPACE, SDLK_TAB};
 	for (size_t i = 0; i < SDL_arraysize(ignored); i++) assert(!send_key(root, ignored[i], 0, false));
-	assert(root->focused && field_is(&field, "你拟好界", 9, 9));
+	assert(root->is_first_responder && field_is(&field, "你拟好界", 9, 9));
 	compose(root, "", 0, 0);
 	assert(field_is(&field, "你界", 3, 3) && !field.mark_length && change_count == 0);
 	type_text(root, "好世");
@@ -1548,7 +1557,7 @@ static void test_text_field_composition(void) {
 	// 离开输入框时保留已经显示的内容。
 	send_key(root, SDLK_END, 0, false);
 	compose(root, "x", 1, 0);
-	focus_set(root, NULL);
+	view_end_editing(root);
 	assert(SDL_strcmp(field.text, "你界x") == 0 && !field.mark_length);
 	view_destroy(root);
 	font_manager_deinit();
@@ -1566,7 +1575,7 @@ static void test_text_field_pointer(void) {
 
 	// 点击后获得焦点，光标停在最近的位置。
 	click_field(&field, 0, 1);
-	assert(root->focused && field_is(&field, content, 0, 0));
+	assert(root->is_first_responder && field_is(&field, content, 0, 0));
 	click_field(&field, field_x(&field, 10) + 1, 1);
 	assert(field.caret == 10 && field.anchor == 10);
 	click_field(&field, 280, 1);
@@ -1617,13 +1626,13 @@ static void test_text_field_pointer(void) {
 	for (int i = 0; i < 60; i++) update_ns(root, now + SDL_MS_TO_NS(i * 31));
 	assert(field.anchor == 0 && field.caret == 19 && field.scroll > 0);
 	send_mouse(root, SDL_EVENT_MOUSE_BUTTON_UP, x + 500, y);
-	focus_set(root, NULL);
+	view_end_editing(root);
 	assert(field.scroll == 0);
 
 	// 关闭后不响应点击。
 	field.enabled = false;
 	click_field(&field, 10, 1);
-	assert(!root->focused);
+	assert(!root->is_first_responder);
 	view_destroy(root);
 	font_manager_deinit();
 	printf("PASS: %s\n", __func__);
@@ -1638,7 +1647,7 @@ static void test_text_field_caret(void) {
 	// 没有焦点：背景和边框。边框在边缘之外 1。
 	bool ok = view_prepare_draw(root, &r);
 	assert(ok && r.view_count == 2 && r.views[1].rect[0] == root->x - 1 && r.views[1].border_width == 1);
-	focus_set(root, root);
+	view_become_first_responder(root);
 	ok = view_prepare_draw(root, &r);
 	// 有焦点：多出光标和焦点框，光标宽 2，以输入的位置为中心。
 	assert(ok && r.view_count == 4 && r.views[2].rect[2] == 2 && r.views[2].rect[0] == root->x + 6 - 1);
@@ -1658,7 +1667,7 @@ static void test_text_field_caret(void) {
 	assert(ok && r.view_count == 3); // 隐藏时不绘制
 	send_key(root, SDLK_LEFT, 0, false);
 	assert(field.caret_alpha == 1); // 操作后立即显示
-	focus_set(root, NULL);
+	view_end_editing(root);
 	update_ns(root, start);
 	ok = view_prepare_draw(root, &r);
 	assert(ok && next_update == VIEW_UPDATE_NEVER && !r.text_input.wanted);
@@ -1911,7 +1920,7 @@ static void test_attachment_layout(void) {
 	bool ok = attributed_text_remove(text, range);
 	attributed_text_append_attachment(text, (TextAttachment){.view = &button.base, .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
 	view_layout(&root);
-	assert(ok && !box.parent && !box.attachment.active && label.base.first_child == &second && label.base.last_child == &button.base);
+	assert(ok && !box.parent && !box.follows_parent && label.base.first_child == &second && label.base.last_child == &button.base);
 	const float sizes[] = {13, 14, 16, 17, 28};
 	for (size_t i = 0; i < SDL_arraysize(sizes); i++) {
 		ok = attributed_label_set_font(&label, sizes[i], FONT_WEIGHT_REGULAR) && label_set_font(&button.label, sizes[i], FONT_WEIGHT_REGULAR);
@@ -1928,10 +1937,10 @@ static void test_attachment_layout(void) {
 	range = attributed_text_replace_with_attachment(text, attributed_text_find(text, "cd"), (TextAttachment){.view = &field.base});
 	view_layout(&root);
 	assert(range.start == 2 && label.base.first_child == &field.base && field.base.next_sibling == &second && second.next_sibling == &button.base);
-	focus_move(&root, false);
-	assert(focus_get(&root) == &field.base);
-	focus_move(&root, false);
-	assert(focus_get(&root) == &button.base);
+	view_focus_next(&root, false);
+	assert(view_get_first_responder(&root) == &field.base);
+	view_focus_next(&root, false);
+	assert(view_get_first_responder(&root) == &button.base);
 
 	// 换成其他文字后，不再使用的视图自动移除，仍在使用的保留。
 	AttributedText *next = attributed_text_create("");
@@ -1939,10 +1948,10 @@ static void test_attachment_layout(void) {
 	label.text = next;
 	attributed_text_destroy(text);
 	view_layout(&root);
-	assert(label.base.first_child == &button.base && label.base.last_child == &button.base && button.base.focused && !field.base.parent);
+	assert(label.base.first_child == &button.base && label.base.last_child == &button.base && button.base.is_first_responder && !field.base.parent);
 	label.text = NULL;
 	view_layout(&root);
-	assert(!label.base.first_child && !button.base.parent && !focus_get(&root));
+	assert(!label.base.first_child && !button.base.parent && !view_get_first_responder(&root));
 	attributed_text_destroy(next);
 	view_destroy(&root);
 	view_destroy(&button.base);
@@ -2000,11 +2009,11 @@ static void test_attachment_sizing(void) {
 	narrow.focus_rule = FOCUS_ALWAYS;
 	label.max_lines = 1;
 	view_layout(&root);
-	assert(label.line_nums == 1 && !wide.attachment.omitted && narrow.attachment.omitted && view_is_hidden(&narrow));
-	assert(!focus_move(&root, false) && narrow.parent == &label.base);
+	assert(label.line_nums == 1 && !wide.omitted && narrow.omitted && view_is_hidden(&narrow));
+	assert(!view_focus_next(&root, false) && narrow.parent == &label.base);
 	label.max_lines = 0;
 	view_layout(&root);
-	assert(!narrow.attachment.omitted && focus_move(&root, false) && focus_get(&root) == &narrow);
+	assert(!narrow.omitted && view_focus_next(&root, false) && view_get_first_responder(&root) == &narrow);
 
 	// 省略号紧跟在附件后面时，仍然是文字。
 	attributed_text_remove(text, attributed_text_find(text, "下"));
@@ -2013,7 +2022,7 @@ static void test_attachment_sizing(void) {
 	int count;
 	const TextRun *runs = text_layout_get_runs(label.layout, &label.lines[0], &count);
 	assert(label.lines[0].ellipsis && count >= 2 && runs[count - 2].is_attachment && !runs[count - 1].is_attachment);
-	assert(runs[count - 1].length == 3 && runs[count - 1].width > 0 && !wide.attachment.omitted);
+	assert(runs[count - 1].length == 3 && runs[count - 1].width > 0 && !wide.omitted);
 	label.max_lines = 0;
 	view_layout(&root);
 
@@ -2021,10 +2030,10 @@ static void test_attachment_sizing(void) {
 	label.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	label.base.height = label.lines[1].y + 2;
 	view_layout(&root);
-	assert(!narrow.attachment.omitted && attributed_label_clips_attachments(&label));
+	assert(!narrow.omitted && attributed_label_clips_attachments(&label));
 	label.base.height = 10;
 	view_layout(&root);
-	assert(narrow.attachment.omitted && !wide.attachment.omitted);
+	assert(narrow.omitted && !wide.omitted);
 
 	attributed_text_destroy(text);
 	label_deinit(&inner);

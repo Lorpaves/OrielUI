@@ -126,7 +126,7 @@ static float get_origin(TextField *field, TextLayout *layout) {
 static void reveal_caret(TextField *field) {
 	TextLayout *layout = get_layout(field);
 	float visible = get_visible_width(field), width = layout ? text_layout_get_width(layout) : 0;
-	if (!field->base.focused || width <= visible) {
+	if (!field->base.is_first_responder || width <= visible) {
 		field->scroll = 0;
 		return;
 	}
@@ -290,15 +290,11 @@ static bool replace_range(TextField *field, size_t start, size_t end, const char
 	return true;
 }
 
-static void SDLCALL send_change(View *view) {
-	TextField *field = TO_VIEW(view, TextField);
+// 里面可能释放 field，之后不能再使用。
+static void send_change(TextField *field) {
 	if (field->on_change) field->on_change(field);
 }
 
-static void SDLCALL send_submit(View *view) {
-	TextField *field = TO_VIEW(view, TextField);
-	if (field->on_submit) field->on_submit(field);
-}
 
 static bool insert_text(TextField *field, const char *text, EditKind kind) {
 	if (!*text && !has_selection(field)) return false;
@@ -416,9 +412,9 @@ static bool is_deletion(SDL_Keycode key, SDL_Keymod mod) {
 #endif
 }
 
-static bool handle_command(TextField *field, const KeyEvent *event, bool *changed) {
-	bool shift = event->mod & SDL_KMOD_SHIFT;
-	switch (event->key) {
+static bool handle_command(TextField *field, const KeyPress *press, bool *changed) {
+	bool shift = press->modifiers & SDL_KMOD_SHIFT;
+	switch (press->key) {
 		case SDLK_A:
 			text_field_select(field, 0, field->length);
 			return true;
@@ -443,40 +439,34 @@ static bool handle_command(TextField *field, const KeyEvent *event, bool *change
 	return false;
 }
 
-static void SDLCALL handle_key(View *view, KeyEvent *event) {
+static bool SDLCALL press_began(View *view, const KeyPress *press) {
 	TextField *field = TO_VIEW(view, TextField);
-	if (!event->focused) return;
-	if (field->mark_length) {
-		event->handled = true; // 组字时按键由输入法处理
-		return;
-	}
+	if (field->mark_length) return true; // 组字时按键由输入法处理
 	bool changed = false;
-	Movement movement = get_movement(field, event->key, event->mod);
-	if (movement.matches && is_deletion(event->key, event->mod)) {
+	Movement movement = get_movement(field, press->key, press->modifiers);
+	if (movement.matches && is_deletion(press->key, press->modifiers)) {
 		changed = delete_to(field, movement.offset);
 	} else if (movement.matches) {
-		bool shift = event->mod & SDL_KMOD_SHIFT;
-		bool plain = (event->key == SDLK_LEFT || event->key == SDLK_RIGHT) && !(event->mod & (WORD_MOD | SDL_KMOD_GUI));
+		bool shift = press->modifiers & SDL_KMOD_SHIFT;
+		bool plain = (press->key == SDLK_LEFT || press->key == SDLK_RIGHT) && !(press->modifiers & (WORD_MOD | SDL_KMOD_GUI));
 		// 有选中时，左右键先移到选中范围的两端。
-		if (!shift && plain && has_selection(field)) movement.offset = event->key == SDLK_LEFT ? get_start(field) : get_end(field);
+		if (!shift && plain && has_selection(field)) movement.offset = press->key == SDLK_LEFT ? get_start(field) : get_end(field);
 		move_caret(field, movement.offset, shift);
-	} else if (event->mod & COMMAND_MOD) {
-		if (!handle_command(field, event, &changed)) return;
-	} else if (event->key == SDLK_RETURN || event->key == SDLK_KP_ENTER) {
-		if (!field->on_submit) return;
+	} else if (press->modifiers & COMMAND_MOD) {
+		if (!handle_command(field, press, &changed)) return false;
+	} else if (press->key == SDLK_RETURN || press->key == SDLK_KP_ENTER) {
+		if (!field->on_submit) return false;
 		text_field_select(field, 0, field->length);
-		event->action = send_submit;
-		event->target = view;
-	} else if (event->key < SDLK_SPACE || event->key & (SDLK_SCANCODE_MASK | SDLK_EXTENDED_MASK)) {
-		return; // Tab、Esc 和功能键
+		view_set_needs_display(view);
+		field->on_submit(field);
+		return true;
+	} else if (press->key < SDLK_SPACE || press->key & (SDLK_SCANCODE_MASK | SDLK_EXTENDED_MASK)) {
+		return false; // Tab、Esc 和功能键
 	}
 	// 普通字符随后以文字的形式收到，这里只是不让它们触发快捷键。
-	event->handled = true;
-	event->changed = true;
-	if (changed) {
-		event->action = send_change;
-		event->target = view;
-	}
+	view_set_needs_display(view);
+	if (changed) send_change(field);
+	return true;
 }
 
 // 前 count 个字符的字节数。
@@ -486,37 +476,40 @@ static size_t get_bytes(const char *text, int count) {
 	return (size_t)(p - text);
 }
 
-static void SDLCALL handle_text(View *view, TextEvent *event) {
+static void SDLCALL set_marked_text(View *view, const char *text, int start, int length) {
 	TextField *field = TO_VIEW(view, TextField);
-	if (event->composing) {
-		if (!field->mark_length && !*event->text) return;
-		if (!field->mark_length) {
-			record(field, EDIT_OTHER);
-			replace_range(field, get_start(field), get_end(field), "");
-			field->mark_start = field->caret;
-		}
-		size_t before = field->length - field->mark_length;
-		if (!replace_range(field, field->mark_start, field->mark_start + field->mark_length, event->text)) return;
-		field->mark_length = field->length - before;
-		size_t start = event->start >= 0 ? get_bytes(event->text, event->start) : field->mark_length;
-		size_t length = event->start >= 0 && event->length > 0 ? get_bytes(event->text + start, event->length) : 0;
-		field->clause_start = field->mark_start + SDL_min(start, field->mark_length);
-		field->clause_length = SDL_min(length, field->mark_start + field->mark_length - field->clause_start);
-		field->caret = field->anchor = field->clause_start + field->clause_length;
-		if (!field->mark_length) drop_unchanged(field);
-	} else if (field->mark_length) {
+	if (!field->mark_length && !*text) return;
+	if (!field->mark_length) {
+		record(field, EDIT_OTHER);
+		replace_range(field, get_start(field), get_end(field), "");
+		field->mark_start = field->caret;
+	}
+	size_t before = field->length - field->mark_length;
+	if (!replace_range(field, field->mark_start, field->mark_start + field->mark_length, text)) return;
+	field->mark_length = field->length - before;
+	size_t offset = start >= 0 ? get_bytes(text, start) : field->mark_length;
+	size_t clause = start >= 0 && length > 0 ? get_bytes(text + offset, length) : 0;
+	field->clause_start = field->mark_start + SDL_min(offset, field->mark_length);
+	field->clause_length = SDL_min(clause, field->mark_start + field->mark_length - field->clause_start);
+	field->caret = field->anchor = field->clause_start + field->clause_length;
+	if (!field->mark_length) drop_unchanged(field);
+	reset_caret(field);
+	view_set_needs_display(view);
+}
+
+static void SDLCALL insert_typed_text(View *view, const char *text) {
+	TextField *field = TO_VIEW(view, TextField);
+	if (field->mark_length) {
 		// 组字之前已经记录，算作一步。
-		replace_range(field, field->mark_start, field->mark_start + field->mark_length, event->text);
+		replace_range(field, field->mark_start, field->mark_start + field->mark_length, text);
 		field->mark_length = field->clause_length = 0;
 		end_step(field);
-	} else if (!insert_text(field, event->text, EDIT_TYPE)) {
+	} else if (!insert_text(field, text, EDIT_TYPE)) {
 		return;
 	}
 	reset_caret(field);
-	event->changed = true;
-	if (event->composing) return;
-	event->action = send_change;
-	event->target = view;
+	view_set_needs_display(view);
+	send_change(field);
 }
 
 // MARK: ---Pointer---
@@ -535,46 +528,55 @@ static void select_to(TextField *field, float x) {
 	reset_caret(field);
 }
 
-static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
+static bool SDLCALL touch_began(View *view, Touch *touch) {
 	TextField *field = TO_VIEW(view, TextField);
-	if (event->phase == POINTER_DOWN && event->over && field->enabled) {
-		finish_composition(field);
-		field->selecting = true;
-		field->clicks = SDL_clamp(event->clicks, 1, 3);
-		field->pointer_x = event->x;
-		size_t offset = get_offset_at(field, event->x);
-		bool extend = view->focused && event->mod & SDL_KMOD_SHIFT;
-		end_step(field);
-		if (field->clicks == 1) {
-			field->caret = offset;
-			if (!extend) field->anchor = offset;
-		} else if (field->clicks == 2) {
-			// 点击在字的右半边时，光标位置已经是下一个字，按点击处的字选词。
-			TextLayout *layout = get_layout(field);
-			if (layout && offset && text_layout_get_x(layout, offset) > event->x - get_origin(field, layout))
-				offset = text_layout_step(layout, offset, true);
-			find_word_at(field, offset, &field->word_start, &field->word_end);
-			field->anchor = field->word_start;
-			field->caret = field->word_end;
-		} else {
-			field->anchor = 0;
-			field->caret = field->length;
-		}
-		reset_caret(field);
-		event->focus = event->changed = true;
-		event->target = view;
-	} else if (field->selecting && event->held && event->phase == POINTER_MOVED) {
-		field->pointer_x = event->x;
-		select_to(field, event->x);
-		event->changed = true;
+	if (!field->enabled) return true; // 仍然挡住后面的视图
+	finish_composition(field);
+	field->selecting = true;
+	field->clicks = SDL_clamp(touch->tap_count, 1, 3);
+	field->pointer_x = touch_get_location(touch, view).x;
+	size_t offset = get_offset_at(field, field->pointer_x);
+	bool extend = view->is_first_responder && touch->modifiers & SDL_KMOD_SHIFT;
+	end_step(field);
+	if (field->clicks == 1) {
+		field->caret = offset;
+		if (!extend) field->anchor = offset;
+	} else if (field->clicks == 2) {
+		// 点击在字的右半边时，光标位置已经是下一个字，按点击处的字选词。
+		TextLayout *layout = get_layout(field);
+		if (layout && offset && text_layout_get_x(layout, offset) > field->pointer_x - get_origin(field, layout))
+			offset = text_layout_step(layout, offset, true);
+		find_word_at(field, offset, &field->word_start, &field->word_end);
+		field->anchor = field->word_start;
+		field->caret = field->word_end;
+	} else {
+		field->anchor = 0;
+		field->caret = field->length;
 	}
-	if (!event->held) field->selecting = false;
-	if (event->over) event->handled = true;
-	if ((event->over && field->enabled && (!event->held || field->selecting)) || field->selecting)
-		event->cursor = SDL_SYSTEM_CURSOR_TEXT;
+	reset_caret(field);
+	view_become_first_responder(view);
+	view_set_needs_display(view);
+	return true;
 }
 
-// 用键盘切换过来时全选，离开后从头显示。
+static void SDLCALL touch_moved(View *view, Touch *touch) {
+	TextField *field = TO_VIEW(view, TextField);
+	if (!field->selecting) return;
+	field->pointer_x = touch_get_location(touch, view).x;
+	select_to(field, field->pointer_x);
+	view_set_needs_display(view);
+}
+
+static void SDLCALL touch_ended(View *view, Touch *touch) {
+	(void)touch;
+	TO_VIEW(view, TextField)->selecting = false;
+}
+
+static SDL_SystemCursor SDLCALL cursor_for_location(View *view, SDL_FPoint location) {
+	(void)location;
+	return TO_VIEW(view, TextField)->enabled ? SDL_SYSTEM_CURSOR_TEXT : view->cursor;
+}
+
 // MARK: ---Menu---
 // 默认的右键菜单，所有输入框共用。
 enum { EDIT_CUT, EDIT_COPY, EDIT_PASTE, EDIT_SELECT_ALL, EDIT_COUNT };
@@ -590,7 +592,8 @@ static void SDLCALL edit_with_menu(MenuItem *item) {
 	if (command == EDIT_COPY || command == EDIT_CUT) copy_selection(field);
 	if (command == EDIT_CUT) changed = delete_to(field, field->caret);
 	if (command == EDIT_PASTE) changed = paste(field);
-	if (changed) send_change(&field->base);
+	view_set_needs_display(&field->base);
+	if (changed) send_change(field);
 }
 
 static void SDLCALL update_edit_menu(Menu *menu) {
@@ -620,30 +623,31 @@ static Menu *get_edit_menu(void) {
 }
 
 // 与系统相同：点在选中的文字上时保留选择，否则选中点击处的词，再弹出菜单。
-static Menu *SDLCALL menu_for_event(View *view, PointerEvent *event) {
+static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	TextField *field = TO_VIEW(view, TextField);
 	if (!field->enabled) return view->menu;
 	finish_composition(field);
-	size_t offset = get_offset_at(field, event->x);
-	if (!view->focused || !has_selection(field) || offset < get_start(field) || offset > get_end(field)) {
+	size_t offset = get_offset_at(field, location.x);
+	if (!view->is_first_responder || !has_selection(field) || offset < get_start(field) || offset > get_end(field)) {
 		TextLayout *layout = get_layout(field);
-		if (layout && offset && text_layout_get_x(layout, offset) > event->x - get_origin(field, layout)) offset = text_layout_step(layout, offset, true);
+		if (layout && offset && text_layout_get_x(layout, offset) > location.x - get_origin(field, layout)) offset = text_layout_step(layout, offset, true);
 		size_t start = offset, end = offset;
 		if (field->length) find_word_at(field, offset, &start, &end);
 		text_field_select(field, start, end);
 	}
-	event->focus = true;
-	event->target = view;
-	field->keeps_selection = !view->focused;
+	field->keeps_selection = !view->is_first_responder;
+	view_become_first_responder(view);
+	view_set_needs_display(view);
 	edited = field;
 	return view->menu ? view->menu : get_edit_menu();
 }
 
-static void SDLCALL focus_changed(View *view) {
+// 用键盘切换过来时全选，离开后从头显示。
+static void SDLCALL first_responder_changed(View *view) {
 	TextField *field = TO_VIEW(view, TextField);
 	finish_composition(field);
 	end_step(field);
-	if (!view->focused) field->selecting = false;
+	if (!view->is_first_responder) field->selecting = false;
 	else if (!field->selecting && !field->keeps_selection) {
 		field->anchor = 0;
 		field->caret = field->length;
@@ -678,7 +682,7 @@ static float get_caret_alpha(Uint64 elapsed, Uint64 *steady) {
 
 static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	TextField *field = TO_VIEW(view, TextField);
-	if (!view->focused || !field->enabled) return false;
+	if (!view->is_first_responder || !field->enabled) return false;
 	bool changed = false;
 	float left = view->x + view->padding.left, right = left + get_visible_width(field);
 	if (field->selecting && (field->pointer_x < left || field->pointer_x > right)) {
@@ -707,7 +711,7 @@ static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 // MARK: ---Draw---
 static bool draw_rect(ViewDrawContext *ctx, SDL_FRect rect, SDL_Color color, float radius, float opacity) {
 	View box = {
-		.x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h, .background_color = color,
+		.x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h, .background = background_color(color),
 		.corner_radius = {radius, radius, radius, radius}, .opacity = opacity
 	};
 	return view_draw_background(&box, ctx);
@@ -731,7 +735,7 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	if (!draw_border(field, ctx)) return false;
 	SDL_Window *window = ctx->renderer->window;
 	field->window = window ? SDL_GetWindowID(window) : 0;
-	bool focused = view->focused && field->enabled, active = focused && is_window_active(field);
+	bool focused = view->is_first_responder && field->enabled, active = focused && is_window_active(field);
 	reveal_caret(field); // 宽度可能已经改变
 	TextLayout *layout = get_layout(field);
 	float origin = get_origin(field, layout), line_height = get_line_height(field);
@@ -827,9 +831,15 @@ void text_field_deinit(TextField *field) {
 	field->length = field->capacity = field->caret = field->anchor = field->mark_length = 0;
 }
 
-static bool SDLCALL can_focus(const View *view) {
+static bool SDLCALL can_become_first_responder(const View *view) {
 	return TO_VIEW(view, TextField)->enabled;
 }
+
+static const ViewResponder responder = {
+	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
+	.cursor_for_location = cursor_for_location, .press_began = press_began, .insert_text = insert_typed_text, .set_marked_text = set_marked_text,
+	.can_become_first_responder = can_become_first_responder, .first_responder_changed = first_responder_changed, .menu_for_location = menu_for_location
+};
 
 bool text_field_init(TextField *field, const char *text) {
 	*field = (TextField){
@@ -838,23 +848,18 @@ bool text_field_init(TextField *field, const char *text) {
 	};
 	View *base = &field->base;
 	view_init(base);
-	base->can_focus = can_focus;
+	base->responder = &responder;
 	base->get_drawn_bounds = view_draws_nearby;
 	base->sizing_rule_horizontal = SIZING_RULE_GROW;
 	base->padding = (EdgeInset){.top = PADDING_Y, .bottom = PADDING_Y, .left = PADDING_X, .right = PADDING_X};
 	base->min_height = MIN_HEIGHT;
 	base->corner_radius = (CornerRadii){CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS};
-	base->background_color = color_create_dynamic((SDL_Color){255, 255, 255, 250}, (SDL_Color){22, 22, 22, 217});
+	base->background = background_color(color_create_dynamic((SDL_Color){255, 255, 255, 250}, (SDL_Color){22, 22, 22, 217}));
 	base->focus_rule = FOCUS_ALWAYS;
 	base->fitting_size = fitting_size;
 	base->get_min_width = get_min_width;
 	base->draw_content = draw_content;
 	base->update = update;
-	base->handle_pointer = handle_pointer;
-	base->handle_key = handle_key;
-	base->menu_for_event = menu_for_event;
-	base->handle_text = handle_text;
-	base->focus_changed = focus_changed;
 	base->deinit = deinit_view;
 	label_init(&field->label, NULL);
 	label_set_font(&field->label, FONT_SIZE, FONT_WEIGHT_REGULAR);

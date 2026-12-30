@@ -63,8 +63,9 @@ static AnimationStage *drawing_stage;
 static bool SDLCALL record_shown(const View *view, ViewDrawContext *ctx) {
 	if (view == &drawing_stage->box) {
 		drawing_stage->shown_box = *view;
-		animation_get_gradients(view, view->background_gradient, drawing_stage->shown_weights);
-		drawing_stage->shown_gradient = view->background_gradient ? *view->background_gradient : (Gradient){0};
+		const Gradient *gradient = view->background.type == BACKGROUND_GRADIENT ? view->background.gradient : NULL;
+		animation_get_gradients(view, gradient, drawing_stage->shown_weights);
+		drawing_stage->shown_gradient = gradient ? *gradient : (Gradient){0};
 	}
 	if (view == &drawing_stage->inner) {
 		drawing_stage->shown_inner = *view;
@@ -111,20 +112,20 @@ static void test_animation_values(void) {
 	AnimationStage stage;
 	stage_init(&stage);
 	View *box = &stage.box;
-	box->background_color = (SDL_Color){255, 0, 0, 255};
+	box->background = background_color((SDL_Color){255, 0, 0, 255});
 	assert(!stage_draw(&stage, 0) && !box->animator);
 
 	// 视图中的值立即改变，显示的值逐渐变化。
 	animation_begin(&stage.inner, ANIMATION_LINEAR(1));
 	box->opacity = 0.5f;
 	box->rotation = 90;
-	box->background_color = (SDL_Color){0, 0, 255, 255};
+	box->background = background_color((SDL_Color){0, 0, 255, 255});
 	animation_end();
 	assert(stage_draw(&stage, 1) && stage.shown_box.opacity == 1 && stage.shown_box.rotation == 0 && box->rotation == 90);
 	assert(stage_draw(&stage, 1.5) && is_close(stage.shown_box.opacity, 0.75f, 1e-3f) && is_close(stage.shown_box.rotation, 45, 0.01f));
-	SDL_Color color = stage.shown_box.background_color; // SwiftUI 中红色到蓝色的中点
+	SDL_Color color = stage.shown_box.background.color; // SwiftUI 中红色到蓝色的中点
 	assert(color.r == 140 && color.g == 83 && color.b == 162 && color.a == 255);
-	assert(box->background_color.b == 255 && box->opacity == 0.5f); // 绘制后换回来
+	assert(box->background.color.b == 255 && box->opacity == 0.5f); // 绘制后换回来
 	// 途中直接修改，立即跳过去，其余的变化不受影响。
 	box->rotation = 190;
 	stage_draw(&stage, 1.5);
@@ -132,14 +133,14 @@ static void test_animation_values(void) {
 	assert(!stage_draw(&stage, 2.1) && stage.shown_box.opacity == 0.5f && !box->animator); // 结束后释放
 
 	// 透明的颜色不影响色相。
-	box->background_color = (SDL_Color){255, 0, 0, 0};
+	box->background = background_color((SDL_Color){255, 0, 0, 0});
 	stage_draw(&stage, 3);
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->background_color = (SDL_Color){0, 0, 255, 255};
+	box->background = background_color((SDL_Color){0, 0, 255, 255});
 	animation_end();
 	stage_draw(&stage, 3);
 	stage_draw(&stage, 3.5);
-	color = stage.shown_box.background_color;
+	color = stage.shown_box.background.color;
 	assert(color.r == 0 && color.g == 0 && color.b == 255 && color.a == 128);
 
 	// animation_begin 之前和 animation_end 之后的修改不带动画，ANIMATION_NONE 也不带。
@@ -401,12 +402,12 @@ static void test_animation_gradient(void) {
 	const Gradient three = {
 		.start = {0, 1}, .end = {1, 1}, .stop_count = 3, .stops = {{blue, 0}, {blue, 0.2f}, {.color = blue, .position = 0.8f}}
 	};
-	box->background_gradient = &two;
+	box->background = background_gradient(&two);
 	stage_draw(&stage, 0);
 
 	// 方向、位置和颜色都变化，颜色个数可以不同。绘制后换回原来的指针。
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->background_gradient = &three;
+	box->background = background_gradient(&three);
 	animation_end();
 	stage_draw(&stage, 1);
 	assert(shown->start.y == 0 && is_color(shown->stops[0].color, 255, 0, 0, 255));
@@ -414,47 +415,46 @@ static void test_animation_gradient(void) {
 	assert(shown->stop_count == GRADIENT_MAX_STOPS && is_close(shown->start.y, 0.5f, 1e-3f) && is_close(shown->end.y, 0.5f, 1e-3f));
 	assert(is_close(shown->stops[1].position, 0.6f, 1e-3f) && is_close(shown->stops[2].position, 0.9f, 1e-3f));
 	for (int i = 0; i < GRADIENT_MAX_STOPS; i++) assert(is_color(shown->stops[i].color, 140, 83, 162, 255));
-	assert(box->background_gradient == &three);
+	assert(box->background.gradient == &three);
 	assert(!stage_draw(&stage, 2.1) && shown->stop_count == 3 && !box->animator);
 
 	// 渐变变为纯色，方向保持不变。途中改回来，从当前的颜色开始。
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->background_gradient = NULL;
-	box->background_color = red;
+	box->background = background_color(red);
 	animation_end();
 	stage_draw(&stage, 3);
 	stage_draw(&stage, 3.5);
 	assert(shown->start.y == 1 && shown->end.y == 1 && is_color(shown->stops[0].color, 140, 83, 162, 255));
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->background_gradient = &three;
+	box->background = background_gradient(&three);
 	animation_end();
 	stage_draw(&stage, 3.5);
 	assert(shown->start.y == 1 && is_color(shown->stops[0].color, 140, 83, 162, 255));
 	stage_draw(&stage, 5);
 	assert(shown->stop_count == 3);
-	box->background_gradient = NULL;
+	box->background = background_color(red);
 	stage_draw(&stage, 5);
 	assert(!shown->stop_count);
 
 	// 纯色变为渐变，方向直接到位。纯色之间不需要渐变。
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->background_gradient = &three;
+	box->background = background_gradient(&three);
 	animation_end();
 	stage_draw(&stage, 6);
 	assert(shown->start.y == 1 && is_close(shown->stops[1].position, 0.2f, 1e-3f) && is_color(shown->stops[1].color, 255, 0, 0, 255));
 	stage_draw(&stage, 8);
-	box->background_gradient = NULL;
+	box->background = background_color(red);
 	stage_draw(&stage, 8);
 	animation_begin(box, ANIMATION_LINEAR(1));
-	box->background_color = blue;
+	box->background = background_color(blue);
 	animation_end();
 	stage_draw(&stage, 8);
 	stage_draw(&stage, 8.5);
-	assert(!shown->stop_count && is_color(stage.shown_box.background_color, 140, 83, 162, 255));
+	assert(!shown->stop_count && is_color(stage.shown_box.background.color, 140, 83, 162, 255));
 	stage_draw(&stage, 10);
 
 	// 直接修改同一个渐变也有效。
-	box->background_gradient = &two;
+	box->background = background_gradient(&two);
 	stage_draw(&stage, 10);
 	animation_begin(box, ANIMATION_LINEAR(1));
 	two.stops[0].color = blue;
@@ -484,7 +484,27 @@ static void test_animation_gradient(void) {
 	assert(linear->start[0] == 0 && linear->end[0] == 1 && linear->end[1] == 0);
 	assert(radial->start[0] == 0.5f && radial->end[0] == 1 && radial->end[1] == 1);
 	stage_draw(&stage, 13);
-	assert(stage.shown_weights[GRADIENT_RADIAL] == 1 && box->background_gradient == &two && !stage.renderer->list.group_count);
+	assert(stage.shown_weights[GRADIENT_RADIAL] == 1 && box->background.gradient == &two && !stage.renderer->list.group_count);
+
+	// 换成毛玻璃时直接切换。背景消失时颜色淡出。
+	box->background = background_color(red);
+	stage_draw(&stage, 13);
+	animation_begin(box, ANIMATION_LINEAR(1));
+	box->background = background_material(material_get(MATERIAL_MENU, false));
+	animation_end();
+	stage_draw(&stage, 14);
+	stage_draw(&stage, 14.5);
+	assert(stage.shown_box.background.type == BACKGROUND_MATERIAL && stage.shown_box.background.material == box->background.material);
+	box->background = background_gradient(&three);
+	stage_draw(&stage, 16);
+	animation_begin(box, ANIMATION_LINEAR(1));
+	box->background = (Background){0};
+	animation_end();
+	stage_draw(&stage, 16);
+	stage_draw(&stage, 16.5);
+	assert(is_color(shown->stops[0].color, 0, 0, 255, 128) && box->background.type == BACKGROUND_COLOR && !box->background.color.a);
+	stage_draw(&stage, 18);
+	assert(!shown->stop_count);
 	stage_destroy(&stage);
 	printf("PASS: %s\n", __func__);
 }
@@ -570,7 +590,7 @@ static void test_animation_font_size(void) {
 }
 
 // 附件跟随文字移动，没有显示过的附件在动画中淡入。
-static bool SDLCALL (*draw_label)(const View *view, ViewDrawContext *ctx);
+static bool (SDLCALL *draw_label)(const View *view, ViewDrawContext *ctx);
 static float shown_attachment_x, shown_attachment_width, shown_attachment_opacity;
 
 static bool SDLCALL draw_label_without_gpu(const View *view, ViewDrawContext *ctx) {
@@ -627,7 +647,7 @@ static void test_animation_attachment(void) {
 	view_handle_event(&stage.root, &press);
 	assert(button.pressed);
 	stage_draw(&stage, 2.1);
-	assert(shown_attachment_x == 120 && shown_attachment_width == 60 && item.attachment.shift.x == 0 && !item.animator);
+	assert(shown_attachment_x == 120 && shown_attachment_width == 60 && item.shift.x == 0 && !item.animator);
 
 	// 换行后直接到新的位置，与文字一致。
 	animation_begin(&label.base, ANIMATION_LINEAR(1));
@@ -646,13 +666,13 @@ static void test_animation_attachment(void) {
 	shown_attachment_x = -1;
 	stage_draw(&stage, 5);
 	stage_draw(&stage, 5);
-	assert(ok && item.attachment.omitted && !item.displayed && shown_attachment_x == -1);
+	assert(ok && item.omitted && !item.displayed && shown_attachment_x == -1);
 	animation_begin(&label.base, ANIMATION_LINEAR(1));
 	label.max_lines = 0;
 	animation_end();
 	stage_draw(&stage, 6);
 	stage_draw(&stage, 6.5);
-	assert(!item.attachment.omitted && is_close(shown_attachment_opacity, 0.5f, 1e-3f) && shown_attachment_x == item.x);
+	assert(!item.omitted && is_close(shown_attachment_opacity, 0.5f, 1e-3f) && shown_attachment_x == item.x);
 	stage_draw(&stage, 7.1);
 	assert(shown_attachment_opacity == 1);
 

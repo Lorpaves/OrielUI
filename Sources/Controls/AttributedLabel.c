@@ -55,8 +55,21 @@ static Size get_content_size(const View *view) {
 }
 
 // MARK: ---Attachment---
-static View *next_attachment(View *view) {
-	while (view && !view->attachment.active) view = view->next_sibling;
+typedef struct AttachmentPlacement {
+	View *view;      // 可能已经销毁，只与现在的子视图比较
+	float alignment; // 所在的一行怎样对齐，0 为左侧，1 为右侧
+} AttachmentPlacement;
+
+static AttachmentPlacement *find_placement(const AttributedLabel *label, const View *view) {
+	for (int i = 0; i < label->placement_count; i++) {
+		if (label->placements[i].view == view) return &label->placements[i];
+	}
+	return NULL;
+}
+
+// view 或它之后的第一个附件。
+static View *next_attachment(const AttributedLabel *label, View *view) {
+	while (view && !find_placement(label, view)) view = view->next_sibling;
 	return view;
 }
 
@@ -65,33 +78,43 @@ static const TextStyleRun *get_style_runs(const AttributedLabel *label, int *cou
 	return label->text ? attributed_text_get_runs(label->text, count) : NULL;
 }
 
+static bool is_listed(const TextStyleRun *runs, int count, const View *view) {
+	for (int i = 0; i < count; i++) {
+		if (runs[i].attachment.view == view) return true;
+	}
+	return false;
+}
+
 // 让子视图与文字中的附件一致。
 static void update_subviews(AttributedLabel *label) {
 	View *view = &label->base;
-	int count;
+	int count, views = 0;
 	const TextStyleRun *runs = get_style_runs(label, &count);
-	for (View *child = view->first_child; child; child = child->next_sibling) child->attachment.listed = false;
-	for (int i = 0; i < count; i++) {
-		View *item = runs[i].attachment.view;
-		if (item && item->parent == view) item->attachment.listed = true;
-	}
 	for (View *child = view->first_child, *next; child; child = next) {
 		next = child->next_sibling;
-		if (child->attachment.active && !child->attachment.listed) view_remove_subview(view, child);
+		if (find_placement(label, child) && !is_listed(runs, count, child)) view_remove_subview(view, child);
 	}
+	for (int i = 0; i < count; i++) views += runs[i].attachment.view != NULL;
+	AttachmentPlacement *placements = views ? SDL_calloc((size_t)views, sizeof *placements) : NULL;
+	if (views && !placements) return;
 	// 顺序也与文字相同，Tab 键按这个顺序切换。从第一个不同的位置开始，依次重新添加。
-	View *expected = next_attachment(view->first_child);
+	View *expected = next_attachment(label, view->first_child);
+	views = 0;
 	for (int i = 0; i < count; i++) {
 		View *item = runs[i].attachment.view;
 		if (!item) continue;
+		placements[views++].view = item;
 		if (item == expected) {
-			expected = next_attachment(item->next_sibling);
+			expected = next_attachment(label, item->next_sibling);
 			continue;
 		}
 		expected = NULL;
 		view_add_subview(view, item);
-		item->attachment.active = true;
+		item->follows_parent = true; // 换行时跟随文字，直接到位
 	}
+	SDL_free(label->placements);
+	label->placements = placements;
+	label->placement_count = views;
 }
 
 static void size_attachments(AttributedLabel *label) {
@@ -117,7 +140,7 @@ static void place_attachments(AttributedLabel *label) {
 	for (View *child = view->first_child; child; child = child->next_sibling) {
 		child->x = left;
 		child->y = top;
-		child->attachment.omitted = child->attachment.active;
+		child->omitted = find_placement(label, child) != NULL;
 	}
 	top += (size.height - label->text_height) * view->alignment_y;
 	for (int i = 0; i < label->line_nums; i++) {
@@ -132,10 +155,10 @@ static void place_attachments(AttributedLabel *label) {
 			if (runs[j].is_attachment && item && item->parent == view) {
 				item->x = x;
 				item->y = top + line->y + line->ascent - style->raise - style->ascent;
-				item->attachment.omitted = label->text_height > size.height + 0.5f &&
+				item->omitted = label->text_height > size.height + 0.5f &&
 					(item->y >= view->y + view->padding.top + size.height || item->y + item->height <= view->y + view->padding.top);
-				item->attachment.alignment = alignment;
-				item->attachment.shift = (SDL_FPoint){0};
+				find_placement(label, item)->alignment = alignment;
+				item->shift = (SDL_FPoint){0};
 			}
 			x += (float)runs[j].width;
 		}
@@ -145,7 +168,7 @@ static void place_attachments(AttributedLabel *label) {
 static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 	AttributedLabel *label = TO_VIEW(view, AttributedLabel);
 	if (step == LAYOUT_PREPARE) update_subviews(label);
-	if (!next_attachment(view->first_child)) return false;
+	if (!next_attachment(label, view->first_child)) return false;
 	if (step == LAYOUT_WIDTH) size_attachments(label);
 	if (step == LAYOUT_POSITION) place_attachments(label);
 	return true; // 高度已经在换行之前确定
@@ -153,8 +176,14 @@ static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 
 bool attributed_label_clips_attachments(const AttributedLabel *label) {
 	const View *view = &label->base;
-	return next_attachment(view->first_child) && !animation_is_resizing(view) &&
+	return next_attachment(label, view->first_child) && !animation_is_resizing(view) &&
 		label->text_height > get_content_size(view).height + 0.5f;
+}
+
+static bool is_child(const View *view, const View *item) {
+	const View *child = view->first_child;
+	while (child && child != item) child = child->next_sibling;
+	return child != NULL;
 }
 
 // 动画途中，附件跟随文字移动。ratio 为文字缩放的比例。
@@ -162,11 +191,13 @@ static void shift_attachments(const View *view, float ratio) {
 	const AttributedLabel *label = TO_VIEW(view, AttributedLabel);
 	SDL_FPoint moved = animation_get_shift(view);
 	Size size = get_content_size(view), placed = label->placed_size;
-	for (View *child = next_attachment(view->first_child); child; child = next_attachment(child->next_sibling)) {
+	for (int i = 0; i < label->placement_count; i++) {
+		View *child = label->placements[i].view;
+		if (!is_child(view, child)) continue;
 		float x = child->x + child->width / 2 - (view->x - moved.x + view->padding.left);
 		float y = child->y + child->height / 2 - (view->y - moved.y + view->padding.top);
-		child->attachment.shift = (SDL_FPoint){
-			(x + (size.width / ratio - placed.width) * child->attachment.alignment) * ratio - x,
+		child->shift = (SDL_FPoint){
+			(x + (size.width / ratio - placed.width) * label->placements[i].alignment) * ratio - x,
 			(y + (size.height / ratio - placed.height) * view->alignment_y) * ratio - y
 		};
 	}
@@ -190,12 +221,11 @@ static void add_area(void *context, const TextRun *run, SDL_FRect rect) {
 	areas[label->area_count++] = (ClickArea){style->start + 1, rect, !clickable};
 }
 
-static void SDLCALL click(View *view) {
-	AttributedLabel *label = TO_VIEW(view, AttributedLabel);
+static void click(AttributedLabel *label, size_t id) {
 	int count;
 	const TextStyleRun *runs = get_style_runs(label, &count);
 	for (int i = 0; i < count; i++) {
-		if (runs[i].start + 1 != label->clicked) continue;
+		if (runs[i].start + 1 != id) continue;
 		TextAttachment attachment = runs[i].attachment; // 里面可能会修改文字
 		if (attachment.on_click) {
 			size_t end = i + 1 < count ? runs[i + 1].start : SDL_strlen(get_string(label));
@@ -208,24 +238,38 @@ static void SDLCALL click(View *view) {
 	}
 }
 
-static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
-	AttributedLabel *label = TO_VIEW(view, AttributedLabel);
-	const ClickArea *over = NULL;
-	SDL_FPoint point = {event->x - view->x, event->y - view->y};
-	for (int i = 0; event->over && i < label->area_count; i++) {
-		if (SDL_PointInRectFloat(&point, &label->areas[i].rect)) over = &label->areas[i];
+static const ClickArea *find_area(const AttributedLabel *label, SDL_FPoint location) {
+	const ClickArea *found = NULL;
+	SDL_FPoint point = {location.x - label->base.x, location.y - label->base.y};
+	for (int i = 0; i < label->area_count; i++) {
+		if (SDL_PointInRectFloat(&point, &label->areas[i].rect)) found = &label->areas[i];
 	}
-	if (event->phase == POINTER_DOWN) label->pressed = over ? over->id : 0;
-	if (event->phase == POINTER_UP && over && over->id == label->pressed) {
-		label->clicked = over->id;
-		event->action = click;
-		event->target = view;
-	}
-	if (!event->held) label->pressed = 0;
-	if (!over) return; // 不影响外层的按钮
-	event->handled = true;
-	if (over->shows_hand) event->cursor = SDL_SYSTEM_CURSOR_POINTER;
+	return found;
 }
+
+// 只响应链接和可以点击的附件，其他地方交给外层。
+static bool SDLCALL touch_began(View *view, Touch *touch) {
+	AttributedLabel *label = TO_VIEW(view, AttributedLabel);
+	const ClickArea *area = find_area(label, touch_get_location(touch, view));
+	label->pressed = area ? area->id : 0;
+	return area != NULL;
+}
+
+static void SDLCALL touch_ended(View *view, Touch *touch) {
+	AttributedLabel *label = TO_VIEW(view, AttributedLabel);
+	const ClickArea *area = find_area(label, touch_get_location(touch, view));
+	size_t pressed = label->pressed;
+	label->pressed = 0;
+	view_set_needs_display(view);
+	if (area && area->id == pressed) click(label, pressed);
+}
+
+static SDL_SystemCursor SDLCALL cursor_for_location(View *view, SDL_FPoint location) {
+	const ClickArea *area = find_area(TO_VIEW(view, AttributedLabel), location);
+	return area && area->shows_hand ? SDL_SYSTEM_CURSOR_POINTER : view->cursor;
+}
+
+static const ViewResponder responder = {.touch_began = touch_began, .touch_ended = touch_ended, .cursor_for_location = cursor_for_location};
 
 // MARK: ---Draw---
 static bool SDLCALL draw(const View *view, ViewDrawContext *ctx) {
@@ -272,6 +316,9 @@ void attributed_label_deinit(AttributedLabel *label) {
 	label->lines = NULL;
 	label->line_nums = 0;
 	label->text_height = 0;
+	SDL_free(label->placements);
+	label->placements = NULL;
+	label->placement_count = 0;
 	SDL_free(label->areas);
 	label->areas = NULL;
 	label->area_count = label->area_capacity = 0;
@@ -298,7 +345,7 @@ void attributed_label_init(AttributedLabel *label, AttributedText *text) {
 	base->get_min_width = get_min_width;
 	base->layout_subviews = layout_subviews;
 	base->draw_content = draw;
-	base->handle_pointer = handle_pointer;
+	base->responder = &responder;
 	base->animatable = animatable;
 	base->deinit = deinit_view;
 }

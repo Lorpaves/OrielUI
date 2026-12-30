@@ -36,7 +36,7 @@ add_library(
 	Sources/Graphics/Renderer.c
 	Sources/Graphics/SystemColor.c
 	Sources/View/Animation.c
-	Sources/View/Focus.c
+	Sources/View/Responder.c
 	Sources/View/ImageDraw.c
 	Sources/View/PathDraw.c
 	Sources/View/TextDraw.c
@@ -47,6 +47,8 @@ add_library(
 	Sources/Controls/AttributedLabel.c
 	Sources/Controls/Button.c
 	Sources/Controls/GlassEffectView.c
+	Sources/Controls/GridLayout.c
+	Sources/Controls/GridView.c
 	Sources/Controls/Image.c
 	Sources/Controls/Label.c
 	Sources/Controls/Menu.c

@@ -19,7 +19,7 @@ typedef struct AttributedLabel {
 	float line_spacing;
 
 	// 点击链接时调用。没有设置时，用浏览器等默认程序打开。
-	void SDLCALL (*on_link)(AttributedLabel *label, const char *link);
+	void (SDLCALL *on_link)(AttributedLabel *label, const char *link);
 	void *userdata; // 供 on_link 使用
 
 	float shown_size, shown_weight; // 动画途中显示的字号和粗细，由动画填写
@@ -27,10 +27,12 @@ typedef struct AttributedLabel {
 	const TextLine *lines; // 由 layout 持有
 	int line_nums;
 	float text_height;
+	struct AttachmentPlacement *placements; // 已经成为子视图的附件，顺序与文字相同
+	int placement_count;
 	Size placed_size;      // 确定附件的位置时，文字区域的大小
 	struct ClickArea *areas; // 最近一次绘制时，每个可以点击的链接和附件的位置
 	int area_count, area_capacity;
-	size_t pressed, clicked; // 按下和点击的是哪一个，0 表示没有
+	size_t pressed;          // 按下的是哪一个，0 表示没有
 } AttributedLabel;
 
 AttributedLabel *attributed_label_create(AttributedText *text);

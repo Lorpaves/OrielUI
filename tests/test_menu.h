@@ -61,15 +61,19 @@ static View *get_menu_panel(const View *root, int level) {
 	return panel;
 }
 
+static ScrollView *get_menu_scroll(const View *root, int level) {
+	return TO_VIEW(get_menu_panel(root, level)->first_child->first_child, ScrollView);
+}
+
 static View *get_menu_row(const View *root, int level, int index) {
-	View *row = get_menu_panel(root, level)->first_child;
+	View *row = get_menu_scroll(root, level)->base.first_child;
 	while (index--) row = row->next_sibling;
 	return row;
 }
 
 static bool is_selected_row(const View *root, int level, int index) {
 	const SDL_Color accent = COLOR_ACCENT;
-	return SDL_memcmp(&get_menu_row(root, level, index)->background_color, &accent, sizeof accent) == 0;
+	return SDL_memcmp(&get_menu_row(root, level, index)->background.color, &accent, sizeof accent) == 0;
 }
 
 static void SDLCALL count_menu_click(Button *button) {
@@ -230,38 +234,116 @@ static void test_menu_submenu(void) {
 	printf("PASS: %s\n", __func__);
 }
 
-// 比窗口高时可以滚动。
+// 第 index 行在窗口中的位置。
+static float get_menu_row_y(const View *root, int level, int index) {
+	return get_menu_row(root, level, index)->y - scroll_view_get_offset(get_menu_scroll(root, level)).y;
+}
+
+static bool scroll_menu(View *root, float x, float y, float dy) {
+	static double time = 5000;
+	time += 1;
+	return scroll_view_handle_gesture(root, &(ScrollGesture){.phase = SCROLL_PHASE_WHEEL, .x = x, .y = y, .dy = dy, .time = time});
+}
+
+// 比窗口高时可以滚动，上下显示箭头。
 static void test_menu_scroll(void) {
 	MenuStage stage;
 	init_menu_stage(&stage);
 	View *root = &stage.root;
 	for (int i = 0; i < 30; i++) menu_add_item(stage.menu, "Row", record_choice, 0);
 	menu_right_click(root, 100, 100);
-	const View *panel = get_menu_panel(root, 0), *last = get_menu_row(root, 0, 34);
-	assert(panel->y == 5 && panel->height == 290 && last->y > 300);
-	menu_key(root, SDLK_UP, 0);
-	assert(is_selected_row(root, 0, 34) && is_close(last->y + last->height + 5, 295, 0.01f));
-	menu_key(root, SDLK_HOME, 0);
-	assert(get_menu_row(root, 0, 0)->y == 10);
+	const View *panel = get_menu_panel(root, 0), *clip = panel->first_child, *up = clip->next_sibling, *down = up->next_sibling;
+	assert(panel->y == 5 && panel->height == 290 && get_menu_row_y(root, 0, 34) > 300);
+	assert(up->hidden && !down->hidden && clip->y == 5 && clip->height == 290 - 24);
+
+	// 滚轮滚动后，选中指针下面的行。箭头挡住的行点不到。
 	Uint64 now = SDL_GetTicksNS(), next;
-	menu_mouse(root, SDL_EVENT_MOUSE_MOTION, 0, 120, 290);
+	menu_mouse(root, SDL_EVENT_MOUSE_MOTION, 0, 120, 20);
+	assert(is_selected_row(root, 0, 0));
+	assert(scroll_menu(root, 120, 20, 100) && get_menu_row_y(root, 0, 0) == 10 - 100);
+	assert(view_update(root, now, &next));
+	view_layout(root); // 重新布局后位置不变
+	assert(get_menu_row_y(root, 0, 0) == 10 - 100 && !up->hidden && clip->y == 5 + 24 && clip->height == 290 - 48);
+	menu_mouse(root, SDL_EVENT_MOUSE_MOTION, 0, 120, 100);
+	assert(scroll_menu(root, 120, 100, 48) && view_update(root, now, &next));
+	int row = 0;
+	while (get_menu_row_y(root, 0, row) + 24 <= 100) row++;
+	assert(is_selected_row(root, 0, row));
+	menu_left_click(root, 120, 10); // 在箭头上
+	assert(stage.menu->is_open && !choice_count);
+
+	// 到头后停住，不回弹。
+	scroll_menu(root, 120, 100, 5000);
 	view_update(root, now, &next);
-	assert(next == now);
-	view_update(root, now + SDL_NS_PER_SECOND / 10, &next);
-	assert(is_close(get_menu_row(root, 0, 0)->y, 10 - 32, 0.1f));
+	Renderer renderer = {0};
+	view_prepare_draw(root, &renderer);
+	assert(is_close(get_menu_row_y(root, 0, 34) + 24 + 5, 295, 0.01f) && !up->hidden && down->hidden && clip->height == 290 - 24);
+	assert(!scroll_menu(root, 120, 100, 50) && !scroll_menu(root, 10, 100, -50)); // 在菜单以外不滚动
+	menu_left_click(root, 120, 280);
+	assert(!stage.menu->is_open && choice_count == 1);
+
+	now += SDL_NS_PER_SECOND; // 淡出结束
+	view_update(root, now, &next);
+	now += SDL_NS_PER_SECOND;
+	view_update(root, now, &next);
+
+	// 用键盘选择时，不被箭头挡住。指针没有移动时，不改变选择。
+	menu_right_click(root, 100, 100);
+	menu_key(root, SDLK_UP, 0);
+	assert(is_selected_row(root, 0, 34) && is_close(get_menu_row_y(root, 0, 34) + 24 + 5, 295, 0.01f));
+	for (int i = 0; i < 20; i++) menu_key(root, SDLK_UP, 0);
+	view_update(root, now, &next);
+	assert(is_selected_row(root, 0, 14) && is_close(get_menu_row_y(root, 0, 14), 5 + 24, 0.01f));
+	menu_key(root, SDLK_HOME, 0);
+	assert(get_menu_row_y(root, 0, 0) == 10);
+
+	// 停在箭头上时滚动。
+	menu_mouse(root, SDL_EVENT_MOUSE_MOTION, 0, 120, 290);
+	assert(!is_selected_row(root, 0, 0));
+	view_update(root, now, &next);
+	assert(next == now + SDL_MS_TO_NS(200));
+	view_update(root, next, &next);
+	view_update(root, now + SDL_MS_TO_NS(300), &next);
+	assert(is_close(get_menu_row_y(root, 0, 0), 10 - 38.4f, 0.1f) && next == now + SDL_MS_TO_NS(300));
+	view_update(root, now + SDL_NS_PER_SECOND * 60, &next);
+	view_update(root, now + SDL_NS_PER_SECOND * 60, &next);
+	assert(is_close(get_menu_row_y(root, 0, 34) + 24 + 5, 295, 0.01f)); // 到头后不再更新
 	view_destroy(root);
 	menu_destroy(stage.menu);
+	renderer_deinit(&renderer);
+	printf("PASS: %s\n", __func__);
+}
+
+// 菜单打开时，下面的视图不滚动，包括最外层就是 ScrollView 的时候。
+static void test_menu_blocks_scroll(void) {
+	ScrollView scroll;
+	View box;
+	scroll_view_init(&scroll);
+	scroll.base.sizing_rule_horizontal = scroll.base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	scroll.base.width = 300;
+	scroll.base.height = 200;
+	init_box(&box, 300, 1000);
+	view_add_subview(&scroll.base, &box);
+	Menu *menu = menu_create();
+	for (int i = 0; i < 20; i++) menu_add_item(menu, "Row", record_choice, 0);
+	scroll.base.menu = menu;
+	view_layout(&scroll.base);
+	assert(scroll_menu(&scroll.base, 100, 100, 30) && scroll.y.position == 30);
+	menu_right_click(&scroll.base, 100, 100);
+	const View *panel = get_menu_panel(&scroll.base, 0);
+	assert(!scroll_menu(&scroll.base, 20, 100, 30) && scroll.y.position == 30);
+	assert(scroll_menu(&scroll.base, 120, 100, 30) && scroll.y.position == 30 && get_menu_scroll(&scroll.base, 0)->y.position == 30);
+	assert(panel->height == 190);
+	menu_cancel_tracking();
+	assert(scroll_menu(&scroll.base, 120, 100, 30) && scroll.y.position == 60);
+	view_destroy(&scroll.base);
+	menu_destroy(menu);
 	printf("PASS: %s\n", __func__);
 }
 
 static Menu *inner_menu;
-static Menu *SDLCALL choose_menu(View *view, PointerEvent *event) {
-	return event->right && event->x - view->x < 20 ? inner_menu : NULL;
-}
-
-static void SDLCALL swallow_right(View *view, PointerEvent *event) {
-	(void)view;
-	event->handled = true;
+static Menu *SDLCALL choose_menu(View *view, SDL_FPoint location) {
+	return location.x - view->x < 20 ? inner_menu : NULL;
 }
 
 // 由最里面有菜单的视图响应，没有时使用外层的。位置包括滚动和旋转。
@@ -287,14 +369,16 @@ static void test_menu_lookup(void) {
 	SDL_FPoint point = {leaf.x + 5, leaf.y + 12}, there = view_convert_to_root(&leaf, point), back = view_convert_from_root(&leaf, there);
 	assert(is_close(back.x, point.x, 0.01f) && is_close(back.y, point.y, 0.01f) && is_close(there.x, leaf.x + 28, 0.01f) && is_close(there.y, leaf.y + 5 - 30, 0.01f));
 	leaf.rotation = 0;
-	leaf.menu_for_event = choose_menu;
+	static const ViewResponder chooses_menu = {.menu_for_location = choose_menu};
+	leaf.responder = &chooses_menu;
 	menu_right_click(root, leaf.x + 10, leaf.y - 30 + 35);
 	assert(inner_menu->is_open && inner_menu->view == &leaf);
 	menu_cancel_tracking();
 	menu_right_click(root, leaf.x + 30, leaf.y - 30 + 35); // 没有时使用外层的
 	assert(!inner_menu->is_open && stage.menu->is_open && stage.menu->view == root);
 	menu_cancel_tracking();
-	inner.right_mouse_down = swallow_right;
+	Menu *empty = menu_create(); // 空的菜单不会弹出，可以挡住外层的
+	inner.menu = empty;
 	menu_right_click(root, leaf.x + 30, leaf.y - 30 + 35);
 	assert(!stage.menu->is_open);
 	menu_pop_up(inner_menu, &inner, (SDL_FPoint){inner.x + 30, inner.y + 50}); // 自己弹出
@@ -302,6 +386,7 @@ static void test_menu_lookup(void) {
 	view_destroy(root);
 	menu_destroy(stage.menu);
 	menu_destroy(inner_menu);
+	menu_destroy(empty);
 	printf("PASS: %s\n", __func__);
 }
 
@@ -343,7 +428,7 @@ static void test_menu_controls(void) {
 	menu_cancel_tracking();
 	// 输入框：选中点击处的词，并获得焦点。
 	menu_right_click(root, field.base.x + 12, field.base.y + 10);
-	assert(field.base.focused && field.anchor == 0 && field.caret == 5 && get_menu_panel(root, 0));
+	assert(field.base.is_first_responder && field.anchor == 0 && field.caret == 5 && get_menu_panel(root, 0));
 	menu_key(root, SDLK_X, 0); // 菜单打开时不会输入
 	assert(SDL_strcmp(field.text, "hello world") == 0);
 	menu_left_click(root, get_menu_row(root, 0, 0)->x + 20, get_menu_row(root, 0, 0)->y + 10); // 剪切

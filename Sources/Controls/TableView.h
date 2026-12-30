@@ -30,17 +30,17 @@ typedef struct TableView {
 	};
 
 	// 数据改变后调用 table_view_reload。
-	int SDLCALL (*row_count)(TableView *table);
+	int (SDLCALL *row_count)(TableView *table);
 	// 返回第 row 行显示的视图，宽度和高度由列表决定。返回后由列表持有，销毁列表时用 view_destroy 销毁。
 	// 里面不能再调用 table_view_reload。
-	View *SDLCALL (*cell_for_row)(TableView *table, int row);
+	View *(SDLCALL *cell_for_row)(TableView *table, int row);
 	float row_height; // 默认 44，TABLE_AUTOMATIC_HEIGHT 表示由每一行的内容决定
 	float estimated_row_height; // 自动行高的行显示之前估计的高度，默认 44。越接近实际，滚动条的位置越准
 	// 每行高度不同时设置，代替 row_height，也可以返回 TABLE_AUTOMATIC_HEIGHT。不能使用 row 对应的视图。
-	float SDLCALL (*height_for_row)(TableView *table, int row);
+	float (SDLCALL *height_for_row)(TableView *table, int row);
 	// 哪些行是分组的标题，可以不设置。标题滚动到顶部后停住，直到被下一个标题推走，不能选择。
 	// 标题需要不透明的背景，否则会与从下面经过的行重叠。
-	bool SDLCALL (*is_header)(TableView *table, int row);
+	bool (SDLCALL *is_header)(TableView *table, int row);
 	void *userdata;
 
 	// 点击或用方向键选择。选中的颜色画在行的下面，行有不透明的背景时看不到。
@@ -49,7 +49,7 @@ typedef struct TableView {
 	bool allows_multiple_selection;
 	int selected_row; // 没有时为 -1，用 table_view_select 修改。选择了多行时为其中一行
 	// 用户改变选择后调用，再次点击同一行时也会调用。row 为点击的行，选择多行时它可能刚刚取消选择。
-	void SDLCALL (*on_select)(TableView *table, int row);
+	void (SDLCALL *on_select)(TableView *table, int row);
 	// 设置 base.menu 后，右键点击时弹出，与 NSTableView 相同：clicked_row 为点击的行，在菜单的 needs_update 和 action 中使用，
 	// 不会改变选择，点在空白处时为 -1。菜单打开时，这一行有边框。
 	int clicked_row;
@@ -79,7 +79,6 @@ typedef struct TableView {
 	struct { int row; bool top; } pending; // 正在滚动到的行，自动行高改变后需要重新计算位置。没有时为 -1
 	// 正在插入和删除的行。
 	struct { bool active; int row, inserted; double removed_height, moved; } change;
-	void SDLCALL (*handle_scroll)(View *view, PointerEvent *event); // ScrollView 的 handle_pointer
 } TableView;
 
 TableView *table_view_create(void);

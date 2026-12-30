@@ -96,7 +96,7 @@ struct TextAttachment {
 	float width, height; // 图片显示的大小，省略一项时保持比例，都省略时等于像素大小
 	TextAttachmentAlignment alignment;
 	// 点击附件时调用，range 为它在文字中的位置，里面可以修改文字。视图自己处理了的点击（如按钮）不会再调用。
-	void SDLCALL (*on_click)(AttributedLabel *label, const TextAttachment *attachment, TextRange range);
+	void (SDLCALL *on_click)(AttributedLabel *label, const TextAttachment *attachment, TextRange range);
 	void *userdata; // 供 on_click 使用
 };
 

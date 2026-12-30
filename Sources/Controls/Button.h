@@ -11,16 +11,16 @@ typedef enum BezelStyle {
 
 // 默认外观和点击方式与 macOS 的普通按钮一致。大小、背景、圆角直接修改 base，文字修改 label，
 // 图标等其他内容直接添加到 base。
-// 有焦点时按空格等于点击。默认只在系统打开“键盘导航”后才能用 Tab 切换到，由 base.focus_rule 决定。
+// 为第一响应者时，按空格等于点击。默认只在系统打开“键盘导航”后才能用 Tab 切换到，由 base.focus_rule 决定。
 typedef struct Button {
 	View base;
 	Label label;
 
 	// 在按钮上按下并松开后调用，拖到外面再松开不算。里面可以增删视图，也可以释放按钮自己。
-	void SDLCALL (*on_click)(Button *button);
+	void (SDLCALL *on_click)(Button *button);
 	void *userdata;          // 供 on_click 使用
 	bool enabled;            // 默认开启。关闭后变淡，不再响应点击和按键
-	// 按下这个键等于点击，不需要焦点。对话框的默认按钮用 SDLK_RETURN（包括小键盘），取消按钮用 SDLK_ESCAPE。
+	// 按下这个键等于点击，不需要是第一响应者。对话框的默认按钮用 SDLK_RETURN（包括小键盘），取消按钮用 SDLK_ESCAPE。
 	SDL_Keycode shortcut;
 	SDL_Color pressed_color; // 按下时叠加在背景上的颜色，默认随外观变化
 

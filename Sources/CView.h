@@ -5,13 +5,14 @@
 // 视图
 #include "View/View.h"
 #include "View/Animation.h"
-#include "View/Focus.h"
+#include "View/Responder.h"
 #include "View/ImageDraw.h"
 
 // 控件
 #include "Controls/AttributedLabel.h"
 #include "Controls/Button.h"
 #include "Controls/GlassEffectView.h"
+#include "Controls/GridView.h"
 #include "Controls/Image.h"
 #include "Controls/Label.h"
 #include "Controls/Menu.h"

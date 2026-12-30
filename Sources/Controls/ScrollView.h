@@ -19,6 +19,9 @@ typedef struct ScrollAxis {
 	// 点按滚动条翻页时的平滑移动。
 	bool animating;
 	double target;
+	// 松手后滑到 target_offset 返回的位置，从松手时的速度开始减速。glide_rate 为 0 时没有。
+	double glide_time, glide_rest, glide_push, glide_rate;
+	double start; // 这次滚动开始时的位置
 
 	// 滚动条。
 	bool hovered, dragging;
@@ -31,12 +34,18 @@ enum { SCROLL_SAMPLE_COUNT = 8 };
 // 子视图直接添加到 base，布局方式与普通 View 相同，超出的部分通过滚动查看。
 // 主循环以 renderer_wait_frame 开头，用 view_update 推进动画，并把所有事件交给 view_handle_event。
 // 缺少开头的等待时，画面会明显落后于手指。
-typedef struct ScrollView {
+typedef struct ScrollView ScrollView;
+
+struct ScrollView {
 	View base;
 	bool horizontal, vertical; // 允许滚动的方向，默认只有纵向
 	bool bounces;              // 到头后可以继续拉动并回弹，默认开启
 	bool shows_bars;           // 默认开启
 	SDL_Color bar_color;       // 默认随外观变化。外观为浅色但背景很深时，可以换成浅色
+	// 决定松手后停在哪里，用来分页或对齐内容，与 scrollViewWillEndDragging:withVelocity:targetContentOffset: 相同。
+	// start 为开始滚动时的位置，velocity 为松手时每秒移动的距离，target 为按惯性会停下的位置。返回真正停下的位置。
+	// 没有设置时按系统的惯性滚动。鼠标滚轮在停止转动后调用。
+	double (SDLCALL *target_offset)(ScrollView *scroll, bool vertical, double start, double target, float velocity);
 
 	ScrollAxis x, y;
 	bool tracking;          // 正在响应当前手势，直到下一次手势开始
@@ -52,10 +61,15 @@ typedef struct ScrollView {
 	SDL_FPoint shown; // 当前显示的位置
 	float bar_alpha;
 	double bar_hide_time;   // 此后开始淡出
-} ScrollView;
+	double wheel_time;      // 滚轮最近一次转动的时间，之后需要停到 target_offset。没有时为 0
+	float wheel_direction;
+};
 
 ScrollView *scroll_view_create(void);
 void scroll_view_init(ScrollView *scroll);
+
+// 滚动条的响应。在 ScrollView 的基础上实现新的控件时，复制它再添加自己的方法。
+extern const ViewResponder scroll_view_responder;
 
 // 立即滚动到指定位置，超出内容范围时停在边缘。返回位置是否有变化。
 bool scroll_view_scroll_to(ScrollView *scroll, float x, float y);

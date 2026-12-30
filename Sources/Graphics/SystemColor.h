@@ -5,7 +5,7 @@
 // 可以用在 View 和控件的任何颜色中，包括渐变，切换外观时不需要重新设置，也可以带动画。
 //
 //	label->text_color = COLOR_SECONDARY_LABEL;
-//	card->background_color = color_create_dynamic((SDL_Color){255, 250, 235, 255}, (SDL_Color){50, 45, 35, 255});
+//	card->background = background_color(color_create_dynamic((SDL_Color){255, 250, 235, 255}, (SDL_Color){50, 45, 35, 255}));
 //
 // 它不是真正的颜色，需要数值时使用 color_resolve，改变不透明度时使用 color_with_alpha。把 a 设为 0 就不再显示。
 typedef enum SystemColor {

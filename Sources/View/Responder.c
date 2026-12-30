@@ -1,0 +1,169 @@
+#include "Foundation/utils.h"
+#include "Graphics/Renderer.h"
+#include "Platform/SystemFocus.h"
+#include "ViewInternal.h"
+
+// 以下数值与 macOS 27 的焦点框一致，由实测得到。
+#define RING_OUTSET 3.0f // 比视图大一圈
+#define RING_WIDTH 3.5f  // 向内盖住视图边缘 0.5
+
+// MARK: ---第一响应者---
+static bool can_become(const View *view, bool keyboard_navigation) {
+	if (view->focus_rule == FOCUS_NONE || view->width <= 0 || view->height <= 0) return false;
+	if (view->focus_rule == FOCUS_SYSTEM && !keyboard_navigation) return false;
+	return !view->responder || !view->responder->can_become_first_responder || view->responder->can_become_first_responder(view);
+}
+
+static View *find_first_responder(View *view) {
+	if (view_is_hidden(view)) return NULL;
+	if (view->is_first_responder) return view;
+	View *found = NULL;
+	for (View *child = view->first_child; child && !found; child = child->next_sibling) found = find_first_responder(child);
+	return found;
+}
+
+View *view_get_first_responder(View *root) {
+	View *found = root ? find_first_responder(root) : NULL;
+	return found && can_become(found, focus_get_preferences(false).keyboard_navigation) ? found : NULL;
+}
+
+// 把 view 中的第一响应者换成 target，返回是否有变化。
+static bool assign(View *view, const View *target) {
+	bool changed = view->is_first_responder != (view == target);
+	view->is_first_responder = view == target;
+	if (changed) view_set_needs_display(view);
+	if (changed && view->responder && view->responder->first_responder_changed) view->responder->first_responder_changed(view);
+	for (View *child = view->first_child; child; child = child->next_sibling) changed |= assign(child, target);
+	return changed;
+}
+
+// 由内到外滚动每一层。没有考虑中间的旋转和缩放。
+static void reveal(const View *view) {
+	SDL_FRect rect = {view->x, view->y, view->width, view->height};
+	for (View *parent = view->parent; parent; parent = parent->parent) {
+		if (!parent->scrolling) continue;
+		SDL_FPoint position = parent->scrolling->reveal(parent, rect);
+		rect.x -= position.x;
+		rect.y -= position.y;
+		// 比可见区域大的部分会被裁剪，外层只需要露出剩下的。
+		SDL_FRect bounds = {parent->x, parent->y, parent->width, parent->height}, visible;
+		if (SDL_GetRectIntersectionFloat(&rect, &bounds, &visible)) rect = visible;
+	}
+}
+
+bool view_become_first_responder(View *view) {
+	if (!view) return false;
+	View *root = view;
+	while (root->parent) root = root->parent;
+	if (assign(root, view) && !view_is_tracking_touch()) reveal(view); // 点击时不滚动，点击的位置才不会移动
+	return view->is_first_responder;
+}
+
+bool view_resign_first_responder(View *view) {
+	return view && view->is_first_responder && view_end_editing(view);
+}
+
+bool view_end_editing(View *view) {
+	return view && assign(view, NULL);
+}
+
+// 按顺序遍历，记录第一响应者前后可以切换的视图。
+typedef struct FocusSearch {
+	bool keyboard_navigation;
+	bool passed; // 已经经过第一响应者
+	View *first, *last, *before, *after;
+} FocusSearch;
+
+// 隐藏的视图不能切换到，但第一响应者隐藏后，仍然从它的位置继续。
+static void search(View *view, bool visible, FocusSearch *result) {
+	visible = visible && !view_is_hidden(view);
+	if (view->is_first_responder) {
+		result->passed = true;
+	} else if (visible && can_become(view, result->keyboard_navigation)) {
+		if (!result->first) result->first = view;
+		result->last = view;
+		if (!result->passed) result->before = view;
+		else if (!result->after) result->after = view;
+	}
+	for (View *child = view->first_child; child; child = child->next_sibling) search(child, visible, result);
+}
+
+bool view_focus_next(View *root, bool backward) {
+	if (!root) return false;
+	FocusSearch result = {.keyboard_navigation = focus_get_preferences(false).keyboard_navigation};
+	search(root, true, &result);
+	View *next = backward ? result.before : result.after;
+	if (!next) next = backward ? result.last : result.first;
+	return next && view_become_first_responder(next);
+}
+
+// MARK: ---按键---
+static bool perform_key_equivalent(View *view, const KeyPress *press) {
+	if (view_is_hidden(view)) return false;
+	if (view->responder && view->responder->perform_key_equivalent && view->responder->perform_key_equivalent(view, press)) return true;
+	for (View *child = view->first_child; child; child = child->next_sibling) {
+		if (perform_key_equivalent(child, press)) return true;
+	}
+	return false;
+}
+
+// 从 view 到最外层，由第一个处理的视图响应。
+static bool send_press(View *view, const KeyPress *press) {
+	while (view) {
+		view_guard(view);
+		if (view->responder && view->responder->press_began && view->responder->press_began(view, press)) return true;
+		if (!view_is_guarded()) return true; // 回调中已经销毁
+		view = view->parent;
+	}
+	return false;
+}
+
+void view_send_key(View *root, const SDL_KeyboardEvent *key) {
+	const KeyPress press = {.key = key->key, .modifiers = key->mod, .repeats = key->repeat, .timestamp = SDL_GetTicksNS()};
+	View *modal = view_find_modal(root);
+	if (modal) { // 菜单打开时，其他视图不会收到按键
+		if (modal->responder->press_began) modal->responder->press_began(modal, &press);
+		return;
+	}
+	if (send_press(view_get_first_responder(root), &press) || perform_key_equivalent(root, &press)) return;
+	bool is_tab = press.key == SDLK_TAB && !(press.modifiers & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI));
+	if (is_tab) view_focus_next(root, press.modifiers & SDL_KMOD_SHIFT);
+}
+
+// MARK: ---文字---
+static View *get_text_receiver(View *root) {
+	View *view = view_find_modal(root) ? NULL : view_get_first_responder(root); // 菜单打开时不输入文字
+	return view && view->responder ? view : NULL;
+}
+
+void view_send_text(View *root, const char *text) {
+	View *view = get_text_receiver(root);
+	if (view && view->responder->insert_text) view->responder->insert_text(view, text);
+}
+
+void view_send_marked_text(View *root, const char *text, int start, int length) {
+	View *view = get_text_receiver(root);
+	if (view && view->responder->set_marked_text) view->responder->set_marked_text(view, text, start, length);
+}
+
+// MARK: ---焦点框---
+bool view_draw_focus_ring(const View *view, ViewDrawContext *ctx) {
+	if (!view->is_first_responder || !view->shows_focus_ring) return true;
+	// 窗口没有激活时按键不会送到这里，不显示焦点框。
+	SDL_Window *window = ctx->renderer->window;
+	if (window && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) return true;
+	FocusPreferences preferences = focus_get_preferences(ctx->dark);
+	if (!can_become(view, preferences.keyboard_navigation)) return true;
+	const CornerRadii *radii = &view->corner_radius;
+	View ring = {
+		.x = view->x - RING_OUTSET, .y = view->y - RING_OUTSET,
+		.width = view->width + RING_OUTSET * 2, .height = view->height + RING_OUTSET * 2,
+		.corner_radius = {
+			radii->top_left + RING_OUTSET, radii->top_right + RING_OUTSET,
+			radii->bottom_left + RING_OUTSET, radii->bottom_right + RING_OUTSET
+		},
+		.border = {.width = RING_WIDTH, .color = preferences.ring_color},
+		.opacity = 1
+	};
+	return view_draw_background(&ring, ctx);
+}

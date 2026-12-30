@@ -1,6 +1,5 @@
 #include "TableView.h"
 #include "Menu.h"
-#include "View/Focus.h"
 #include "Foundation/utils.h"
 
 #ifdef SDL_PLATFORM_APPLE
@@ -253,7 +252,7 @@ static void resize_content(TableView *table) {
 
 // MARK: ---Cell---
 static bool has_focus(const View *view) {
-	if (view->focused) return true;
+	if (view->is_first_responder) return true;
 	for (const View *child = view->first_child; child; child = child->next_sibling) {
 		if (has_focus(child)) return true;
 	}
@@ -268,10 +267,10 @@ static void remove_cell(TableView *table, int index) {
 static void recycle(TableView *table, int index) {
 	TableCell *cell = &table->cells[index];
 	View *view = cell->view;
-	focus_set(view, NULL);
+	view_end_editing(view);
 	if (cell->identifier) {
 		cell->row = -1;
-		view->attachment.omitted = true;
+		view->omitted = true;
 		return;
 	}
 	remove_cell(table, index);
@@ -339,8 +338,8 @@ static bool show_row(TableView *table, int row, bool keeps) {
 	bool inserted = table->change.active && row >= table->change.row && row < table->change.row + table->change.inserted;
 	if (!keeps || cell->last_row != row) animation_reset(view); // 换成了另一行，不从原来的位置移动过来
 	view->transition = inserted ? table->row_transition : TRANSITION_NONE; // 滚动时直接出现
-	view->attachment.omitted = false;
-	view->attachment.shift = (SDL_FPoint){0};
+	view->omitted = false;
+	view->shift = (SDL_FPoint){0};
 	cell->row = cell->last_row = row;
 	cell->moving = table->change.active;
 
@@ -378,7 +377,16 @@ static int SDLCALL compare_cells(const void *a, const void *b) {
 // 子视图的顺序与行相同，Tab 键才会按顺序切换。停在顶部的标题放在最后，盖住其他行。
 static void sort_cells(TableView *table) {
 	SDL_qsort(table->cells, (size_t)table->cell_count, sizeof *table->cells, compare_cells);
-	View *view = &table->base, *previous = NULL;
+	View *view = &table->base, *previous = NULL, *others = NULL;
+	// 列表是最外层的视图时，打开的菜单也是它的子视图，仍然放在最上面。
+	for (View *child = view->last_child, *before; child; child = before) {
+		bool found = false;
+		for (int i = 0; i < table->cell_count && !found; i++) found = table->cells[i].view == child;
+		before = child->prev_sibling;
+		if (found) continue;
+		child->next_sibling = others;
+		others = child;
+	}
 	const TableCell *floating = table->floating >= 0 ? find_cell(table, table->floating) : NULL;
 	int skipped = floating ? (int)(floating - table->cells) : table->cell_count;
 	view->first_child = NULL;
@@ -387,6 +395,12 @@ static void sort_cells(TableView *table) {
 		View *child = i == table->cell_count ? floating->view : table->cells[i].view;
 		child->prev_sibling = previous;
 		child->next_sibling = NULL;
+		if (previous) previous->next_sibling = child;
+		else view->first_child = child;
+		previous = child;
+	}
+	for (View *child = others; child; child = child->next_sibling) {
+		child->prev_sibling = previous;
 		if (previous) previous->next_sibling = child;
 		else view->first_child = child;
 		previous = child;
@@ -589,9 +603,11 @@ void table_view_remove_rows(TableView *table, int row, int count) {
 }
 
 // MARK: ---Select---
-static void SDLCALL send_selection(View *view) {
-	TableView *table = TO_VIEW(view, TableView);
-	if (table->on_select && table->acted_row >= 0 && table->acted_row < table->count) table->on_select(table, table->acted_row);
+// 里面可能重新读取或销毁列表，之后不能再使用 table。
+static void send_selection(TableView *table, int row) {
+	view_set_needs_display(&table->base);
+	table->acted_row = row;
+	if (table->on_select && row >= 0 && row < table->count) table->on_select(table, row);
 }
 
 // 从 anchor 选择到 lead，不包括标题。
@@ -622,7 +638,7 @@ static bool is_under_header(const TableView *table, float y) {
 	const TableCell *cell = table->floating >= 0 ? find_cell(table, table->floating) : NULL;
 	if (!cell) return false;
 	const View *header = cell->view;
-	float top = header->y + header->attachment.shift.y - scroll_view_get_offset(&table->scroll).y;
+	float top = header->y + header->shift.y - scroll_view_get_offset(&table->scroll).y;
 	return y >= top && y < top + header->height;
 }
 
@@ -636,82 +652,70 @@ static int find_row_at(const TableView *table, float y) {
 	return is_header(table, row) || is_under_header(table, y) ? -1 : row;
 }
 
-static Menu *SDLCALL menu_for_event(View *view, PointerEvent *event) {
+static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	TableView *table = TO_VIEW(view, TableView);
-	table->clicked_row = find_row_at(table, event->y);
+	table->clicked_row = find_row_at(table, location.y);
 	return view->menu;
 }
 
-static void SDLCALL handle_pointer(View *view, PointerEvent *event) {
+static bool SDLCALL touch_began(View *view, Touch *touch) {
 	TableView *table = TO_VIEW(view, TableView);
-	table->handle_scroll(view, event);
-	if (event->phase != POINTER_DOWN || !event->over || event->handled || !table->allows_selection || !table->loaded || !table->count) return;
-	event->handled = event->focus = true;
-	event->target = view;
-	int row = find_row_at(table, event->y);
-	if (row < 0) return;
+	if (scroll_view_responder.touch_began(view, touch)) return true;
+	if (!table->allows_selection || !table->loaded || !table->count) return false;
+	view_become_first_responder(view);
+	int row = find_row_at(table, touch_get_location(touch, view).y);
+	if (row < 0) return true;
 	bool multiple = table->allows_multiple_selection;
-	if (multiple && event->mod & SDL_KMOD_SHIFT) {
-		event->changed |= select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row);
-	} else if (multiple && event->mod & COMMAND_MOD) {
-		event->changed |= table_view_set_selected(table, row, !table_view_is_selected(table, row));
-	} else {
-		event->changed |= table_view_select(table, row);
-	}
-	table->acted_row = row;
-	event->action = send_selection;
+	if (multiple && touch->modifiers & SDL_KMOD_SHIFT) select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row);
+	else if (multiple && touch->modifiers & COMMAND_MOD) table_view_set_selected(table, row, !table_view_is_selected(table, row));
+	else table_view_select(table, row);
+	send_selection(table, row);
+	return true;
 }
 
-static void SDLCALL handle_key(View *view, KeyEvent *event) {
+static bool SDLCALL press_began(View *view, const KeyPress *press) {
 	TableView *table = TO_VIEW(view, TableView);
-	if (!event->focused || !table->allows_selection || !table->loaded || !table->count) return;
-	SDL_Keymod mod = event->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
-	if (event->key == SDLK_A && mod & COMMAND_MOD && !(mod & ~COMMAND_MOD) && table->allows_multiple_selection) {
-		event->handled = true;
-		event->changed = table_view_select_all(table);
-		table->acted_row = table->selected_row;
-		event->action = send_selection;
-		event->target = view;
-		return;
+	if (!table->allows_selection || !table->loaded || !table->count) return false;
+	SDL_Keymod mod = press->modifiers & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
+	if (press->key == SDLK_A && mod & COMMAND_MOD && !(mod & ~COMMAND_MOD) && table->allows_multiple_selection) {
+		table_view_select_all(table);
+		send_selection(table, table->selected_row);
+		return true;
 	}
 	bool extends = mod & SDL_KMOD_SHIFT && table->allows_multiple_selection;
-	if (mod & ~SDL_KMOD_SHIFT || (mod && !extends)) return;
+	if (mod & ~SDL_KMOD_SHIFT || (mod && !extends)) return false;
 	int row = extends && table->lead_row >= 0 ? table->lead_row : table->selected_row, last = table->count - 1;
 	int page = SDL_max(1, (int)(view->height / (get_row_height(table, SDL_max(0, row)) + view->spacing)) - 1);
 	int direction = -1;
-	switch (event->key) {
+	switch (press->key) {
 		case SDLK_UP: row = row < 0 ? last : row - 1; break;
 		case SDLK_DOWN: row++; direction = 1; break;
 		case SDLK_PAGEUP: row -= page; break;
 		case SDLK_PAGEDOWN: row += page; direction = 1; break;
 		case SDLK_HOME: row = 0; direction = 1; break;
 		case SDLK_END: row = last; break;
-		default: return;
+		default: return false;
 	}
-	event->handled = true;
 	row = find_selectable(table, SDL_clamp(row, 0, last), direction);
-	if (row < 0) return;
+	if (row < 0) return true;
 	bool changed = extends ? select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row) : table_view_select(table, row);
-	if (changed) {
-		table->acted_row = row;
-		event->action = send_selection;
-		event->target = view;
-	}
-	event->changed = true;
+	view_set_needs_display(view);
 	table_view_reveal_row(table, row);
+	if (changed) send_selection(table, row);
+	return true;
 }
 
 // MARK: ---Draw---
 // 标题停在顶部，下一个标题靠近时被推走。按动画途中看到的位置计算。top 为列表顶部，与行使用同一坐标。
 static void float_header(const TableView *table, float top) {
-	for (int i = 0; i < table->cell_count; i++) table->cells[i].view->attachment.shift = (SDL_FPoint){0};
+	for (int i = 0; i < table->cell_count; i++) table->cells[i].view->shift = (SDL_FPoint){0};
 	const TableCell *cell = table->floating >= 0 ? find_cell(table, table->floating) : NULL;
 	if (!cell) return;
 	int next = find_header_index(table, table->floating) + 1;
 	const TableCell *pushing = next < table->header_count ? find_cell(table, table->headers[next]) : NULL;
 	View *header = cell->view;
 	float y = pushing ? SDL_min(top, pushing->view->y - header->height) : top;
-	header->attachment.shift.y = SDL_max(0, y - header->y);
+	header->shift.y = SDL_max(0, y - header->y);
 }
 
 // 选中的颜色画在行的下面，动画途中跟随这一行。没有间隔的几行连在一起。
@@ -723,7 +727,7 @@ static bool draw_selection(const TableView *table, const TableCell *cell, ViewDr
 	const View *view = cell->view;
 	View row = {
 		.x = view->x, .y = view->y, .width = view->width, .height = view->height, .opacity = 1,
-		.background_color = table->selected_color, .corner_radius = {top, top, bottom, bottom}
+		.background = background_color(table->selected_color), .corner_radius = {top, top, bottom, bottom}
 	};
 	return view_draw_background(&row, ctx);
 }
@@ -871,6 +875,15 @@ static void SDLCALL deinit_view(View *view) {
 	table->loaded = false;
 }
 
+static const ViewResponder *get_responder(void) {
+	static ViewResponder responder;
+	responder = scroll_view_responder;
+	responder.touch_began = touch_began;
+	responder.press_began = press_began;
+	responder.menu_for_location = menu_for_location;
+	return &responder;
+}
+
 void table_view_init(TableView *table) {
 	*table = (TableView){
 		.row_height = 44, .estimated_row_height = 44, .allows_selection = true, .selected_row = -1,
@@ -880,10 +893,7 @@ void table_view_init(TableView *table) {
 	};
 	scroll_view_init(&table->scroll);
 	View *base = &table->base;
-	table->handle_scroll = base->handle_pointer;
-	base->handle_pointer = handle_pointer;
-	base->handle_key = handle_key;
-	base->menu_for_event = menu_for_event;
+	base->responder = get_responder();
 	base->focus_rule = FOCUS_ALWAYS;
 	base->shows_focus_ring = false; // 选中的行已经表示了焦点
 	base->draw_content = draw_content;

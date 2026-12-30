@@ -1,7 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 
-// 液态玻璃的样子，由 GlassEffectView 使用，数值与 macOS 的 NSGlassEffectView 一致。
+// 液态玻璃的样子，由 GlassEffectView 等作为背景使用，数值与 macOS 的 NSGlassEffectView 一致。
 
 typedef enum GlassStyle {
 	GLASS_STYLE_REGULAR, // 文字看得更清楚，适合工具栏、按钮和面板
@@ -10,6 +10,14 @@ typedef enum GlassStyle {
 
 #define GLASS_TINT_SYSTEM -1.0f
 
+// 按下时的变化，由 view_press_glass 填写。
+typedef struct GlassPress {
+	float scale;      // 放大的比例，0 为没有放大
+	float glow;       // 手指处的光
+	float shade;      // 整体变亮多少，负数为变暗
+	SDL_FPoint point; // 手指的位置，相对于视图的中心
+} GlassPress;
+
 typedef struct GlassEffect {
 	GlassStyle style;
 	SDL_Color tint_color; // 染色，与 NSGlassEffectView 的 tintColor 相同，用于强调最重要的按钮。a 为 0 时不染色
@@ -17,6 +25,7 @@ typedef struct GlassEffect {
 	// 为负数（GLASS_TINT_SYSTEM）时跟随这个设置。
 	float tint_amount;
 	bool dark; // 总是深色。为 false 时由视图的 appearance 决定
+	GlassPress press; // 由控件填写，不需要设置
 } GlassEffect;
 
 // 着色器使用的参数，与 LiquidUniform 对应。

@@ -2,7 +2,7 @@
 #include <SDL3/SDL.h>
 
 // 毛玻璃的材质，依次为：模糊后面的画面、提高饱和度、盖上一层颜色、限制亮度。
-// 用于 View 的 background_material，可以使用 material_get 提供的，也可以自己填写。
+// 用作 View 的背景，可以使用 material_get 提供的，也可以自己填写。
 typedef struct Material {
 	float blur;       // 模糊的标准差，逻辑单位
 	float saturation; // 饱和度，1 为不变
@@ -24,7 +24,7 @@ typedef enum MaterialKind {
 } MaterialKind;
 
 const Material *material_get(MaterialKind kind, bool dark);
-// 随视图的外观变化，与 NSVisualEffectView 相同。只能用于 background_material，需要数值时使用 material_resolve。
+// 随视图的外观变化，与 NSVisualEffectView 相同。只能用作背景，需要数值时使用 material_resolve。
 const Material *material_get_dynamic(MaterialKind kind);
 // 换成实际的材质，不是动态的时原样返回。
 const Material *material_resolve(const Material *material, bool dark);

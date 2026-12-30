@@ -1,4 +1,5 @@
 #pragma once
+#include "Graphics/Glass.h"
 #include "Graphics/Gradient.h"
 #include <SDL3/SDL.h>
 
@@ -6,12 +7,12 @@
 // 画面会从当前的样子平滑地变成修改后的样子。可以在动画途中再次修改，会从当前位置接着变化。
 //
 //	animation_begin(&button->base, ANIMATION_BOUNCY); // 相当于 withAnimation(.bouncy) {
-//	card->background_color = red;
+//	card->background = background_color(red);
 //	card->width = 300;
 //	view_add_subview(card, detail);                   // 按 transition 出现
 //	animation_end();                                  // }
 //
-// 能变化的有位置、大小、背景色、背景渐变、圆角、透明度、旋转、缩放、阴影、边框、文字颜色、字号、粗细和图片，
+// 能变化的有位置、大小、背景的颜色和渐变、圆角、透明度、旋转、缩放、阴影、边框、文字颜色、字号、粗细和图片，
 // 包括重新 view_layout 后其他视图随之改变的位置和大小。背景可以在渐变和纯色之间变化，图片切换时淡入淡出。视图中的值立即变为最终的值，变化的只是显示。
 typedef struct View View;
 typedef struct ViewAnimator ViewAnimator;
@@ -70,7 +71,7 @@ void animation_begin(View *view, Animation animation);
 void animation_end(void);
 // 在 animation_begin 和 animation_end 之间调用。动画全部结束后，在 view_update 中调用 on_complete，
 // 里面可以增删视图。动画途中有视图被 view_destroy 时可能不会调用。
-void animation_on_complete(void SDLCALL (*on_complete)(void *userdata), void *userdata);
+void animation_on_complete(void (SDLCALL *on_complete)(void *userdata), void *userdata);
 
 // 开始 seconds 秒后完成的比例，0 为起点，1 为终点，回弹时会超过 1。
 float animation_get_progress(Animation animation, double seconds);
@@ -83,6 +84,8 @@ void animatable_add_color(AnimatableList *list, SDL_Color *color);
 // 渐变，*gradient 为 NULL 时显示 color。纯色和渐变、不同类型、颜色个数不同的渐变都能互相变化。
 // 最多 2 个，途中用 animation_get_gradients 得到应该显示的渐变。color 自己的变化需要另外登记。
 void animatable_add_gradient(AnimatableList *list, const Gradient **gradient, SDL_Color color);
+// 作为背景的液态玻璃，包括染色、色调和按下时的变化。
+void animatable_add_glass(AnimatableList *list, GlassEffect *glass);
 // 改变后会影响自己大小的数值，如字号。始终与位置和大小同步变化，不能小于 0。
 void animatable_add_layout_number(AnimatableList *list, float *value);
 

@@ -1,5 +1,4 @@
 #include "View.h"
-#include "Focus.h"
 #include "PathDraw.h"
 #include "ViewInternal.h"
 #include <stdlib.h>
@@ -24,7 +23,7 @@ void view_init(View *view) {
 	*view = (View){
 		.opacity = 1.0f,
 		.scale_x = 1.0f, .scale_y = 1.0f,
-		.shows_focus_ring = true,
+		.shows_focus_ring = true, .user_interaction_enabled = true,
 		.transition = TRANSITION_OPACITY,
 		.draw_content = view_draw_default_content
 	};
@@ -67,7 +66,8 @@ static void unlink_view(View *subview) {
 	subview->prev_sibling = NULL;
 	subview->next_sibling = NULL;
 	subview->parent = NULL;
-	subview->attachment = (AttachmentState){0};
+	subview->omitted = subview->follows_parent = false;
+	subview->shift = (SDL_FPoint){0};
 }
 
 void view_remove_subview(View *self, View *subview) {
@@ -130,6 +130,7 @@ void view_destroy(View *view) {
 	view_set_needs_layout(view);
 	unlink_view(view);
 	while (view->first_child) { view_destroy(view->first_child); }
+	view_forget_events(view);
 	animation_deinit(view);
 	if (view->clip_cache) {
 		path_cache_clear(view->clip_cache);
@@ -277,7 +278,7 @@ bool view_contains(const View *view, SDL_FPoint point) {
 }
 
 bool view_is_hidden(const View *view) {
-	return view->hidden || view->scale_x == 0 || view->scale_y == 0 || view->attachment.omitted;
+	return view->hidden || view->scale_x == 0 || view->scale_y == 0 || view->omitted;
 }
 
 View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point) {
@@ -294,7 +295,7 @@ View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point) {
 SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point) {
 	for (; view; view = view->parent) {
 		SDL_FPoint center = {view->x + view->width / 2, view->y + view->height / 2};
-		SDL_FPoint delta = view_to_parent_delta(view, (SDL_FPoint){point.x - center.x, point.y - center.y}), shift = view->attachment.shift;
+		SDL_FPoint delta = view_to_parent_delta(view, (SDL_FPoint){point.x - center.x, point.y - center.y}), shift = view->shift;
 		point = (SDL_FPoint){center.x + delta.x + shift.x, center.y + delta.y + shift.y};
 		if (!view->parent || !view->parent->scrolling) continue;
 		SDL_FPoint offset = view->parent->scrolling->get_offset(view->parent);
@@ -307,21 +308,22 @@ SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point) {
 SDL_FPoint view_convert_from_root(const View *view, SDL_FPoint point) {
 	if (view->parent) {
 		point = view_convert_from_root(view->parent, point);
-		SDL_FPoint offset = view->parent->scrolling ? view->parent->scrolling->get_offset(view->parent) : (SDL_FPoint){0}, shift = view->attachment.shift;
+		SDL_FPoint offset = view->parent->scrolling ? view->parent->scrolling->get_offset(view->parent) : (SDL_FPoint){0}, shift = view->shift;
 		point = (SDL_FPoint){point.x + offset.x - shift.x, point.y + offset.y - shift.y};
 	}
 	return view_to_local(view, point);
 }
 
 View *view_hit_test(View *view, SDL_FPoint point) {
-	if (view_is_hidden(view)) return NULL;
-	SDL_FPoint shift = view->attachment.shift;
+	if (view_is_hidden(view) || !view->user_interaction_enabled) return NULL;
+	SDL_FPoint shift = view->shift;
 	point = view_to_local(view, (SDL_FPoint){point.x - shift.x, point.y - shift.y});
-	return view->hit_test ? view->hit_test(view, point) : view_default_hit_test(view, point);
+	bool custom = view->responder && view->responder->hit_test;
+	return custom ? view->responder->hit_test(view, point) : view_default_hit_test(view, point);
 }
 
 void view_update_displayed(View *view) {
 	const View *parent = view->parent;
-	bool covered = parent && !parent->displayed && !parent->attachment.omitted; // 外层是隐藏的
-	view->displayed = !view->attachment.omitted && !view->hidden && !covered;
+	bool covered = parent && !parent->displayed && !parent->omitted; // 外层是隐藏的
+	view->displayed = !view->omitted && !view->hidden && !covered;
 }

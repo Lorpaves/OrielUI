@@ -165,7 +165,7 @@ static void init_colored(View *view, float width, float height) {
 	view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
 	view->width = width;
 	view->height = height;
-	view->background_color = (SDL_Color){255, 0, 0, 255};
+	view->background = background_color((SDL_Color){255, 0, 0, 255});
 }
 
 // 屏幕以外的视图不绘制，露出一部分的要保留。

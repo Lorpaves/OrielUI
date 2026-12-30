@@ -313,7 +313,7 @@ static SDL_Rect get_line_clip(const TextBlock *block, int line, TTF_Text **texts
 static bool draw_box(ViewDrawContext *ctx, SDL_Rect box, SDL_Color color) {
 	View view = {
 		.x = (float)box.x / ctx->scale - ctx->offset_x, .y = (float)box.y / ctx->scale - ctx->offset_y,
-		.width = (float)box.w / ctx->scale, .height = (float)box.h / ctx->scale, .background_color = color, .opacity = 1
+		.width = (float)box.w / ctx->scale, .height = (float)box.h / ctx->scale, .background = background_color(color), .opacity = 1
 	};
 	return view_draw_background(&view, ctx);
 }

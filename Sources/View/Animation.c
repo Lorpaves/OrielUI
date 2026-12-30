@@ -1,5 +1,4 @@
 #include "Animation.h"
-#include "Focus.h"
 #include "View.h"
 #include "ViewInternal.h"
 #include "Foundation/utils.h"
@@ -121,6 +120,9 @@ struct AnimatableList {
 	const ViewAnimator *animator;
 	GradientField gradients[MAX_GRADIENTS]; // fields 指向其中的数值，所以 AnimatableList 不能复制
 	int gradient_count;
+	// 视图的背景拆成颜色和渐变，变化之后再写回去。不是这种背景时，颜色为透明，渐变为 NULL。
+	SDL_Color background_color;
+	const Gradient *background_gradient;
 };
 
 // 前几项的位置固定，其余按登记的顺序。
@@ -196,6 +198,21 @@ void animatable_add_gradient(AnimatableList *list, const Gradient **slot, SDL_Co
 	for (int i = 0; i < GRADIENT_MAX_STOPS; i++) animatable_add_color(list, &gradient->stops[i].color);
 }
 
+void animatable_add_glass(AnimatableList *list, GlassEffect *glass) {
+	animatable_add_color(list, &glass->tint_color);
+	animatable_add_number(list, &glass->tint_amount);
+	animatable_add_number(list, &glass->press.scale);
+	animatable_add_number(list, &glass->press.glow);
+	animatable_add_number(list, &glass->press.shade);
+}
+
+// 把动画途中的颜色和渐变写回视图的背景。
+static void apply_background(View *view, const AnimatableList *list) {
+	if (view->background.type > BACKGROUND_GRADIENT) return;
+	if (list->background_gradient) view->background = background_gradient(list->background_gradient);
+	else if (view->background.type == BACKGROUND_COLOR) view->background.color = list->background_color;
+}
+
 static void list_fields(View *view, AnimatableList *list) {
 	list->count = list->size = list->gradient_count = 0;
 	list->animator = view->animator;
@@ -212,8 +229,10 @@ static void list_fields(View *view, AnimatableList *list) {
 	add_positive(list, &view->corner_radius.top_right);
 	add_positive(list, &view->corner_radius.bottom_left);
 	add_positive(list, &view->corner_radius.bottom_right);
-	animatable_add_color(list, &view->background_color);
-	animatable_add_gradient(list, &view->background_gradient, view->background_color);
+	list->background_color = view->background.type == BACKGROUND_COLOR ? view->background.color : (SDL_Color){0};
+	list->background_gradient = view->background.type == BACKGROUND_GRADIENT ? view->background.gradient : NULL;
+	animatable_add_color(list, &list->background_color);
+	animatable_add_gradient(list, &list->background_gradient, list->background_color);
 	add_positive(list, &view->border.width);
 	animatable_add_color(list, &view->border.color);
 	add_positive(list, &view->shadow.radius);
@@ -226,11 +245,6 @@ static void list_fields(View *view, AnimatableList *list) {
 	animatable_add_number(list, &view->inner_shadow.offset_x);
 	animatable_add_number(list, &view->inner_shadow.offset_y);
 	animatable_add_color(list, &view->inner_shadow.color);
-	if (view->background_glass) {
-		animatable_add_number(list, &view->glass_press.scale);
-		animatable_add_number(list, &view->glass_press.glow);
-		animatable_add_number(list, &view->glass_press.shade);
-	}
 	if (view->animatable) view->animatable(view, list);
 }
 
@@ -302,7 +316,7 @@ typedef struct Transaction {
 	Uint64 start;  // 第一次 view_update 的时间，0 表示还没有开始
 	int references;
 	View *root; // 正在进行时，修改的是哪一棵树
-	void SDLCALL (*on_complete)(void *userdata);
+	void (SDLCALL *on_complete)(void *userdata);
 	void *userdata;
 	struct Transaction *next; // 外层的，或下一个等待调用 on_complete 的
 } Transaction;
@@ -381,6 +395,7 @@ struct ViewAnimator {
 	GradientState gradients[MAX_GRADIENTS];
 
 	SDL_FPoint shift;
+	Background background; // 显示期间保存视图中的值
 	float *residual; // 当前的差距
 	float *target;   // 上次的值，位置相对于父视图
 	float saved[];   // 显示期间保存视图中的值
@@ -685,7 +700,7 @@ void animation_end(void) {
 	release(transaction, true);
 }
 
-void animation_on_complete(void SDLCALL (*on_complete)(void *userdata), void *userdata) {
+void animation_on_complete(void (SDLCALL *on_complete)(void *userdata), void *userdata) {
 	if (!state.current) return;
 	state.current->on_complete = on_complete;
 	state.current->userdata = userdata;
@@ -750,7 +765,7 @@ bool animation_leave(View *parent, View *view, bool destroys) {
 	release(transaction, false);
 	if (!ok) return false;
 	untrack(view);
-	focus_set(view, NULL);
+	view_end_editing(view);
 	animator->leaving_from = parent;
 	animator->leaving_x = parent->x;
 	animator->leaving_y = parent->y;
@@ -840,7 +855,7 @@ static bool commit_tree(View *view, Animation inherited, bool resized, bool pare
 			if (moved) {
 				offset[FIELD_X] = animator->origin_x - x;
 				offset[FIELD_Y] = animator->origin_y - y;
-			} else if (!view->attachment.active) { // 附件跟随文字，换行时直接到位
+			} else if (!view->follows_parent) {
 				offset[FIELD_X] = animator->target[FIELD_X] - (x - (view->parent ? view->parent->x : 0));
 				offset[FIELD_Y] = animator->target[FIELD_Y] - (y - (view->parent ? view->parent->y : 0));
 			}
@@ -959,6 +974,8 @@ static void present_view(View *view, SDL_FPoint shift) {
 				}
 				*field->source = &state->shown[largest];
 			}
+			animator->background = view->background;
+			apply_background(view, &list);
 			view->x += shift.x;
 			view->y += shift.y;
 			animator->presented = true;
@@ -988,6 +1005,7 @@ static void restore_view(View *view) {
 				else *field->number = *saved;
 				saved += field->color ? 4 : 1;
 			}
+			view->background = animator->background;
 			animator->presented = false;
 		}
 		for (View *child = animator->first_leaving; child; child = child->next_sibling) restore_view(child);

@@ -6,7 +6,7 @@ typedef struct TextField TextField;
 
 // 单行输入框。默认外观、光标和键盘操作与 macOS 的输入框一致，支持输入法、复制粘贴和撤销。
 // 大小、背景、圆角直接修改 base，默认占满可用的宽度。字体和文字颜色修改 label，它只用来绘制，text 由输入框管理。
-// 点击或按 Tab 后开始输入，也可以用 focus_set 主动设置。
+// 点击或按 Tab 后开始输入，也可以用 view_become_first_responder 主动设置。
 // 右键菜单默认为剪切、拷贝、粘贴和全选，设置 base.menu 后使用自己的。
 typedef struct TextField {
 	View base;
@@ -18,8 +18,8 @@ typedef struct TextField {
 	bool enabled;      // 默认开启
 
 	// 以下回调里可以增删视图，也可以释放输入框自己。
-	void SDLCALL (*on_change)(TextField *field); // 用户改变了内容，输入法确定之后才调用
-	void SDLCALL (*on_submit)(TextField *field); // 按下回车。没有设置时，回车用来触发默认按钮
+	void (SDLCALL *on_change)(TextField *field); // 用户改变了内容，输入法确定之后才调用
+	void (SDLCALL *on_submit)(TextField *field); // 按下回车。没有设置时，回车用来触发默认按钮
 	void *userdata;    // 供回调使用
 
 	// 光标和选中范围，以字节为单位。anchor 为开始选择的位置，两者相同时没有选中。
@@ -29,7 +29,7 @@ typedef struct TextField {
 	float scroll;          // 内容比输入框长时，向左移动的距离
 
 	bool selecting;        // 正在用鼠标选择
-	bool keeps_selection;  // 这次获得焦点时不全选
+	bool keeps_selection;  // 这次成为第一响应者时不全选
 	int clicks;            // 双击按词选择，三击全选
 	size_t word_start, word_end; // 双击选中的词，拖动时始终包括它
 	float pointer_x;

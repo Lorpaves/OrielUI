@@ -12,6 +12,8 @@
 #include "test_shape.h"
 #include "test_effect.h"
 #include "test_menu.h"
+#include "test_pointer.h"
+#include "test_grid_view.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -80,8 +82,24 @@ void test(){
 	test_menu_keyboard();
 	test_menu_submenu();
 	test_menu_scroll();
+	test_menu_blocks_scroll();
 	test_menu_lookup();
 	test_menu_controls();
+	test_view_click();
+	test_view_click_in_table();
+	test_view_hover();
+	test_view_hover_scroll();
+	test_responder_touches();
+	test_responder_keys();
+	test_grid_layout();
+	test_grid_layout_estimated();
+	test_grid_reuse();
+	test_grid_sections();
+	test_grid_self_sizing();
+	test_grid_orthogonal();
+	test_grid_select();
+	test_grid_animation();
+	test_grid_random();
 	test_appearance();
 	test_image_slices();
 	test_image_bubble();

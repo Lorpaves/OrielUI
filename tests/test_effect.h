@@ -44,8 +44,8 @@ static void test_content_shadow(void) {
 	init_box(&root, 200, 200);
 	init_box(&box, 40, 30);
 	init_box(&child, 20, 20);
-	root.background_color.a = box.background_color.a = 0;
-	child.background_color = (SDL_Color){255, 0, 0, 255};
+	root.background.color.a = box.background.color.a = 0;
+	child.background = background_color((SDL_Color){255, 0, 0, 255});
 	box.shadow = (Shadow){.color = {0, 0, 255, 255}, .radius = 6, .offset_y = 50, .opacity = 0.5f, .follows_content = true};
 	view_add_subview(&root, &box);
 	view_add_subview(&box, &child);
@@ -64,7 +64,7 @@ static void test_content_shadow(void) {
 	// 外层的组包含阴影，否则会被截掉。
 	box.y = child.y = 10;
 	root.opacity = 0.5f;
-	root.background_color = (SDL_Color){255, 255, 255, 255};
+	root.background = background_color((SDL_Color){255, 255, 255, 255});
 	root.width = root.height = 60;
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && r.list.group_count == 2 && r.list.groups[0].bounds.y + r.list.groups[0].bounds.h >= 10 + 20 + 50);
@@ -211,8 +211,7 @@ static void test_glass(void) {
 	init_box(&root, 200, 200);
 	root.padding = (EdgeInset){.top = 40, .left = 50};
 	init_box(&panel, 60, 30);
-	panel.background_color.a = 0;
-	panel.background_material = material_get(MATERIAL_HUD, true);
+	panel.background = background_material(material_get(MATERIAL_HUD, true));
 	panel.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 4, .opacity = 1};
 	init_box(&child, 10, 10);
 	view_add_subview(&root, &panel);
@@ -245,7 +244,7 @@ static void test_glass(void) {
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && !r.list.glass_count);
 	panel.y = 40;
-	panel.background_material = NULL;
+	panel.background = (Background){0};
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && !r.list.glass_count && !r.list.group_count);
 	renderer_deinit(&r);
@@ -265,12 +264,6 @@ static bool SDLCALL layout_stacked(View *view, LayoutStep step) {
 static View *SDLCALL hit_only_subviews(View *view, SDL_FPoint point) {
 	View *hit = view_default_hit_test(view, point);
 	return hit == view ? NULL : hit;
-}
-
-static View *SDLCALL hit_no_view(View *view, SDL_FPoint point) {
-	(void)view;
-	(void)point;
-	return NULL;
 }
 
 // 与 NSView 相同：空容器会挡住下面的视图，用 hit_test 可以让空白处或全部不响应。
@@ -293,8 +286,7 @@ static void test_overlay_events(void) {
 	box.alignment_x = box.alignment_y = 1;
 	view_add_subview(&root, &box);
 	init_box(&panel, 60, 40);
-	panel.background_color.a = 0;
-	panel.background_material = material_get(MATERIAL_HUD, false);
+	panel.background = background_material(material_get(MATERIAL_HUD, false));
 	view_add_subview(&box, &panel);
 	view_layout(&root);
 	const ScrollGesture outside = {.phase = SCROLL_PHASE_WHEEL, .x = 50, .y = 50, .dy = 20, .time = 1};
@@ -305,14 +297,15 @@ static void test_overlay_events(void) {
 	assert(box.width == 200 && view_hit_test(&root, blank) == &box && view_hit_test(&root, popup) == &panel);
 	assert(!clipped_clicks && !scroll_view_handle_gesture(&root, &outside));
 
-	box.hit_test = hit_only_subviews;
+	static const ViewResponder passes_blank = {.hit_test = hit_only_subviews};
+	box.responder = &passes_blank;
 	assert(view_hit_test(&root, blank) == &button.base && view_hit_test(&root, popup) == &panel && !view_hit_test(&root, (SDL_FPoint){300, 50}));
 	click_at(&root, 50, 50);
 	assert(clipped_clicks == 1 && scroll_view_handle_gesture(&root, &outside) && scroll.y.position == 20);
 	click_at(&root, 180, 180);
 	assert(clipped_clicks == 1 && !scroll_view_handle_gesture(&root, &inside));
 
-	box.hit_test = hit_no_view;
+	box.user_interaction_enabled = false;
 	click_at(&root, 180, 180);
 	assert(clipped_clicks == 2 && scroll_view_handle_gesture(&root, &inside) && scroll.y.position == 40);
 	view_destroy(&root);
@@ -588,9 +581,9 @@ static void test_appearance(void) {
 	init_box(&root, 200, 200);
 	init_box(&panel, 100, 100);
 	init_box(&child, 50, 50);
-	root.background_color = child.background_color = COLOR_WINDOW_BACKGROUND;
+	root.background = child.background = background_color(COLOR_WINDOW_BACKGROUND);
 	const Gradient gradient = {.end = {1, 0}, .stop_count = 2, .stops = {{.color = COLOR_WINDOW_BACKGROUND}, {.color = {9, 9, 9, 255}}}};
-	panel.background_gradient = &gradient;
+	panel.background = background_gradient(&gradient);
 	panel.appearance = APPEARANCE_DARK;
 	child.border = (Border){.width = 1, .color = COLOR_TEXT};
 	child.shadow = (Shadow){.color = COLOR_TEXT, .radius = 2, .opacity = 1};
@@ -614,7 +607,7 @@ static void test_appearance(void) {
 	view_update(&root, now, &next);
 	view_update(&root, now += SDL_NS_PER_SECOND / 2, &next);
 	ok = ok && view_prepare_draw(&root, &r);
-	assert(ok && r.views[0].color[0] > 0.3f && r.views[0].color[0] < 0.8f && color_is_dynamic(root.background_color));
+	assert(ok && r.views[0].color[0] > 0.3f && r.views[0].color[0] < 0.8f && color_is_dynamic(root.background.color));
 	view_update(&root, now += SDL_NS_PER_SECOND, &next);
 	ok = view_prepare_draw(&root, &r);
 	assert(ok && is_close(r.views[0].color[0], black, 1e-4f));

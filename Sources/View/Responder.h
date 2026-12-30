@@ -1,0 +1,145 @@
+#pragma once
+#include <SDL3/SDL.h>
+
+// 事件的响应，与 UIKit 相同：
+//
+//	1. 按下时，用 view_hit_test 找到指针下面的视图。
+//	2. 从它开始，依次询问自己和外层的视图，由第一个处理的视图响应，之后的移动和松开都只发送给它。
+//	3. 按键和文字从第一响应者开始，同样依次交给外层。
+//
+// 普通的视图添加手势就可以响应点击，不需要写 ViewResponder：
+//
+//	static void SDLCALL open_card(GestureRecognizer *tap) { … tap->view … }
+//	view_add_tap_gesture(card, open_card);
+//
+// 自定义的控件写一份 ViewResponder，相当于重写 UIView 的方法：
+//
+//	static const ViewResponder responder = {.touch_began = touch_began, .touch_ended = touch_ended};
+//	knob->base.responder = &responder;
+//
+// 在已有控件的基础上修改时，复制它的 ViewResponder 再替换其中几项，需要时调用原来的，相当于 super。
+// 以下方法和手势的回调里都可以增删视图，也可以销毁 view 自己。画面有变化时调用 view_set_needs_display。
+typedef struct View View;
+typedef struct Menu Menu;
+
+// MARK: ---触摸---
+// 从按下到松开的过程，与 UITouch 相同，包括鼠标左键和触屏。鼠标没有按下时的移动见 hover。
+typedef struct Touch {
+	View *view;             // 响应它的视图
+	SDL_FPoint location;    // 窗口中的位置，用 touch_get_location 换算到视图中
+	SDL_FPoint previous_location;
+	int tap_count;          // 在同一位置连续按下的次数，双击时为 2
+	Uint8 button;           // SDL_BUTTON_LEFT。右键只发送给正在显示的菜单，其他视图设置 menu
+	SDL_Keymod modifiers;
+	Uint64 timestamp;       // 纳秒
+} Touch;
+
+// 与 locationInView: 相同，换算过滚动、旋转和缩放，与 view 的 x、y 使用同一坐标。
+SDL_FPoint touch_get_location(const Touch *touch, const View *view);
+
+// 按下的键，与 UIKey 相同。
+typedef struct KeyPress {
+	SDL_Keycode key;
+	SDL_Keymod modifiers;
+	bool repeats; // 按住不放时重复发送
+	Uint64 timestamp;
+} KeyPress;
+
+// MARK: ---方法---
+// 都可以省略。返回 bool 的方法返回 false 时，交给外层的视图。
+typedef struct ViewResponder {
+	// 返回 true 时由 view 响应，之后一定会收到 touch_ended 或 touch_cancelled 中的一个。
+	bool (SDLCALL *touch_began)(View *view, Touch *touch);
+	void (SDLCALL *touch_moved)(View *view, Touch *touch); // 移到视图以外时也会收到
+	void (SDLCALL *touch_ended)(View *view, Touch *touch);
+	void (SDLCALL *touch_cancelled)(View *view, Touch *touch); // 被手势接管，或者 view 从窗口中移除
+
+	// 鼠标没有按下时，在 view 或它的子视图上移动。离开时再调用一次，inside 为 false。location 与 view 的 x、y 使用同一坐标。
+	void (SDLCALL *hover)(View *view, SDL_FPoint location, bool inside);
+	SDL_SystemCursor (SDLCALL *cursor_for_location)(View *view, SDL_FPoint location); // 指针的形状，没有设置时使用 view 的 cursor
+
+	// 按键。相当于 pressesBegan:，从第一响应者开始。
+	bool (SDLCALL *press_began)(View *view, const KeyPress *press);
+	// 快捷键，与 NSView 的 performKeyEquivalent: 相同，不需要是第一响应者。按键没有视图处理时，依次询问窗口中的每个视图。
+	bool (SDLCALL *perform_key_equivalent)(View *view, const KeyPress *press);
+
+	// 输入文字，只发送给第一响应者，与 UIKeyInput 和 UITextInput 相同。
+	void (SDLCALL *insert_text)(View *view, const char *text);
+	// 输入法组字中的内容，每次都是全部内容，为空表示取消。start 和 length 为正在选字的范围，以字符为单位，没有时为 -1。
+	void (SDLCALL *set_marked_text)(View *view, const char *text, int start, int length);
+
+	bool (SDLCALL *can_become_first_responder)(const View *view); // 如关闭时不能。先满足 focus_rule 才会调用
+	void (SDLCALL *first_responder_changed)(View *view);          // is_first_responder 改变之后调用
+
+	// 与 hitTest:withEvent: 相同：返回 point 处响应事件的视图，可以是自己或子视图，返回 NULL 时由下面的视图响应。
+	// 没有设置时为 view_default_hit_test。占满窗口的空容器也会挡住下面的视图，用来放置弹窗时，可以让空白处不响应：
+	//
+	//	View *hit = view_default_hit_test(view, point);
+	//	return hit == view ? NULL : hit;
+	View *(SDLCALL *hit_test)(View *view, SDL_FPoint point);
+	// 与 menuForEvent: 相同，在 location 处点右键时弹出的菜单，代替 view 的 menu。返回 NULL 时使用外层的。
+	Menu *(SDLCALL *menu_for_location)(View *view, SDL_FPoint location);
+} ViewResponder;
+
+// 画面有变化，需要重新绘制，与 setNeedsDisplay 相同。view_handle_event 和 view_update 会因此返回 true。
+void view_set_needs_display(View *view);
+
+// MARK: ---手势---
+typedef enum GestureType {
+	GESTURE_TAP,  // 点击。移动 5 或按住超过 0.75 秒不算，与 SwiftUI 的 onTapGesture 相同
+	GESTURE_PAN,  // 按住拖动
+	GESTURE_HOVER // 鼠标悬停。滚动、布局或动画让视图移到指针下面时也算进入，拖动和菜单打开时不变
+} GestureType;
+
+typedef enum GestureState {
+	GESTURE_BEGAN, // 悬停为进入
+	GESTURE_CHANGED,
+	GESTURE_ENDED, // 点击只有这一个状态，悬停为离开
+	GESTURE_CANCELLED
+} GestureState;
+
+typedef struct GestureRecognizer GestureRecognizer;
+
+// 与 UIGestureRecognizer 相同。点击和拖动由最里面有手势的视图响应，子视图中的按钮等控件优先。
+struct GestureRecognizer {
+	GestureType type;
+	void (SDLCALL *action)(GestureRecognizer *gesture);
+	void *userdata;
+	bool enabled;                 // 默认开启
+	bool cancels_touches_in_view; // 识别之后，view 自己的 touch_began 等改为收到 touch_cancelled，默认开启
+	int taps_required;            // 需要连续点击几次，默认为 1
+
+	// 以下在 action 中读取。
+	View *view;
+	GestureState state;
+	SDL_FPoint location;    // 与 view 的 x、y 使用同一坐标
+	SDL_FPoint translation; // 拖动开始以来移动的距离
+	int tap_count;          // 连续点击的次数，双击时先后为 1 和 2
+	SDL_Keymod modifiers;
+
+	GestureRecognizer *next;
+};
+
+// 添加后由 view 持有，随它一起销毁。内存不足时返回 NULL。
+GestureRecognizer *view_add_tap_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
+GestureRecognizer *view_add_pan_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
+GestureRecognizer *view_add_hover_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
+void view_remove_gesture(View *view, GestureRecognizer *gesture);
+
+// MARK: ---第一响应者---
+// 能否用键盘切换到这个视图。
+typedef enum FocusRule {
+	FOCUS_NONE,
+	FOCUS_SYSTEM, // 系统打开“键盘导航”时可以，适合按钮
+	FOCUS_ALWAYS  // 总是可以，适合输入框
+} FocusRule;
+
+// 正在接收按键和文字的视图，同一个窗口中最多一个。没有，或者它已经隐藏、关闭时返回 NULL。
+View *view_get_first_responder(View *root);
+// 返回现在是否为第一响应者。位于 ScrollView 中看不见的地方时，会滚动到能看见为止。
+bool view_become_first_responder(View *view);
+bool view_resign_first_responder(View *view);
+// 与 endEditing: 相同，view 或它的子视图为第一响应者时取消。
+bool view_end_editing(View *view);
+// 与按下 Tab 相同，切换到下一个 focus_rule 允许的视图，到末尾后回到开头。
+bool view_focus_next(View *root, bool backward);

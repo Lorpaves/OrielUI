@@ -1,6 +1,5 @@
 #pragma once
 #include "Controls/Button.h"
-#include "View/Focus.h"
 #include "Graphics/Renderer.h"
 #include "Controls/TableView.h"
 #include "Controls/TextField.h"
@@ -25,7 +24,7 @@ static float SDLCALL stage_row_height(TableView *table, int row) {
 }
 
 static void set_row_color(View *view, int row) {
-	view->background_color = (SDL_Color){(Uint8)(row >> 16), (Uint8)(row >> 8), (Uint8)row, 255};
+	view->background = background_color((SDL_Color){(Uint8)(row >> 16), (Uint8)(row >> 8), (Uint8)row, 255});
 }
 
 static int get_drawn_row(const Renderer *r, Uint32 index) {
@@ -346,22 +345,22 @@ static void test_table_focus(void) {
 	// 正在输入的行滚出去后保留，不会变成另一行。
 	prepare_only(&table->base);
 	View *cell = table_view_get_cell(table, 1), *field = cell->first_child;
-	focus_set(&table->base, field);
+	view_become_first_responder(field);
 	for (int i = 0; i < 50; i++) {
 		scroll_view_scroll_to(&table->scroll, 0, (float)i * 100);
 		prepare_only(&table->base);
-		assert(table_view_get_cell(table, 1) == cell && field->focused);
+		assert(table_view_get_cell(table, 1) == cell && field->is_first_responder);
 	}
 	assert(table->base.first_child == cell); // 顺序与行相同
 	// 取消焦点后可以重复使用。Tab 键按行的顺序切换。
-	focus_set(&table->base, NULL);
+	view_end_editing(&table->base);
 	prepare_only(&table->base);
 	assert(!table_view_get_cell(table, 1));
-	focus_set(&table->base, table_view_get_cell(table, 246)->first_child);
-	focus_move(&table->base, false);
-	assert(table_view_get_cell(table, 247)->first_child->focused);
+	view_become_first_responder(table_view_get_cell(table, 246)->first_child);
+	view_focus_next(&table->base, false);
+	assert(table_view_get_cell(table, 247)->first_child->is_first_responder);
 	table_view_reload(table);
-	assert(!focus_get(&table->base) && !field->focused);
+	assert(!view_get_first_responder(&table->base) && !field->is_first_responder);
 	table_stage_destroy(&stage);
 
 	// 没有使用 table_view_dequeue 时，滚出去的行直接销毁。
@@ -399,7 +398,7 @@ static void test_table_animation(void) {
 // 高度由宽度和内容决定，相当于会换行的文字。
 static Size SDLCALL wrap_area(View *view, float width, float height) {
 	(void)height;
-	float area = 2000 + (float)(view->background_color.b * 37 % 100) * 80;
+	float area = 2000 + (float)(view->background.color.b * 37 % 100) * 80;
 	if (width == FLT_MAX) return (Size){.width = 400};
 	return (Size){width, SDL_ceilf(area / SDL_max(1, width))};
 }
@@ -517,7 +516,7 @@ static void test_table_automatic_height(void) {
 	table_view_reload(table);
 	table_view_scroll_to_row(table, 0);
 	table_stage_draw(&stage);
-	focus_set(&table->base, &table->base);
+	view_become_first_responder(&table->base);
 	press_key(&table->base, SDLK_END);
 	Uint64 now = SDL_NS_PER_SECOND, next;
 	for (int i = 0; i < 300; i++, now += SDL_NS_PER_SECOND / 60) {
