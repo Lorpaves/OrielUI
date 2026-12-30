@@ -1068,6 +1068,7 @@ bool view_update(View *root, Uint64 now, Uint64 *next) {
 	if (!root) return false;
 	bool changed = update_tree(root, false, now, next);
 	changed |= animation_run_completions();
+	changed |= view_update_dragging(root, now, next);
 	view_update_hover(root);
 	return view_take_needs_display() || changed;
 }
@@ -1099,7 +1100,7 @@ bool view_prepare_tree(View *view) {
 	return animated;
 }
 
-bool view_build_list(View *view, Renderer *renderer, SDL_FPoint origin, bool dark) {
+static ViewDrawContext create_context(Renderer *renderer, SDL_FPoint origin, bool dark) {
 	ViewDrawContext ctx = {
 		.renderer = renderer, .scale = renderer_get_scale(renderer), .opacity = 1.0f,
 		.offset_x = -origin.x, .offset_y = -origin.y,
@@ -1110,6 +1111,11 @@ bool view_build_list(View *view, Renderer *renderer, SDL_FPoint origin, bool dar
 	ctx.to_window.x.x = ctx.to_window.y.y = ctx.scale;
 	int width, height;
 	if (renderer_get_output_size(renderer, &width, &height)) ctx.limit = (SDL_Rect){0, 0, width, height};
+	return ctx;
+}
+
+bool view_build_list(View *view, Renderer *renderer, SDL_FPoint origin, bool dark) {
+	ViewDrawContext ctx = create_context(renderer, origin, dark);
 	measure_bounds(view);
 	return ctx.scale > 0 && view_draw_tree(view, &ctx);
 }
@@ -1123,6 +1129,8 @@ bool view_prepare_draw(View *root, Renderer *renderer) {
 	animation_present(root, animated);
 	bool ok = view_build_list(root, renderer, (SDL_FPoint){0}, view_is_dark(root));
 	animation_restore(root, animated);
+	ViewDrawContext above = create_context(renderer, (SDL_FPoint){0}, view_is_dark(root));
+	ok = ok && view_draw_dragging(root, &above);
 	renderer->animating |= view_needs_hover_update(root); // 内容移到了指针下面，在 view_update 中更新
 	renderer_finish_list(renderer, ok);
 	update_text_input(renderer);

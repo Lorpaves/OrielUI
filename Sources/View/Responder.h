@@ -22,6 +22,7 @@
 typedef struct View View;
 typedef struct Menu Menu;
 typedef struct ScrollGesture ScrollGesture;
+typedef struct DraggingDestination DraggingDestination;
 
 // MARK: ---触摸---
 // 从按下到松开的过程，与 UITouch 相同，包括鼠标左键和触屏。鼠标没有按下时的移动见 hover。
@@ -85,6 +86,12 @@ typedef struct ViewResponder {
 	View *(SDLCALL *hit_test)(View *view, SDL_FPoint point);
 	// 与 menuForEvent: 相同，在 location 处点右键时弹出的菜单，代替 view 的 menu。返回 NULL 时使用外层的。
 	Menu *(SDLCALL *menu_for_location)(View *view, SDL_FPoint location);
+
+	// 接收拖放，见 Dragging.h。没有设置时由外层的视图接收。
+	const DraggingDestination *dragging_destination;
+	// 拖放停在边缘附近时自动滚动。location 为窗口中的位置，不在边缘或者不能再滚动时返回 false。
+	// held 为已经滚动了多少秒，越久越快，可以清零重新计时；steps 为滚动几次，可以是小数。held 为 NULL 时只查询，不滚动。
+	bool (SDLCALL *autoscroll)(View *view, SDL_FPoint location, double *held, double steps);
 } ViewResponder;
 
 // view 不再响应正在进行的触控板手势，也不会收到剩余的惯性，用于把它移作他用的时候。

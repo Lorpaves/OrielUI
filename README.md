@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag
 ```
 
 ## 目录
@@ -65,6 +65,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `ViewClass.h` | 一种视图怎样计算大小、排列子视图、绘制和更新，由同一种控件共用一份 |
 | `ViewLayout` | 计算大小和位置 |
 | `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。第一响应者、按键、文字和 Tab 切换 |
+| `Dragging` | 拖放，用法与 `NSDraggingSource`、`NSDraggingDestination` 相同 |
 | `ViewEvent` | 把鼠标的按下、移动、松开、悬停和滚动交给对应的视图，识别手势 |
 | `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪、按渐变淡出、滤镜，以及跳过屏幕以外的视图 |
 | `ViewCapture` | 把视图存成图片，与 `NSView` 的 `cacheDisplayInRect:toBitmapImageRep:` 相同 |
@@ -119,6 +120,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemFocus` | 键盘导航的设置 | `.m` | `.c` | `.c` |
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |
 | `SystemBackdrop` | 透出窗口后面的桌面 | `.m` | 不支持 | 不支持 |
+| `SystemDrag` | 与其他应用之间的拖放 | `.m` | 只能拖进来，由 SDL 处理 | 只能拖进来，由 SDL 处理 |
 | `ScrollGesture` | 触控板手势 | `.m` | `.c` | `.c` |
 | `FrameClock` | 屏幕刷新的节拍 | `.m` | `.c` | `.c` |
 | `FontOutline` | 苹方的字形 | `_mac.c` | 不需要 | 不需要 |

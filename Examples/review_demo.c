@@ -5,7 +5,7 @@
 
 enum {
 	STAGE_WIDTH = 440, STAGE_HEIGHT = 420, SLOWDOWN = 10,
-	MAX_BOXES = 80, MAX_LABELS = 48, MAX_BUTTONS = 16, MAX_GLASSES = 8, MAX_CONTROLS = 3, MAX_IMAGES = 8, MAX_SHAPES = 4, MAX_PLACED = 160,
+	MAX_BOXES = 80, MAX_LABELS = 56, MAX_BUTTONS = 16, MAX_GLASSES = 8, MAX_CONTROLS = 3, MAX_IMAGES = 8, MAX_SHAPES = 4, MAX_PLACED = 160,
 	GRID_ITEM_COUNT = 3000, MAX_GRID_ITEMS = GRID_ITEM_COUNT + 200
 };
 
@@ -1726,6 +1726,152 @@ static void create_desktop(ReviewDemo *review) {
 	show_desktop_state(review);
 }
 
+// MARK: ---拖放---
+enum { DRAG_CARD_COUNT = 3, DROP_ROW_COUNT = 40 };
+
+static const SDL_Color drag_colors[DRAG_CARD_COUNT] = {{0, 122, 255, 255}, {52, 199, 89, 255}, {255, 149, 0, 255}};
+static char drag_photo[1024]; // 第三张卡片拖出的文件
+
+static void show_drag_result(ReviewDemo *review, const char *text) {
+	SDL_strlcpy(review->info_text, text, sizeof review->info_text);
+	update_info(review);
+}
+
+static void SDLCALL drag_finished(View *view, SDL_FPoint location, DragOperation operation) {
+	(void)location;
+	animation_begin(view, ANIMATION_EASE_IN_OUT(0.2f));
+	view->opacity = 1;
+	animation_end();
+	if (!operation) show_drag_result(current, "已取消，回到原来的位置");
+}
+
+static void SDLCALL drag_card(GestureRecognizer *pan) {
+	if (pan->state != GESTURE_BEGAN) return;
+	static const DraggingSource source = {
+		.within_application = DRAG_OPERATION_MOVE | DRAG_OPERATION_COPY, .outside_application = DRAG_OPERATION_COPY, .ended = drag_finished
+	};
+	int index = (int)(pan->view - current->boxes);
+	DraggingItem items[] = {{.text = "从 CView 拖出的文字"}, {.url = "https://www.libsdl.org/"}, {.file = drag_photo}};
+	if (index == 2) { // 拖动时才生成图片
+		const char *folder = SDL_GetBasePath();
+		SDL_snprintf(drag_photo, sizeof drag_photo, "%sdragged.png", folder ? folder : "");
+		SDL_Surface *surface = view_cache_display(pan->view, current->renderer, 4);
+		if (surface) IMG_SavePNG(surface, drag_photo);
+		SDL_DestroySurface(surface);
+	}
+	if (view_begin_dragging_session(pan->view, &items[index], 1, &source)) pan->view->opacity = 0.35f;
+}
+
+static void highlight_drop(View *view, bool active) {
+	animation_begin(view, ANIMATION_EASE_IN_OUT(0.15f));
+	view->border = (Border){.width = active ? 3 : 1, .color = active ? COLOR_ACCENT : COLOR_SEPARATOR};
+	view->transform.scale_x = view->transform.scale_y = active ? 1.03f : 1;
+	animation_end();
+}
+
+static DragOperation SDLCALL drop_box_entered(View *view, const DraggingInfo *info) {
+	highlight_drop(view, true);
+	return info->source && info->source_operations & DRAG_OPERATION_MOVE ? DRAG_OPERATION_MOVE : DRAG_OPERATION_COPY;
+}
+
+static DragOperation SDLCALL drop_box_updated(View *view, const DraggingInfo *info) { // 途中可能按下 Option
+	(void)view;
+	return info->source && info->source_operations & DRAG_OPERATION_MOVE ? DRAG_OPERATION_MOVE : DRAG_OPERATION_COPY;
+}
+
+static void SDLCALL drop_box_exited(View *view, const DraggingInfo *info) {
+	(void)info;
+	highlight_drop(view, false);
+}
+
+static void describe_drop(const DraggingInfo *info, const char *place) {
+	const DraggingItem *item = info->items;
+	const char *kind = !item ? "空的" : item->file ? "文件" : item->url ? "网址" : "文字";
+	const char *content = !item ? "" : item->file ? item->file : item->url ? item->url : item->text;
+	const char *name = item && item->file ? SDL_strrchr(content, '/') : NULL;
+	char text[96], more[24] = "";
+	if (info->item_count > 1) SDL_snprintf(more, sizeof more, "，共 %d 项", info->item_count);
+	SDL_snprintf(text, sizeof text, "%s收到%s%s：%.*s", place, kind, more, 30, name ? name + 1 : content);
+	// 不在一个字的中间截断。
+	size_t length = SDL_strlen(text);
+	while (length && !SDL_utf8strnlen(text, length)) length--;
+	show_drag_result(current, text);
+}
+
+static bool SDLCALL drop_box_perform(View *view, const DraggingInfo *info) {
+	(void)view;
+	describe_drop(info, "");
+	return true;
+}
+
+static DragOperation SDLCALL drop_row_entered(View *view, const DraggingInfo *info) {
+	view->background = background_color(COLOR_SELECTED_CONTENT);
+	return info->source && info->source_operations & DRAG_OPERATION_MOVE ? DRAG_OPERATION_MOVE : DRAG_OPERATION_COPY;
+}
+
+static void SDLCALL drop_row_exited(View *view, const DraggingInfo *info) {
+	(void)info;
+	view->background = (Background){0};
+}
+
+static bool SDLCALL drop_row_perform(View *view, const DraggingInfo *info) {
+	char place[32];
+	SDL_snprintf(place, sizeof place, "%s", TO_VIEW(view->first_child, Label)->text);
+	describe_drop(info, place);
+	return true;
+}
+
+static void create_dragging(ReviewDemo *review) {
+	static char *const names[DRAG_CARD_COUNT] = {"文字", "网址", "图片文件"};
+	static const DraggingDestination box_destination = {
+		.types = DRAG_TYPE_TEXT | DRAG_TYPE_URL | DRAG_TYPE_FILE, .entered = drop_box_entered, .updated = drop_box_updated,
+		.exited = drop_box_exited, .perform = drop_box_perform, .ended = drop_box_exited
+	};
+	static const DraggingDestination file_destination = {
+		.types = DRAG_TYPE_FILE, .entered = drop_box_entered, .updated = drop_box_updated, .exited = drop_box_exited, .perform = drop_box_perform, .ended = drop_box_exited
+	};
+	static const DraggingDestination row_destination = {
+		.types = DRAG_TYPE_TEXT | DRAG_TYPE_URL | DRAG_TYPE_FILE, .entered = drop_row_entered, .exited = drop_row_exited, .perform = drop_row_perform, .ended = drop_row_exited
+	};
+	static const ViewResponder box_responder = {.dragging_destination = &box_destination}, file_responder = {.dragging_destination = &file_destination};
+	static const ViewResponder row_responder = {.dragging_destination = &row_destination};
+	for (int i = 0; i < DRAG_CARD_COUNT; i++) {
+		View *card = add_box(review, (SDL_FRect){(float)i * 72, 24, 64, 64}, 14, drag_colors[i]);
+		view_add_subview(card, &create_text(review, names[i], 13, (SDL_Color){255, 255, 255, 255})->base);
+		view_add_pan_gesture(card, drag_card);
+	}
+	add_caption(review, "拖出去，也可以拖到别的应用", 0, 0);
+	static char *const titles[] = {"都接收", "只接收文件"};
+	for (int i = 0; i < 2; i++) {
+		View *box = add_box(review, (SDL_FRect){0, 108 + (float)i * 118, 208, 104}, 16, COLOR_WINDOW_BACKGROUND);
+		box->border = (Border){.width = 1, .color = COLOR_SEPARATOR};
+		box->responder = i ? &file_responder : &box_responder;
+		view_add_subview(box, &create_text(review, titles[i], 15, COLOR_SECONDARY_LABEL)->base);
+	}
+	add_caption(review, "拖到边缘停住，会自动滚动", 230, 0);
+	ScrollView *scroll = &review->scroll;
+	scroll_view_init(scroll);
+	set_size(&scroll->base, 200, 306);
+	scroll->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	scroll->base.corner_radius = (CornerRadii){12, 12, 12, 12};
+	place(review, &review->stage, &scroll->base, 230, 24);
+	static char rows[DROP_ROW_COUNT][16];
+	for (int i = 0; i < DROP_ROW_COUNT; i++) {
+		SDL_snprintf(rows[i], sizeof rows[i], "第 %d 行", i + 1);
+		View *row = &review->boxes[review->box_count++];
+		view_init(row);
+		set_size(row, 200, 30);
+		row->alignment_y = 0.5f;
+		row->padding.left = 14;
+		row->responder = &row_responder;
+		view_add_subview(row, &create_text(review, rows[i], 13, COLOR_LABEL)->base);
+		view_add_subview(&scroll->base, row);
+	}
+	SDL_strlcpy(review->info_text, "按住上面的方块拖动", sizeof review->info_text);
+	add_info(review, 0, 348);
+	add_control(review, "慢放：关", toggle_slow);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -1767,7 +1913,9 @@ static const ReviewPage pages[] = {
 	{"snapshot", "存成图片", "操作：点“移动小球”，趁小球还在动时点“拍照”，可以连着点。",
 		"应看到：右边立即出现小球当时的样子，左边的动画不停顿。圆角外面能看到格子。8 倍的文字边缘清晰。", create_snapshot},
 	{"desktop", "透出桌面的毛玻璃", "操作：把窗口拖到不同的壁纸和其他窗口上面，再点下面的按钮。点一下别的应用，看窗口没有激活时的样子。",
-		"应看到：面板里是窗口后面的内容，已经模糊。移动时边缘不露出缝隙。没有激活时变成不透明的颜色。", create_desktop}
+		"应看到：面板里是窗口后面的内容，已经模糊。移动时边缘不露出缝隙。没有激活时变成不透明的颜色。", create_desktop},
+	{"drag", "拖放", "操作：把方块拖到下面的框、右边的列表、别的应用，再从访达拖文件进来。途中可以按 Option 或 Esc。",
+		"应看到：接受的框变大并高亮，指针带加号表示复制。放开后显示内容，取消时滑回原位。", create_dragging}
 };
 
 static void destroy_paths(ReviewDemo *review) {

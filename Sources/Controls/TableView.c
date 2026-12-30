@@ -896,12 +896,19 @@ static const ViewClass *get_class(void) {
 	return &view_class;
 }
 
+static bool SDLCALL autoscroll(View *view, SDL_FPoint location, double *held, double steps) {
+	TableView *table = TO_VIEW(view, TableView);
+	table->scroll.line_scroll = table->row_height > 0 ? table->row_height : table->estimated_row_height;
+	return scroll_view_responder.autoscroll(view, location, held, steps);
+}
+
 static const ViewResponder *get_responder(void) {
 	static ViewResponder responder;
 	responder = scroll_view_responder;
 	responder.touch_began = touch_began;
 	responder.press_began = press_began;
 	responder.menu_for_location = menu_for_location;
+	responder.autoscroll = autoscroll;
 	return &responder;
 }
 

@@ -303,6 +303,8 @@ typedef struct Renderer {
 Renderer *renderer_create(void);
 // window 为 NULL 时没有窗口，只能用 view_cache_display 画成图片，如在命令行中生成图片。需要先 SDL_Init(SDL_INIT_VIDEO)。
 bool renderer_init(Renderer *renderer, SDL_Window *window);
+// 画到 window 的 Renderer，没有时返回 NULL。
+Renderer *renderer_find(SDL_Window *window);
 void renderer_deinit(Renderer *renderer);
 void renderer_destory(Renderer *renderer);
 

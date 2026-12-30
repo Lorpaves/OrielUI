@@ -357,11 +357,18 @@ static bool init_own(Renderer *r) {
 	return ensure_capacity(r);
 }
 
+#define RENDERER_PROPERTY "cview.renderer"
+
+Renderer *renderer_find(SDL_Window *window) {
+	return window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), RENDERER_PROPERTY, NULL) : NULL;
+}
+
 bool renderer_init(Renderer *renderer, SDL_Window *window) {
 	if (!renderer) return SDL_SetError("Renderer is NULL");
 	renderer->device = SDL_CreateGPUDevice(SHADER_FORMATS, GPU_DEBUG, NULL);
 	bool ok = renderer->device && (!window || SDL_ClaimWindowForGPUDevice(renderer->device, window));
 	if (ok) renderer->window = window;
+	if (ok && window) SDL_SetPointerProperty(SDL_GetWindowProperties(window), RENDERER_PROPERTY, renderer);
 	if (ok && create_shared(renderer) && init_own(renderer)) return true;
 	SDL_Log("Renderer init failed: %s", SDL_GetError());
 	renderer_deinit(renderer);
@@ -996,6 +1003,7 @@ void renderer_deinit(Renderer *renderer) {
 	if (!renderer) return;
 
 	if (renderer->desktop.used) system_backdrop_update(renderer->window, NULL, 0);
+	if (renderer->window) SDL_ClearProperty(SDL_GetWindowProperties(renderer->window), RENDERER_PROPERTY);
 	if (renderer->offscreen) renderer_deinit(renderer->offscreen);
 	SDL_free(renderer->offscreen);
 	frame_clock_destroy(renderer->clock);

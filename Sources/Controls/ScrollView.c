@@ -263,7 +263,7 @@ void scroll_view_init(ScrollView *scroll) {
 	scroll_gesture_init();
 	*scroll = (ScrollView){
 		.vertical = true, .bounces = true, .shows_bars = true,
-		.bar_color = color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145}), .latency = 0.008,
+		.bar_color = color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145}), .latency = 0.008, .line_scroll = 10,
 		.header_distance = FLT_MAX, .footer_distance = FLT_MAX
 	};
 	view_init(&scroll->base);
@@ -645,9 +645,51 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 	view_set_needs_display(view);
 }
 
+// MARK: ---拖放时滚动---
+// 算法和数值来自 NSClipView 的 _autoscrollForDraggingInfo:timeDelta: 和 NSScrollView 的 _repeatMultiplier:。
+#define AUTOSCROLL_EDGE 20.0f    // 离边缘多近时开始滚动
+#define AUTOSCROLL_RAMP 8.0      // 多少秒后最快
+#define AUTOSCROLL_FASTEST 8.0
+
+// 离边缘越近滚动得越多。edge 为 0–1，1 为正好在边缘上。
+static double get_autoscroll(double line, double edge, double viewport, double *held) {
+	double speed = 1 + (AUTOSCROLL_FASTEST - 1) * SDL_min(*held / AUTOSCROLL_RAMP, 1);
+	if (edge < 0.5 && !(edge > 0.25 && speed > 1.5)) { // 离得较远时不会越来越快
+		*held = 0;
+		speed = 1;
+	}
+	return SDL_min(line * speed, viewport / 4) * SDL_max(edge, 0.1);
+}
+
+static bool autoscroll_axis(ScrollAxis *axis, bool enabled, float line, float point, double *held, double steps) {
+	float zone = SDL_max(line, AUTOSCROLL_EDGE), before = point, after = axis->viewport - point;
+	if (!enabled || before < 0 || after < 0) return false;
+	bool backward = before < zone, forward = !backward && after < zone;
+	if ((!backward && !forward) || !can_scroll(axis, true, backward ? -1 : 1)) return false;
+	if (!held) return true;
+	double distance = steps * get_autoscroll(line, 1 - (double)((backward ? before : after) / zone), axis->viewport, held);
+	jump_to(axis, axis->position + (backward ? -distance : distance));
+	return true;
+}
+
+static bool SDLCALL autoscroll(View *view, SDL_FPoint location, double *held, double steps) {
+	ScrollView *scroll = TO_VIEW(view, ScrollView);
+	SDL_FPoint point = view_convert_from_root(view, location);
+	point.x -= view->x;
+	point.y -= view->y;
+	if (point.x < 0 || point.y < 0 || point.x > view->width || point.y > view->height) return false;
+	bool scrolls = autoscroll_axis(&scroll->x, scroll->horizontal, scroll->line_scroll, point.x, held, steps);
+	scrolls |= autoscroll_axis(&scroll->y, scroll->vertical, scroll->line_scroll, point.y, held, steps);
+	if (!scrolls || !held) return scrolls;
+	scroll->ignore_momentum = true;
+	reset_samples(scroll);
+	show_bars(scroll, (double)SDL_GetTicksNS() / SDL_NS_PER_SECOND);
+	return true;
+}
+
 const ViewResponder scroll_view_responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
-	.hover = hover, .scroll_wheel = scroll_wheel, .hit_test = hit_test
+	.hover = hover, .scroll_wheel = scroll_wheel, .hit_test = hit_test, .autoscroll = autoscroll
 };
 
 // MARK: ---淡出---

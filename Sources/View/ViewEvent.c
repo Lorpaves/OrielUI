@@ -26,6 +26,7 @@ static struct {
 	Touch touch;       // touch.view 为响应的视图，没有时为 NULL
 	View *owner;       // 有手势的视图，没有时为 NULL
 	const View *root;
+	SDL_WindowID window;
 	bool active;
 	SDL_FPoint start;  // 按下的位置
 	Uint64 start_time;
@@ -38,6 +39,8 @@ static struct { const View *root, *target; SDL_FPoint location; bool held; } poi
 static const View *guarded;
 static const View *window_root; // 正在处理事件的最外层的视图，回调中销毁后为 NULL
 static View *scrolling_view;    // 正在响应触控板手势的视图，直到惯性结束
+static struct { SDL_WindowID id; View *root; } windows[8]; // 各个窗口最外层的视图
+static SDL_WindowID event_window; // 正在处理的事件属于哪个窗口
 
 void view_guard(View *view) {
 	guarded = view;
@@ -57,6 +60,10 @@ void view_forget_events(View *view) {
 	if (guarded == view) guarded = NULL;
 	if (window_root == view) window_root = NULL;
 	view_cancel_scroll(view);
+	view_forget_dragging(view);
+	for (size_t i = 0; i < SDL_arraysize(windows); i++) {
+		if (windows[i].root == view) windows[i].root = NULL;
+	}
 	while (view->gestures) view_remove_gesture(view, view->gestures);
 }
 
@@ -161,6 +168,7 @@ static void begin_touch(View *root, const Touch *touch) {
 	cancel_touch(); // 上一次没有收到松开
 	current.touch = *touch;
 	current.root = root;
+	current.window = event_window;
 	current.active = true;
 	current.moved = current.panning = false;
 	current.start = touch->location;
@@ -185,6 +193,45 @@ static void begin_touch(View *root, const Touch *touch) {
 static bool check_touch(void) {
 	if (current.active && ((current.touch.view && !is_inside(current.touch.view, current.root)) || (current.owner && !is_inside(current.owner, current.root)))) cancel_touch();
 	return current.active;
+}
+
+bool view_get_touch(Touch *touch, SDL_FPoint *start, const View **root, SDL_WindowID *window) {
+	if (!current.active) return false;
+	*touch = current.touch;
+	*start = current.start;
+	*root = current.root;
+	*window = current.window;
+	return true;
+}
+
+void view_cancel_touch(void) {
+	if (!current.active) return;
+	current.panning = false; // 手势自己开始的拖放，不需要再告诉它取消
+	end_touch(true);
+}
+
+View *view_find_window_root(SDL_WindowID window) {
+	for (size_t i = 0; i < SDL_arraysize(windows); i++) {
+		if (windows[i].root && windows[i].id == window) return windows[i].root;
+	}
+	return NULL;
+}
+
+// 记住窗口最外层的视图，系统的拖放不经过 SDL 的事件。
+static void track_window(View *root, SDL_Window *window) {
+	SDL_WindowID id = window ? SDL_GetWindowID(window) : 0;
+	event_window = id;
+	if (!id) return;
+	size_t index = SDL_arraysize(windows);
+	for (size_t i = 0; i < SDL_arraysize(windows); i++) {
+		if (windows[i].id == id) index = i;
+		else if (index == SDL_arraysize(windows) && !windows[i].root) index = i;
+	}
+	if (index == SDL_arraysize(windows) || (windows[index].id == id && windows[index].root == root)) return;
+	bool attached = windows[index].id == id;
+	windows[index].id = id;
+	windows[index].root = root;
+	if (!attached) view_attach_dragging(window);
 }
 
 static SDL_FPoint get_translation(void) {
@@ -283,21 +330,46 @@ static void move_hover(View *root) {
 }
 
 // MARK: ---指针的形状---
+static bool drag_cursor_shown; // 正在显示拖动时的指针
+
 // 只在需要改变时设置，不影响应用自己设置的指针。
 static void set_cursor(SDL_SystemCursor shape) {
 	static SDL_SystemCursor shown = SDL_SYSTEM_CURSOR_DEFAULT;
 	static SDL_Cursor *cursor;
-	if (shape == shown || !SDL_WasInit(SDL_INIT_VIDEO)) return;
+	if ((shape == shown && !drag_cursor_shown) || !SDL_WasInit(SDL_INIT_VIDEO)) return;
 	SDL_Cursor *created = SDL_CreateSystemCursor(shape);
 	if (!created) return;
 	SDL_SetCursor(created);
 	SDL_DestroyCursor(cursor);
 	cursor = created;
 	shown = shape;
+	drag_cursor_shown = false;
+}
+
+// 拖动时表示松开后会做什么。
+static void set_drag_cursor(DragOperation operation) {
+	static SDL_Cursor *cursors[3]; // 与程序同生命周期
+	if (!SDL_WasInit(SDL_INIT_VIDEO)) return;
+	int index = operation & DRAG_OPERATION_COPY ? 1 : operation & DRAG_OPERATION_LINK ? 2 : 0;
+	if (index && !cursors[index]) cursors[index] = system_drag_create_cursor(operation);
+	drag_cursor_shown = index && cursors[index];
+	if (drag_cursor_shown) {
+		SDL_SetCursor(cursors[index]);
+		return;
+	}
+#ifdef SDL_PLATFORM_APPLE
+	set_cursor(SDL_SYSTEM_CURSOR_DEFAULT);
+#else
+	set_cursor(operation ? SDL_SYSTEM_CURSOR_DEFAULT : SDL_SYSTEM_CURSOR_NOT_ALLOWED);
+#endif
 }
 
 // 由最里面设置了形状的视图决定。按住时为响应的视图。
 static void update_cursor(View *root) {
+	if (view_is_dragging()) {
+		set_drag_cursor(view_get_dragging_operation());
+		return;
+	}
 	View *view = current.active && current.touch.view ? current.touch.view : view_hit_test(root, pointer.location);
 	SDL_SystemCursor shape = SDL_SYSTEM_CURSOR_DEFAULT;
 	for (; view && !shape; view = view->parent) {
@@ -392,7 +464,10 @@ static void handle_motion(View *root, SDL_FPoint location, bool held, Uint64 tim
 	pointer.root = root;
 	pointer.location = location;
 	pointer.held = held;
-	if (held) {
+	if (view_is_dragging()) {
+		if (held) view_move_dragging(location);
+		else view_end_dragging(true); // 没有收到松开
+	} else if (held) {
 		move_touch(location, time);
 	} else {
 		cancel_touch(); // 没有收到松开
@@ -409,6 +484,14 @@ static void handle_button(View *root, const SDL_MouseButtonEvent *button, SDL_FP
 	};
 	pointer.root = root;
 	pointer.location = location;
+	if (view_is_dragging()) {
+		if (button->button != SDL_BUTTON_LEFT || pressed) return;
+		pointer.held = false;
+		view_move_dragging(location);
+		view_end_dragging(false);
+		if (window_root) update_cursor(root);
+		return;
+	}
 	if (button->button == SDL_BUTTON_RIGHT) {
 		handle_right_button(root, &touch, pressed);
 		return;
@@ -422,8 +505,20 @@ static void handle_button(View *root, const SDL_MouseButtonEvent *button, SDL_FP
 	else finish_touch(location, touch.timestamp); // 之后不能再使用 root，回调中可能已经销毁
 }
 
+// 拖动时按键只用来取消，或者改变操作。
+static bool handle_dragging_key(View *root, const SDL_Event *event) {
+	if ((event->type != SDL_EVENT_KEY_DOWN && event->type != SDL_EVENT_KEY_UP) || !view_is_dragging()) return false;
+	if (event->type == SDL_EVENT_KEY_DOWN && event->key.key == SDLK_ESCAPE) view_end_dragging(true);
+	else view_move_dragging(pointer.location);
+	if (window_root) update_cursor(root);
+	return true;
+}
+
 static bool handle_event(View *root, const SDL_Event *event) {
-	float unit = view_get_window_unit(SDL_GetWindowFromEvent(event));
+	SDL_Window *window = SDL_GetWindowFromEvent(event);
+	float unit = view_get_window_unit(window);
+	track_window(root, window);
+	if (handle_dragging_key(root, event)) return false;
 	ScrollGesture gesture;
 	if (scroll_gesture_from_event(event, &gesture)) {
 		gesture.x /= unit;
@@ -447,6 +542,7 @@ static bool handle_event(View *root, const SDL_Event *event) {
 			break;
 		case SDL_EVENT_WINDOW_RESIZED:
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
+			if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) view_end_dragging(true);
 			if (present_menu && view_find_modal(root)) {
 				present_menu(NULL, NULL, (SDL_FPoint){0}); // 关闭菜单
 				return true;
@@ -455,6 +551,10 @@ static bool handle_event(View *root, const SDL_Event *event) {
 			// fallthrough
 		case SDL_EVENT_WINDOW_FOCUS_GAINED: // 焦点框、液态玻璃的高光和透出的桌面随窗口激活显示
 			return view_get_first_responder(root) != NULL || follows_window_state(root);
+		case SDL_EVENT_DROP_POSITION:
+		case SDL_EVENT_DROP_FILE:
+		case SDL_EVENT_DROP_TEXT:
+		case SDL_EVENT_DROP_COMPLETE: view_handle_drop(root, &event->drop, (SDL_FPoint){event->drop.x / unit, event->drop.y / unit}); break;
 		case SDL_EVENT_SYSTEM_THEME_CHANGED: return true; // 动态颜色跟随系统的外观，液态玻璃跟随系统的色调
 		default: break;
 	}

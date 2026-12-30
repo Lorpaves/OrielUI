@@ -1,4 +1,5 @@
 #pragma once
+#include "Platform/SystemDrag.h"
 #include "View.h"
 
 // View.c、ViewLayout.c、ViewEvent.c、ViewDraw.c、Responder.c 和 Animation.c 共用的部分，其他文件不要使用。
@@ -36,6 +37,21 @@ void view_send_key(View *root, const SDL_KeyboardEvent *key);
 void view_send_text(View *root, const char *text);
 bool view_send_scroll(View *root, const ScrollGesture *gesture); // 返回是否有视图响应
 void view_send_marked_text(View *root, const char *text, int start, int length);
+// MARK: ---拖放---
+// 正在按住时返回 true。start 为按下的位置。
+bool view_get_touch(Touch *touch, SDL_FPoint *start, const View **root, SDL_WindowID *window);
+void view_cancel_touch(void);
+View *view_find_window_root(SDL_WindowID window); // 最近一次在这个窗口中处理事件的最外层的视图，已经销毁时为 NULL
+void view_attach_dragging(SDL_Window *window); // 接收从其他应用拖进来的内容
+bool view_is_dragging(void); // 从自己的视图中拖出，还没有松开
+DragOperation view_get_dragging_operation(void);
+void view_move_dragging(SDL_FPoint location);
+void view_end_dragging(bool cancelled);
+void view_forget_dragging(const View *view); // view 即将销毁
+void view_handle_drop(View *root, const SDL_DropEvent *event, SDL_FPoint location);
+bool view_update_dragging(const View *root, Uint64 now, Uint64 *next);
+bool view_draw_dragging(const View *root, ViewDrawContext *ctx); // 预览图，画在最上面
+
 bool view_draw_focus_ring(const View *view, ViewDrawContext *ctx);
 bool view_prepare_tree(View *view); // 依次调用 prepare_draw，返回是否有视图使用了动画
 // 生成 view 的绘制命令，origin 处画在左上角。之前需要 renderer_reset_list，之后需要 renderer_finish_list。

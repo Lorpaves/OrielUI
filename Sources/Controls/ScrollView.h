@@ -45,6 +45,7 @@ struct ScrollView {
 	// 那一边还有内容时，靠近边缘的这段距离逐渐变得透明，滚到头时逐渐恢复。默认为 0，不淡出。
 	// 只影响内容，不包括自己的背景和滚动条。停住的标题下面不淡出。
 	float edge_fade;
+	float line_scroll;         // 一行有多高，与 verticalLineScroll 相同，默认 10。拖放停在边缘时按它决定滚动的快慢，TableView 使用行高
 	// 决定松手后停在哪里，用来分页或对齐内容，与 scrollViewWillEndDragging:withVelocity:targetContentOffset: 相同。
 	// start 为开始滚动时的位置，velocity 为松手时每秒移动的距离，target 为按惯性会停下的位置。返回真正停下的位置。
 	// 没有设置时按系统的惯性滚动。鼠标滚轮在停止转动后调用。

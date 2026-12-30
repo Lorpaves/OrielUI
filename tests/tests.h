@@ -22,6 +22,7 @@
 #include "test_wide_color.h"
 #include "test_capture.h"
 #include "test_window_backdrop.h"
+#include "test_dragging.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -181,5 +182,10 @@ void test(){
 	test_capture_effects();
 	test_window_backdrop();
 	test_window_backdrop_pixels();
+	test_drag_local();
+	test_drag_preview();
+	test_drag_destroy();
+	test_drag_external();
+	test_drag_autoscroll();
 	test_color_capacity();
 }
