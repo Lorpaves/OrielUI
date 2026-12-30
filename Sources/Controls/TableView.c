@@ -490,7 +490,7 @@ static void SDLCALL prepare_draw(View *view) {
 		load(table);
 		update_content(table);
 	}
-	fill(table, true);
+	fill(table, view_is_drawing_to_screen());
 }
 
 // MARK: ---Layout---

@@ -733,10 +733,13 @@ static bool draw_border(const TextField *field, ViewDrawContext *ctx) {
 static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	TextField *field = TO_VIEW(view, TextField);
 	if (!draw_border(field, ctx)) return false;
-	SDL_Window *window = ctx->renderer->window;
-	field->window = window ? SDL_GetWindowID(window) : 0;
-	bool focused = view->is_first_responder && field->enabled, active = focused && is_window_active(field);
-	reveal_caret(field); // 宽度可能已经改变
+	bool on_screen = view_is_drawing_to_screen(); // 存成图片时不包括光标和选中的背景
+	if (on_screen) {
+		SDL_Window *window = ctx->renderer->window;
+		field->window = window ? SDL_GetWindowID(window) : 0;
+		reveal_caret(field); // 宽度可能已经改变
+	}
+	bool focused = on_screen && view->is_first_responder && field->enabled, active = focused && is_window_active(field);
 	TextLayout *layout = get_layout(field);
 	float origin = get_origin(field, layout), line_height = get_line_height(field);
 	float inner_height = view->height - view->padding.top - view->padding.bottom;

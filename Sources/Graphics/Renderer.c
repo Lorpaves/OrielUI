@@ -302,29 +302,11 @@ static TTF_TextEngine *create_text_engine(SDL_GPUDevice *device) {
 	return engine;
 }
 
-bool renderer_init(Renderer *renderer, SDL_Window *window) {
-	if (!window || !renderer) {
-		return SDL_SetError("Can not initialize renderer, window or renderer is NULL");
-	}
-
-	// 1. create gpu device
-	renderer->device = SDL_CreateGPUDevice(SHADER_FORMATS, GPU_DEBUG, NULL);
-	if (!renderer->device) {
-		return false;
-	}
-
-	// 2. bind the gpu deivce to the window
-	if (!SDL_ClaimWindowForGPUDevice(renderer->device, window)) {
-		goto fail;
-	}
-	renderer->window = window;
-
-	// 3. load shader and create gpu pipline
-	if (!load_pipelines(renderer->device, SDL_GetGPUSwapchainTextureFormat(renderer->device, window),
-			renderer->pipelines[0], NULL)) {
-		goto fail;
-	}
-	renderer->headroom = 1.0f;
+static bool create_shared(Renderer *r) {
+	RenderShared *shared = r->shared = SDL_calloc(1, sizeof *shared);
+	if (!shared) return false;
+	shared->format = r->window ? SDL_GetGPUSwapchainTextureFormat(r->device, r->window) : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+	if (!load_pipelines(r->device, shared->format, shared->pipelines[0], NULL)) return false;
 
 	SDL_GPUSamplerCreateInfo sampler = {
 		.min_filter = SDL_GPU_FILTER_LINEAR,
@@ -332,27 +314,59 @@ bool renderer_init(Renderer *renderer, SDL_Window *window) {
 		.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
 		.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
 	};
-	renderer->text_sampler = SDL_CreateGPUSampler(renderer->device, &sampler);
-	if (!renderer->text_sampler) goto fail;
+	shared->text_sampler = SDL_CreateGPUSampler(r->device, &sampler);
 	// 大图缩小显示时在各级 mipmap 之间插值，避免锯齿和闪烁。
 	sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
 	sampler.max_lod = 32.0f;
-	renderer->image_sampler = SDL_CreateGPUSampler(renderer->device, &sampler);
-	if (!renderer->image_sampler) goto fail;
+	shared->image_sampler = SDL_CreateGPUSampler(r->device, &sampler);
+	return shared->text_sampler && shared->image_sampler;
+}
 
-	if (!TTF_Init()) goto fail;
-	renderer->text_engine = create_text_engine(renderer->device);
-	if (!renderer->text_engine) {
-		TTF_Quit();
-		goto fail;
+static void destroy_shared(RenderShared *shared, SDL_GPUDevice *device) {
+	if (!shared) return;
+	if (shared->text_sampler) SDL_ReleaseGPUSampler(device, shared->text_sampler);
+	if (shared->image_sampler) SDL_ReleaseGPUSampler(device, shared->image_sampler);
+	SDL_GPUGraphicsPipeline *others[] = {
+		shared->present_pipeline, shared->glass_pipeline, shared->filter_pipeline,
+		shared->liquid_pipelines[0], shared->liquid_pipelines[1], shared->blend_pipelines[0], shared->blend_pipelines[1]
+	};
+	for (size_t i = 0; i < SDL_arraysize(others); i++) {
+		if (others[i]) SDL_ReleaseGPUGraphicsPipeline(device, others[i]);
 	}
+	for (int i = 0; i < 2 * DRAW_KIND_COUNT; i++) {
+		SDL_GPUGraphicsPipeline *pipeline = shared->pipelines[i / DRAW_KIND_COUNT][i % DRAW_KIND_COUNT];
+		if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+	}
+	SDL_free(shared);
+}
 
+// 每个 Renderer 各自的部分：字形和上传数据用的缓冲区。
+static bool init_own(Renderer *r) {
+	r->headroom = 1.0f;
+	if (!TTF_Init()) return false;
+	r->text_engine = create_text_engine(r->device);
+	if (!r->text_engine) {
+		TTF_Quit();
+		return false;
+	}
 	// 初始化和后续扩容共用同一条路径。
-	if (!ensure_capacity(renderer)) goto fail;
-	return true;
+	return ensure_capacity(r);
+}
 
-fail:
+bool renderer_init(Renderer *renderer, SDL_Window *window) {
+	if (!renderer) return SDL_SetError("Renderer is NULL");
+	renderer->device = SDL_CreateGPUDevice(SHADER_FORMATS, GPU_DEBUG, NULL);
+	bool ok = renderer->device && (!window || SDL_ClaimWindowForGPUDevice(renderer->device, window));
+	if (ok) renderer->window = window;
+	if (ok && create_shared(renderer) && init_own(renderer)) return true;
 	SDL_Log("Renderer init failed: %s", SDL_GetError());
+	renderer_deinit(renderer);
+	return false;
+}
+
+bool renderer_init_offscreen(Renderer *renderer, Renderer *owner) {
+	*renderer = (Renderer){.device = owner->device, .shared = owner->shared, .owner = owner};
+	if (init_own(renderer)) return true;
 	renderer_deinit(renderer);
 	return false;
 }
@@ -764,7 +778,7 @@ SDL_GPUTexture *renderer_acquire_target(Renderer *r, SDL_GPUTextureFormat format
 bool renderer_prepare_float_pipelines(Renderer *r) {
 	const DrawKind kinds[] = {DRAW_IMAGE, DRAW_IMAGE_ADD, DRAW_IMAGE_MASK};
 	for (int i = 0; i < 3; i++) {
-		SDL_GPUGraphicsPipeline **pipeline = &r->pipelines[1][kinds[i]];
+		SDL_GPUGraphicsPipeline **pipeline = &r->shared->pipelines[1][kinds[i]];
 		if (!*pipeline) *pipeline = load_pipeline(r->device, RENDER_FLOAT_FORMAT, kinds[i]);
 		if (!*pipeline) return false;
 	}
@@ -772,9 +786,9 @@ bool renderer_prepare_float_pipelines(Renderer *r) {
 }
 
 void renderer_prepare_filter_pipeline(Renderer *r) {
-	if (r->filter_pipeline || r->filter_missing) return;
-	r->filter_pipeline = make_ui_pipline(r->device, RENDER_FLOAT_FORMAT, VS_TEXT, FS_FILTER, 1, BLEND_OVER);
-	r->filter_missing = !r->filter_pipeline;
+	if (r->shared->filter_pipeline || r->shared->filter_missing) return;
+	r->shared->filter_pipeline = make_ui_pipline(r->device, RENDER_FLOAT_FORMAT, VS_TEXT, FS_FILTER, 1, BLEND_OVER);
+	r->shared->filter_missing = !r->shared->filter_pipeline;
 }
 
 static bool prepare_shadow(Renderer *r, GroupPage *page, const Blur *blur) {
@@ -785,9 +799,8 @@ static bool prepare_shadow(Renderer *r, GroupPage *page, const Blur *blur) {
 
 // 首次使用时创建，分别用于普通和 HDR 的输出格式。这个平台没有对应的着色器时返回 false。
 static bool load_optional(Renderer *r, SDL_GPUGraphicsPipeline *pipelines[2], bool *missing, ShaderName vertex, ShaderName fragment, Uint32 samplers) {
-	if (!r->device) return true; // 没有窗口，只生成命令
 	if (pipelines[0] || *missing) return !*missing;
-	const SDL_GPUTextureFormat formats[] = {SDL_GetGPUSwapchainTextureFormat(r->device, r->window), RENDER_FLOAT_FORMAT};
+	const SDL_GPUTextureFormat formats[] = {r->shared->format, RENDER_FLOAT_FORMAT};
 	for (int i = 0; i < 2 && !*missing; i++) {
 		pipelines[i] = make_ui_pipline(r->device, formats[i], vertex, fragment, samplers, BLEND_OVER);
 		*missing = !pipelines[i];
@@ -795,12 +808,13 @@ static bool load_optional(Renderer *r, SDL_GPUGraphicsPipeline *pipelines[2], bo
 	return !*missing;
 }
 
+// 没有 device 时只生成命令，不会真的画出来。
 bool renderer_supports_liquid(Renderer *r) {
-	return load_optional(r, r->liquid_pipelines, &r->liquid_missing, VS_TEXT, FS_LIQUID, 3);
+	return !r->device || load_optional(r, r->shared->liquid_pipelines, &r->shared->liquid_missing, VS_TEXT, FS_LIQUID, 3);
 }
 
 bool renderer_supports_blend(Renderer *r) {
-	return load_optional(r, r->blend_pipelines, &r->blend_missing, VS_GROUP, FS_BLEND, 2);
+	return !r->device || load_optional(r, r->shared->blend_pipelines, &r->shared->blend_missing, VS_GROUP, FS_BLEND, 2);
 }
 
 static bool prepare_glass(Renderer *r, GlassItem *glass) {
@@ -810,9 +824,9 @@ static bool prepare_glass(Renderer *r, GlassItem *glass) {
 		glass->texture = renderer_acquire_target(r, RENDER_FLOAT_FORMAT, glass->region.w, glass->region.h);
 		return glass->texture != NULL;
 	}
-	if (!r->glass_pipeline && !r->glass_missing) {
-		r->glass_pipeline = make_ui_pipline(r->device, RENDER_FLOAT_FORMAT, VS_GROUP, FS_GLASS, 1, BLEND_OVER);
-		r->glass_missing = !r->glass_pipeline;
+	if (!r->shared->glass_pipeline && !r->shared->glass_missing) {
+		r->shared->glass_pipeline = make_ui_pipline(r->device, RENDER_FLOAT_FORMAT, VS_GROUP, FS_GLASS, 1, BLEND_OVER);
+		r->shared->glass_missing = !r->shared->glass_pipeline;
 	}
 	const Blur *blur = &glass->blur;
 	int size = 1 << blur->levels, last = SDL_max(blur->levels, 1) + 2;
@@ -953,7 +967,7 @@ bool renderer_prepare_groups(Renderer *r, const RenderFrame *frame) {
 			page->width = (page->width + PAGE_STEP - 1) / PAGE_STEP * PAGE_STEP;
 			page->height = (page->height + PAGE_STEP - 1) / PAGE_STEP * PAGE_STEP;
 		}
-		page->texture = renderer_acquire_target(r, SDL_GetGPUSwapchainTextureFormat(r->device, r->window), page->width, page->height); // 与管线一致
+		page->texture = renderer_acquire_target(r, renderer_get_format(r), page->width, page->height); // 与管线一致
 		const Blur *blur = &r->list.groups[page->first - 1].shadow.blur;
 		page->result = page->texture;
 		bool filtered = r->list.groups[page->first - 1].filter;
@@ -969,9 +983,16 @@ bool renderer_prepare_groups(Renderer *r, const RenderFrame *frame) {
 	return true;
 }
 
+void renderer_release_textures(Renderer *r) {
+	release_unused_images(r, true);
+	release_unused_targets(r, true);
+}
+
 void renderer_deinit(Renderer *renderer) {
 	if (!renderer) return;
 
+	if (renderer->offscreen) renderer_deinit(renderer->offscreen);
+	SDL_free(renderer->offscreen);
 	frame_clock_destroy(renderer->clock);
 	clear_text_lines(&renderer->list);
 	SDL_free(renderer->list.lines);
@@ -1000,19 +1021,6 @@ void renderer_deinit(Renderer *renderer) {
 		SDL_ReleaseGPUTransferBuffer(device, renderer->transfer_buffer);
 	}
 
-	if (renderer->text_sampler) SDL_ReleaseGPUSampler(device, renderer->text_sampler);
-	if (renderer->image_sampler) SDL_ReleaseGPUSampler(device, renderer->image_sampler);
-	for (int i = 0; i < 2 * DRAW_KIND_COUNT; i++) {
-		SDL_GPUGraphicsPipeline *pipeline = renderer->pipelines[i / DRAW_KIND_COUNT][i % DRAW_KIND_COUNT];
-		if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
-	}
-	if (renderer->present_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, renderer->present_pipeline);
-	if (renderer->glass_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, renderer->glass_pipeline);
-	if (renderer->filter_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, renderer->filter_pipeline);
-	for (int i = 0; i < 2; i++) {
-		if (renderer->liquid_pipelines[i]) SDL_ReleaseGPUGraphicsPipeline(device, renderer->liquid_pipelines[i]);
-		if (renderer->blend_pipelines[i]) SDL_ReleaseGPUGraphicsPipeline(device, renderer->blend_pipelines[i]);
-	}
 	if (renderer->canvas) SDL_ReleaseGPUTexture(device, renderer->canvas);
 	if (renderer->text_buffer) SDL_ReleaseGPUBuffer(device, renderer->text_buffer);
 	if (renderer->clip_buffer) SDL_ReleaseGPUBuffer(device, renderer->clip_buffer);
@@ -1024,10 +1032,11 @@ void renderer_deinit(Renderer *renderer) {
 	if (renderer->shadow_buffer)
 		SDL_ReleaseGPUBuffer(device, renderer->shadow_buffer);
 
-	if (renderer->window)
-		SDL_ReleaseWindowFromGPUDevice(device, renderer->window);
-
-	if (device) SDL_DestroyGPUDevice(device);
+	if (!renderer->owner) { // 其余的由 owner 释放
+		destroy_shared(renderer->shared, device);
+		if (renderer->window) SDL_ReleaseWindowFromGPUDevice(device, renderer->window);
+		if (device) SDL_DestroyGPUDevice(device);
+	}
 
 	*renderer = (Renderer){0};
 }
@@ -1281,13 +1290,16 @@ void renderer_finish_list(Renderer *r, bool success) {
 }
 
 // 根据画面内容切换输出模式，并读取屏幕当前的亮度范围。
+#define MAX_HEADROOM 1e4f
+
 static bool update_output(Renderer *r) {
 	const SDL_GPUSwapchainComposition hdr = SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR;
-	bool deep_color = r->list.has_deep_color && SDL_WindowSupportsGPUSwapchainComposition(r->device, r->window, hdr);
+	// 图片总是可以使用浮点，窗口还要屏幕支持。
+	bool deep_color = r->list.has_deep_color && (!r->window || SDL_WindowSupportsGPUSwapchainComposition(r->device, r->window, hdr));
 	if (deep_color != r->deep_color) {
-		if (deep_color && !r->present_pipeline && !load_pipelines(r->device, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
-				r->pipelines[1], &r->present_pipeline)) return false;
-		if (!SDL_SetGPUSwapchainParameters(r->device, r->window,
+		if (deep_color && !r->shared->present_pipeline && !load_pipelines(r->device, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+				r->shared->pipelines[1], &r->shared->present_pipeline)) return false;
+		if (r->window && !SDL_SetGPUSwapchainParameters(r->device, r->window,
 				deep_color ? hdr : SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC)) return false;
 		r->deep_color = deep_color;
 		r->groups_dirty = true;
@@ -1296,8 +1308,8 @@ static bool update_output(Renderer *r) {
 		r->canvas = NULL;
 	}
 
-	float headroom = 1.0f;
-	if (deep_color) {
+	float headroom = r->window ? 1.0f : MAX_HEADROOM; // 图片保留原来的亮度
+	if (deep_color && r->window) {
 		headroom = SDL_GetFloatProperty(SDL_GetWindowProperties(r->window), SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f);
 		headroom = SDL_max(headroom, 1.0f);
 	}
@@ -1309,9 +1321,9 @@ static bool update_output(Renderer *r) {
 }
 
 SDL_GPUTexture *renderer_get_canvas(Renderer *r, const RenderFrame *frame) {
-	if (!r->deep_color && !r->list.glass_count) return frame->swapchain;
+	if (!r->window || (!r->deep_color && !r->list.glass_count)) return frame->swapchain; // 自己创建的纹理可以直接读取
 	int width = frame->viewport.w, height = frame->viewport.h;
-	SDL_GPUTextureFormat format = r->deep_color ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : SDL_GetGPUSwapchainTextureFormat(r->device, r->window);
+	SDL_GPUTextureFormat format = renderer_get_format(r);
 	if (r->canvas && r->canvas_format == format && r->canvas_width == width && r->canvas_height == height) return r->canvas;
 	if (r->canvas) SDL_ReleaseGPUTexture(r->device, r->canvas);
 	r->canvas = SDL_CreateGPUTexture(r->device, &(SDL_GPUTextureCreateInfo){
@@ -1328,7 +1340,7 @@ SDL_GPUTexture *renderer_get_canvas(Renderer *r, const RenderFrame *frame) {
 }
 
 bool renderer_present(Renderer *r, RenderFrame *frame) {
-	if (!r->deep_color && !r->list.glass_count) return true;
+	if (!r->window || (!r->deep_color && !r->list.glass_count)) return true;
 	if (!r->deep_color) {
 		SDL_GPUBlitRegion source = {.texture = r->canvas, .w = (Uint32)frame->viewport.w, .h = (Uint32)frame->viewport.h}, target = source;
 		target.texture = frame->swapchain;
@@ -1336,10 +1348,10 @@ bool renderer_present(Renderer *r, RenderFrame *frame) {
 		return true;
 	}
 	if (!renderer_begin_pass(frame, frame->swapchain, frame->viewport, 0, (SDL_FColor){0, 0, 0, 1})) return false;
-	SDL_BindGPUGraphicsPipeline(frame->pass, r->present_pipeline);
+	SDL_BindGPUGraphicsPipeline(frame->pass, r->shared->present_pipeline);
 	SDL_BindGPUVertexStorageBuffers(frame->pass, 0, &r->text_buffer, 1);
 	SDL_BindGPUFragmentStorageBuffers(frame->pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
-	SDL_BindGPUFragmentSamplers(frame->pass, 0, &(SDL_GPUTextureSamplerBinding){r->canvas, r->text_sampler}, 1);
+	SDL_BindGPUFragmentSamplers(frame->pass, 0, &(SDL_GPUTextureSamplerBinding){r->canvas, r->shared->text_sampler}, 1);
 	SDL_DrawGPUPrimitives(frame->pass, 3, 1, 0, 0);
 	renderer_end_pass(frame);
 	return true;
@@ -1377,19 +1389,39 @@ Uint64 renderer_wait_frame(Renderer *r, Uint64 next_update) {
 }
 
 float renderer_get_scale(const Renderer *r) {
-	float scale = r->window ? SDL_GetWindowDisplayScale(r->window) : 1;
+	float scale = r->window ? SDL_GetWindowDisplayScale(r->window) : r->output_scale;
 	return scale > 0 ? scale : 1;
+}
+
+bool renderer_get_output_size(const Renderer *r, int *width, int *height) {
+	if (r->window) return SDL_GetWindowSizeInPixels(r->window, width, height);
+	*width = r->output_width;
+	*height = r->output_height;
+	return *width > 0 && *height > 0;
+}
+
+SDL_GPUTextureFormat renderer_get_format(const Renderer *r) {
+	return r->deep_color ? RENDER_FLOAT_FORMAT : r->shared->format;
+}
+
+// 取得要画到的纹理。没有时 texture 为 NULL，如窗口最小化。
+static bool acquire_output(Renderer *r, SDL_GPUCommandBuffer *cmd, SDL_GPUTexture **texture, Uint32 *width, Uint32 *height) {
+	if (r->window) return SDL_WaitAndAcquireGPUSwapchainTexture(cmd, r->window, texture, width, height);
+	*texture = r->output;
+	*width = (Uint32)r->output_width;
+	*height = (Uint32)r->output_height;
+	return true;
 }
 
 bool renderer_begin_frame(Renderer *r, RenderFrame *frame) {
 	if (!frame) return SDL_SetError("Missing frame");
 	*frame = (RenderFrame){0};
-	if (!r || !r->device || !r->window) return SDL_SetError("Renderer not initialized");
+	if (!r || !r->device || (!r->window && !r->output)) return SDL_SetError("Renderer not initialized or has no window");
 	// 用布局的逻辑宽高计算 NDC，GPU 自动映射到交换链的实际像素。
-	int w, h;
-	if (!SDL_GetWindowSize(r->window, &w, &h)) return false;
+	int w = r->output_width, h = r->output_height;
+	if (r->window && !SDL_GetWindowSize(r->window, &w, &h)) return false;
 	if (w <= 0 || h <= 0) return true;
-	float density = SDL_GetWindowPixelDensity(r->window), unit = density > 0 ? renderer_get_scale(r) / density : 1;
+	float density = r->window ? SDL_GetWindowPixelDensity(r->window) : 1, unit = density > 0 ? renderer_get_scale(r) / density : 1;
 	if ((r->view_count && !r->views) || (r->shadow_count && !r->shadows))
 		return SDL_SetError("Missing UI instance data");
 	if (!ensure_capacity(r) || !update_output(r)) return false;
@@ -1417,7 +1449,7 @@ bool renderer_begin_frame(Renderer *r, RenderFrame *frame) {
 	if (!cmd) return false;
 	SDL_GPUTexture *texture = NULL;
 	Uint32 pixel_w, pixel_h;
-	if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, r->window, &texture, &pixel_w, &pixel_h)) {
+	if (!acquire_output(r, cmd, &texture, &pixel_w, &pixel_h)) {
 		SDL_CancelGPUCommandBuffer(cmd);
 		return false;
 	}

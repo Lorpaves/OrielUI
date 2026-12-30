@@ -315,6 +315,24 @@ static inline void view_request_update(Uint64 *next, Uint64 time) {
 	if (time < *next) *next = time;
 }
 
+// MARK: ---存成图片---
+// 把 view 连同子视图重新画成一张图片，与 NSView 的 cacheDisplayInRect:toBitmapImageRep: 相同。不需要正在显示，也不影响窗口中的画面。
+// scale 为每个逻辑单位的像素数，如 2 为高分屏的清晰度，0 表示与窗口相同。用完后用 SDL_DestroySurface 释放，失败时返回 NULL。
+//
+//	SDL_Surface *surface = view_cache_display(card, renderer, 2);
+//	IMG_SavePNG(surface, "card.png");
+//
+// 只包括 view 的范围，没有内容的地方是透明的；有阴影时，圆角外面会留下一点阴影。view 自己的 hidden、opacity、transform 和 blend_mode 不起作用，子视图的照常。
+// 不包括焦点框和输入框的光标。毛玻璃只能透出 view 里面的内容。有 HDR 或广色域的内容时为浮点图片，可以直接用于 Image。
+// 与 view_draw 相同，之前需要布局：没有添加到窗口中的视图先调用一次 view_layout。
+// 需要等待显卡画完，不适合每帧调用，也不能在 draw_content 等绘制的途中调用。边长最大为 16384 像素。
+SDL_Surface *view_cache_display(View *view, Renderer *renderer, float scale);
+// 只画其中的一部分，或者比 view 大，如包括阴影。rect 与 view 的 x、y 使用同一坐标。
+SDL_Surface *view_cache_display_in_rect(View *view, SDL_FRect rect, Renderer *renderer, float scale);
+// 正在画到窗口，还是存成图片，与 NSGraphicsContext 的 currentContextDrawingToScreen 相同。
+// 在自定义视图的 prepare_draw 和 draw_content 中使用：存成图片时不要改变视图的状态，也不要画光标等临时的内容。
+bool view_is_drawing_to_screen(void);
+
 bool view_prepare_draw(View *root, Renderer *renderer);
 bool view_redraw(Renderer *renderer);
 

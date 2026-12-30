@@ -56,7 +56,7 @@ bool blur_draw_step(const Blur *blur, Renderer *r, RenderFrame *frame, SDL_GPUTe
 	for (int i = 0; i < (taps ? blur->tap_count : 1); i++) {
 		SDL_FRect moved = whole;
 		if (taps) *(vertical ? &moved.y : &moved.x) += taps[i];
-		renderer_draw_quad(r, frame, r->pipelines[1][DRAW_IMAGE_ADD], source, blur->first_vertex + (taps ? 6 + (Uint32)i * 6 : 0), moved, 0);
+		renderer_draw_quad(r, frame, r->shared->pipelines[1][DRAW_IMAGE_ADD], source, blur->first_vertex + (taps ? 6 + (Uint32)i * 6 : 0), moved, 0);
 	}
 	renderer_end_pass(frame);
 	return true;

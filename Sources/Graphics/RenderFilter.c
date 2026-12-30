@@ -53,8 +53,8 @@ bool filter_render(Renderer *r, RenderFrame *frame, const GroupPage *page) {
 	SDL_memcpy(uniform.rows, filter->effect.matrix, sizeof uniform.rows);
 	SDL_PushGPUFragmentUniformData(frame->cmd, 1, &uniform, sizeof uniform);
 	// 只模糊，或者这个平台没有 fs_filter 时，颜色不变。
-	bool recolors = r->filter_pipeline && filter_changes_color(&filter->effect);
-	renderer_draw_quad(r, frame, recolors ? r->filter_pipeline : r->pipelines[1][DRAW_IMAGE], source, filter->first_vertex,
+	bool recolors = r->shared->filter_pipeline && filter_changes_color(&filter->effect);
+	renderer_draw_quad(r, frame, recolors ? r->shared->filter_pipeline : r->shared->pipelines[1][DRAW_IMAGE], source, filter->first_vertex,
 		(SDL_FRect){0, 0, (float)page->width, (float)page->height}, 0);
 	renderer_end_pass(frame);
 	return true;

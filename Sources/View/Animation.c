@@ -375,7 +375,6 @@ static struct {
 	Transaction *completed;
 	Uint64 now; // 最近一次 view_update 的时间
 	bool implicit; // 正在绘制的树中，有视图设置了 animation
-	bool animated; // 正在绘制的树中，有视图使用了动画
 } state;
 
 static Transaction *create_transaction(Animation animation) {
@@ -1008,8 +1007,7 @@ static bool commit_tree(View *view, Animation inherited, bool resized, bool pare
 }
 
 bool animation_commit(View *root, bool animated) {
-	state.animated = animated;
-	if (!state.animated) return state.completed != NULL; // displayed 由 view_prepare_draw 设置
+	if (!animated) return state.completed != NULL; // displayed 由 view_prepare_draw 设置
 	const ViewAnimator *animator = root->internal.animator;
 	// 调整窗口大小时，设置了 animation 的视图直接跟随。
 	bool resized = animator && animator->tracked &&
@@ -1109,9 +1107,9 @@ static void present_view(View *view, SDL_FPoint shift) {
 	for (View *child = view->first_child; child; child = child->next_sibling) present_view(child, (SDL_FPoint){0});
 }
 
-void animation_present(View *root) {
+void animation_present(View *root, bool animated) {
 	color_clear_temporary();
-	if (state.animated) present_view(root, (SDL_FPoint){0});
+	if (animated) present_view(root, (SDL_FPoint){0});
 }
 
 static void restore_view(View *view) {
@@ -1137,8 +1135,8 @@ static void restore_view(View *view) {
 	for (View *child = view->first_child; child; child = child->next_sibling) restore_view(child);
 }
 
-void animation_restore(View *root) {
-	if (state.animated) restore_view(root);
+void animation_restore(View *root, bool animated) {
+	if (animated) restore_view(root);
 }
 
 SDL_FPoint animation_get_shift(const View *view) {

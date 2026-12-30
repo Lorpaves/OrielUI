@@ -339,7 +339,7 @@ bool SDLCALL view_draws_nearby(const View *view, SDL_FRect *bounds) {
 
 // 计算自己连同子视图画出的范围，坐标与 view 的 x、y 相同，宽度小于 0 表示什么也没有。
 static SDL_FRect measure_bounds(View *view) {
-	view_update_displayed(view);
+	if (view_is_drawing_to_screen()) view_update_displayed(view); // 存成图片不算显示过
 	const ViewClass *view_class = view_get_class(view);
 	SDL_FRect bounds = {view->x, view->y, view->width, view->height};
 	if (view_class->draw_content) {
@@ -433,7 +433,7 @@ static SDL_Rect get_pixel_rect(const View *view, const ViewDrawContext *ctx, flo
 // region 的四个角在窗口中的位置，0–1。
 static void get_window_corners(const ViewDrawContext *ctx, SDL_Rect region, SDL_FPoint corners[4]) {
 	int width = 1, height = 1;
-	if (ctx->renderer->window) SDL_GetWindowSizeInPixels(ctx->renderer->window, &width, &height);
+	renderer_get_output_size(ctx->renderer, &width, &height);
 	for (int i = 0; i < 4; i++) {
 		SDL_FPoint pixel = to_window(ctx, (SDL_FPoint){
 			(float)(region.x + (i & 1 ? region.w : 0)) / ctx->scale, (float)(region.y + (i & 2 ? region.h : 0)) / ctx->scale
@@ -443,7 +443,8 @@ static void get_window_corners(const ViewDrawContext *ctx, SDL_Rect region, SDL_
 }
 
 static bool is_window_active(const ViewDrawContext *ctx) {
-	SDL_Window *window = ctx->renderer->window;
+	const Renderer *renderer = ctx->renderer;
+	SDL_Window *window = renderer->owner ? renderer->owner->window : renderer->window; // 存成图片时与窗口中的样子相同
 	return !window || SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS;
 }
 
@@ -1045,33 +1046,38 @@ static void update_text_input(Renderer *renderer) {
 }
 
 // 返回是否有视图使用了动画。
-static bool prepare_tree(View *view) {
+bool view_prepare_tree(View *view) {
 	const ViewClass *view_class = view_get_class(view);
 	if (view_class->prepare_draw) view_class->prepare_draw(view);
 	bool animated = view->internal.animator || view->animation.type;
-	for (View *child = view->first_child; child; child = child->next_sibling) animated |= prepare_tree(child);
+	for (View *child = view->first_child; child; child = child->next_sibling) animated |= view_prepare_tree(child);
 	return animated;
+}
+
+bool view_build_list(View *view, Renderer *renderer, SDL_FPoint origin, bool dark) {
+	ViewDrawContext ctx = {
+		.renderer = renderer, .scale = renderer_get_scale(renderer), .opacity = 1.0f,
+		.offset_x = -origin.x, .offset_y = -origin.y,
+		.clip = {0, 0, 1 << 24, 1 << 24}, // 提交时再与实际窗口求交
+		.dark = dark
+	};
+	ctx.limit = ctx.clip;
+	ctx.to_window.x.x = ctx.to_window.y.y = ctx.scale;
+	int width, height;
+	if (renderer_get_output_size(renderer, &width, &height)) ctx.limit = (SDL_Rect){0, 0, width, height};
+	measure_bounds(view);
+	return ctx.scale > 0 && view_draw_tree(view, &ctx);
 }
 
 bool view_prepare_draw(View *root, Renderer *renderer) {
 	if (!root || !renderer) return SDL_SetError("Missing root view or renderer");
-	ViewDrawContext ctx = {
-		.renderer = renderer,
-		.scale = renderer->window ? renderer_get_scale(renderer) : 1.0f,
-		.opacity = 1.0f,
-		.clip = {0, 0, 1 << 24, 1 << 24}, // 提交时再与实际窗口求交
-		.dark = view_is_dark(root)
-	};
-	ctx.limit = ctx.clip;
-	ctx.to_window.x.x = ctx.to_window.y.y = ctx.scale;
-	if (renderer->window) SDL_GetWindowSizeInPixels(renderer->window, &ctx.limit.w, &ctx.limit.h);
 	renderer_reset_list(renderer);
 	renderer->text_input.wanted = false;
-	renderer->animating = animation_commit(root, prepare_tree(root));
-	animation_present(root);
-	measure_bounds(root);
-	bool ok = ctx.scale > 0 && view_draw_tree(root, &ctx);
-	animation_restore(root);
+	bool animated = view_prepare_tree(root);
+	renderer->animating = animation_commit(root, animated);
+	animation_present(root, animated);
+	bool ok = view_build_list(root, renderer, (SDL_FPoint){0}, view_is_dark(root));
+	animation_restore(root, animated);
 	renderer->animating |= view_needs_hover_update(root); // 内容移到了指针下面，在 view_update 中更新
 	renderer_finish_list(renderer, ok);
 	update_text_input(renderer);

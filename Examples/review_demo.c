@@ -1,6 +1,7 @@
 #include "review_demo.h"
 #include "Platform/SystemGlass.h"
 #include "Foundation/math.h"
+#include <SDL3_image/SDL_image.h>
 
 enum {
 	STAGE_WIDTH = 440, STAGE_HEIGHT = 420, SLOWDOWN = 10,
@@ -15,6 +16,7 @@ typedef struct ReviewPage {
 } ReviewPage;
 
 struct ReviewDemo {
+	Renderer *renderer;
 	View *root, column, header, title_box, stage, footer;
 	Label title, action, expected;
 	Button previous, next, controls[MAX_CONTROLS];
@@ -1532,6 +1534,131 @@ static void create_wide(ReviewDemo *review) {
 	show_headroom(review);
 }
 
+// MARK: ---存成图片---
+enum { CARD_WIDTH = 210, CARD_HEIGHT = 140, BALL_SIZE = 28 };
+
+// 灰白相间的格子，用来看出哪里是透明的。
+static void add_checkerboard(ReviewDemo *review, SDL_FRect frame) {
+	View *board = add_box(review, frame, 0, (SDL_Color){255, 255, 255, 255});
+	board->clip_to_bounds = true;
+	const float size = 14;
+	for (int y = 0; (float)y * size < frame.h; y++) {
+		for (int x = y % 2; (float)x * size < frame.w; x += 2) {
+			add_box(review, (SDL_FRect){frame.x + (float)x * size, frame.y + (float)y * size, SDL_min(size, frame.w - (float)x * size), SDL_min(size, frame.h - (float)y * size)}, 0, (SDL_Color){205, 208, 214, 255});
+		}
+	}
+}
+
+static void show_photo(ReviewDemo *review, int index, SDL_Surface *surface) {
+	if (!surface) {
+		SDL_snprintf(review->info_text, sizeof review->info_text, "失败：%s", SDL_GetError());
+		update_info(review);
+		return;
+	}
+	SDL_DestroySurface(review->images[index].surface);
+	review->images[index].surface = surface;
+}
+
+static Image *add_photo(ReviewDemo *review, SDL_FRect frame) {
+	Image *image = &review->images[review->image_count++];
+	image_init(image, NULL);
+	set_size(&image->base, frame.w, frame.h);
+	place(review, &review->stage, &image->base, frame.x, frame.y);
+	return image;
+}
+
+static void take_photo(ReviewDemo *review) {
+	Uint64 start = SDL_GetTicksNS();
+	SDL_Surface *surface = view_cache_display(&review->boxes[0], review->renderer, 0);
+	double time = (double)(SDL_GetTicksNS() - start) / 1e6;
+	if (surface) {
+		SDL_snprintf(review->info_text, sizeof review->info_text, "%d × %d 像素，用了 %.1f 毫秒", surface->w, surface->h, time);
+		update_info(review);
+	}
+	show_photo(review, 0, surface);
+}
+
+static void SDLCALL click_photo(Button *button) {
+	take_photo(button->userdata);
+	view_set_needs_display(&button->base);
+}
+
+static void SDLCALL move_ball(Button *button) {
+	ReviewDemo *review = button->userdata;
+	View *ball = &review->boxes[1];
+	review->changed = !review->changed;
+	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(1.5f));
+	ball->transform.translation.x = review->changed ? CARD_WIDTH - BALL_SIZE - 24 : 0;
+	animation_end();
+}
+
+// 放在程序旁边，也就是 build 目录中。
+static void SDLCALL save_photo(Button *button) {
+	ReviewDemo *review = button->userdata;
+	View *card = &review->boxes[0];
+	const float margin = 24; // 包括阴影
+	SDL_FRect rect = {card->x - margin, card->y - margin, card->width + margin * 2, card->height + margin * 2};
+	SDL_Surface *surface = view_cache_display_in_rect(card, rect, review->renderer, 4);
+	char path[1024];
+	const char *folder = SDL_GetBasePath();
+	SDL_snprintf(path, sizeof path, "%ssnapshot.png", folder ? folder : "");
+	bool saved = surface && IMG_SavePNG(surface, path);
+	SDL_snprintf(review->info_text, sizeof review->info_text, saved ? "已存成 build/snapshot.png，4 倍，包括阴影" : "失败：%s", SDL_GetError());
+	if (saved) SDL_Log("已存成 %s", path);
+	SDL_DestroySurface(surface);
+	update_info(review);
+}
+
+static void create_snapshot(ReviewDemo *review) {
+	static const Gradient sky = {.end = {1, 1}, .stop_count = 2, .stops = {{.color = {64, 120, 255, 255}}, {.color = {255, 90, 160, 255}}}};
+	View *card = add_box(review, (SDL_FRect){0, 24, CARD_WIDTH, CARD_HEIGHT}, 28, (SDL_Color){0});
+	card->background = background_gradient(&sky);
+	card->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 14, .offset_y = 5, .opacity = 0.35f};
+	card->axis = AXIS_VERTICAL;
+	card->spacing = 10;
+	card->alignment_x = 0;
+	card->padding = (EdgeInset){.left = 12, .right = 12};
+	View *ball = &review->boxes[review->box_count++];
+	view_init(ball);
+	set_size(ball, BALL_SIZE, BALL_SIZE);
+	ball->corner_radius = (CornerRadii){BALL_SIZE / 2.0f, BALL_SIZE / 2.0f, BALL_SIZE / 2.0f, BALL_SIZE / 2.0f};
+	ball->background = background_color((SDL_Color){255, 255, 255, 255});
+	view_add_subview(card, ball);
+	view_add_subview(card, &create_text(review, "正在播放的动画 🎬", 18, (SDL_Color){255, 255, 255, 255})->base);
+	add_caption(review, "窗口中的卡片", 0, 0);
+
+	add_caption(review, "存成的图片，格子是透明的地方", 230, 0);
+	add_checkerboard(review, (SDL_FRect){230, 24, CARD_WIDTH, CARD_HEIGHT});
+	add_photo(review, (SDL_FRect){230, 24, CARD_WIDTH, CARD_HEIGHT});
+	add_info(review, 0, 184);
+
+	// 只用来存成图片，从来没有添加到窗口中。
+	View badge;
+	Label text;
+	view_init(&badge);
+	badge.background = background_color((SDL_Color){30, 34, 60, 255});
+	badge.corner_radius = (CornerRadii){6, 6, 6, 6};
+	badge.padding = (EdgeInset){3, 3, 6, 6};
+	label_init(&text, "清晰 Aa");
+	label_set_font(&text, 12, FONT_WEIGHT_BOLD);
+	text.text_color = (SDL_Color){255, 255, 255, 255};
+	view_add_subview(&badge, &text.base);
+	view_layout(&badge);
+	float width = 205, height = width * badge.height / badge.width;
+	add_caption(review, "没有放进窗口的视图：1 倍", 0, 220);
+	add_photo(review, (SDL_FRect){0, 244, width, height});
+	add_caption(review, "同一个视图：8 倍", 230, 220);
+	add_photo(review, (SDL_FRect){230, 244, width, height});
+	show_photo(review, 1, view_cache_display(&badge, review->renderer, 1));
+	show_photo(review, 2, view_cache_display(&badge, review->renderer, 8));
+	view_destroy(&badge);
+
+	add_control(review, "拍照", click_photo);
+	add_control(review, "移动小球", move_ball);
+	add_control(review, "存成文件", save_photo);
+	SDL_strlcpy(review->info_text, "点“拍照”", sizeof review->info_text);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -1569,7 +1696,9 @@ static const ReviewPage pages[] = {
 	{"corner", "连续圆角", "操作：点“半径”放大到圆弧和直边相接的地方，再点“曲线”单独看一种。",
 		"应看到：灰色的边缘（我们的）离红线（系统）很近，蓝线（普通圆弧）偏得更远。下面三个为实际大小，很难分辨。", create_corner},
 	{"wide", "广色域和 HDR", "操作：把窗口放在支持 P3 的屏幕上看（MacBook 自带的都支持），再点“底色”。",
-		"应看到：每块颜色里有一个颜色稍淡的字，底色换成 sRGB 后消失。图片右边比窗口里的白色更亮。", create_wide}
+		"应看到：每块颜色里有一个颜色稍淡的字，底色换成 sRGB 后消失。图片右边比窗口里的白色更亮。", create_wide},
+	{"snapshot", "存成图片", "操作：点“移动小球”，趁小球还在动时点“拍照”，可以连着点。",
+		"应看到：右边立即出现小球当时的样子，左边的动画不停顿。圆角外面能看到格子。8 倍的文字边缘清晰。", create_snapshot}
 };
 
 static void destroy_paths(ReviewDemo *review) {
@@ -1612,12 +1741,13 @@ static void SDLCALL show_next(Button *button) {
 	show_page(review, review->page + 1);
 }
 
-ReviewDemo *review_create(View *root, const char *name, bool *layout_dirty) {
+ReviewDemo *review_create(View *root, Renderer *renderer, const char *name, bool *layout_dirty) {
 	ReviewDemo *review = SDL_calloc(1, sizeof *review);
 	if (!review) return NULL;
 	current = review;
 	review->layout_dirty = layout_dirty;
 	review->root = root;
+	review->renderer = renderer;
 	review->info_color = color_create_dynamic((SDL_Color){60, 66, 80, 255}, (SDL_Color){175, 182, 196, 255});
 	root->background = background_color(color_create_dynamic((SDL_Color){217, 228, 244, 255}, COLOR_WINDOW_BACKGROUND));
 	root->alignment_y = 0;

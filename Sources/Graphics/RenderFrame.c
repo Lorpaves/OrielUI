@@ -35,7 +35,7 @@ void renderer_draw_quad(Renderer *r, const RenderFrame *frame, SDL_GPUGraphicsPi
 	SDL_BindGPUGraphicsPipeline(frame->pass, pipeline);
 	SDL_BindGPUVertexStorageBuffers(frame->pass, 0, &r->text_buffer, 1);
 	SDL_BindGPUFragmentStorageBuffers(frame->pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
-	SDL_BindGPUFragmentSamplers(frame->pass, 0, &(SDL_GPUTextureSamplerBinding){texture, r->text_sampler}, 1);
+	SDL_BindGPUFragmentSamplers(frame->pass, 0, &(SDL_GPUTextureSamplerBinding){texture, r->shared->text_sampler}, 1);
 	SDL_DrawGPUPrimitives(frame->pass, 6, 1, 0, 0);
 }
 
@@ -47,7 +47,7 @@ static bool render_shadow(Renderer *r, RenderFrame *frame, const GroupPage *page
 	SDL_FRect whole = {0, 0, (float)region.w, (float)region.h};
 	// 从全白开始，只保留有内容的部分，内容的颜色就不会影响阴影。
 	if (!renderer_begin_pass(frame, page->steps[0], region, 1, (SDL_FColor){1, 1, 1, 1})) return false;
-	renderer_draw_quad(r, frame, r->pipelines[1][DRAW_IMAGE_MASK], page->texture, blur->first_vertex, whole, 0);
+	renderer_draw_quad(r, frame, r->shared->pipelines[1][DRAW_IMAGE_MASK], page->texture, blur->first_vertex, whole, 0);
 	renderer_end_pass(frame);
 	SDL_GPUTexture *source = blur_shrink(blur, r, frame, page->steps, page->width, page->height);
 	return source && blur_render(blur, r, frame, source, page->steps, page->width, page->height);
@@ -62,10 +62,10 @@ typedef struct {
 static bool render_glass_step(Renderer *r, RenderFrame *frame, SDL_GPUTexture *source, SDL_GPUTexture *target, SDL_Rect region, GlassUniform uniform) {
 	if (!renderer_begin_pass(frame, target, region, 1, (SDL_FColor){0})) return false;
 	SDL_PushGPUFragmentUniformData(frame->cmd, 0, &uniform, sizeof uniform);
-	SDL_BindGPUGraphicsPipeline(frame->pass, r->glass_pipeline);
+	SDL_BindGPUGraphicsPipeline(frame->pass, r->shared->glass_pipeline);
 	SDL_BindGPUVertexStorageBuffers(frame->pass, 0, &r->text_buffer, 1);
 	SDL_BindGPUFragmentStorageBuffers(frame->pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
-	SDL_BindGPUFragmentSamplers(frame->pass, 0, &(SDL_GPUTextureSamplerBinding){source, r->text_sampler}, 1);
+	SDL_BindGPUFragmentSamplers(frame->pass, 0, &(SDL_GPUTextureSamplerBinding){source, r->shared->text_sampler}, 1);
 	SDL_DrawGPUPrimitives(frame->pass, 3, 1, 0, 0);
 	renderer_end_pass(frame);
 	return true;
@@ -85,7 +85,7 @@ static bool capture_glass(Renderer *r, RenderFrame *frame, const GlassItem *glas
 	get_glass_size(glass, &width, &height);
 	SDL_FRect inside = {(float)blur->margin * ratio, (float)blur->margin * ratio, (float)glass->region.w * ratio, (float)glass->region.h * ratio};
 	if (!renderer_begin_pass(frame, target, (SDL_Rect){0, 0, (int)((float)width * ratio), (int)((float)height * ratio)}, 1, (SDL_FColor){0})) return false;
-	renderer_draw_quad(r, frame, r->pipelines[1][DRAW_IMAGE], canvas, glass->first_vertex, inside, 0);
+	renderer_draw_quad(r, frame, r->shared->pipelines[1][DRAW_IMAGE], canvas, glass->first_vertex, inside, 0);
 	// 再加上所在的组中已经画好的部分，从外到里。中间有旋转或缩放时，外面的组坐标不同，不包括它们。
 	Uint32 chain[32];
 	int count = 0;
@@ -99,7 +99,7 @@ static bool capture_glass(Renderer *r, RenderFrame *frame, const GlassItem *glas
 		const RenderGroup *group = &r->list.groups[chain[--count] - 1];
 		if (!group->page) continue;
 		const GroupPage *page = &r->pages[group->page - 1];
-		renderer_draw_quad(r, frame, r->pipelines[1][DRAW_IMAGE], page->texture, blur->first_vertex, (SDL_FRect){
+		renderer_draw_quad(r, frame, r->shared->pipelines[1][DRAW_IMAGE], page->texture, blur->first_vertex, (SDL_FRect){
 			inside.x + (float)(group->region.x - group->page_x - glass->region.x) * ratio,
 			inside.y + (float)(group->region.y - group->page_y - glass->region.y) * ratio,
 			(float)page->width * ratio, (float)page->height * ratio
@@ -145,11 +145,11 @@ static void draw_liquid(Renderer *r, const RenderFrame *frame, const GlassItem *
 	SDL_PushGPUVertexUniformData(frame->cmd, 0, &screen, sizeof screen);
 	SDL_PushGPUFragmentUniformData(frame->cmd, 0, &uniform, sizeof uniform);
 	SDL_PushGPUFragmentUniformData(frame->cmd, 1, &glass->liquid, sizeof glass->liquid);
-	SDL_BindGPUGraphicsPipeline(frame->pass, r->liquid_pipelines[r->deep_color]);
+	SDL_BindGPUGraphicsPipeline(frame->pass, r->shared->liquid_pipelines[r->deep_color]);
 	SDL_BindGPUVertexStorageBuffers(frame->pass, 0, &r->text_buffer, 1);
 	SDL_BindGPUFragmentStorageBuffers(frame->pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
 	SDL_BindGPUFragmentSamplers(frame->pass, 0, (SDL_GPUTextureSamplerBinding[]){
-		{glass->sharp, r->text_sampler}, {glass->steps[SDL_max(glass->blur.levels, 1) + 1], r->text_sampler}, {glass->frost_steps[1], r->text_sampler}
+		{glass->sharp, r->shared->text_sampler}, {glass->steps[SDL_max(glass->blur.levels, 1) + 1], r->shared->text_sampler}, {glass->frost_steps[1], r->shared->text_sampler}
 	}, 3);
 	SDL_DrawGPUPrimitives(frame->pass, 6, 1, 0, 0);
 }
@@ -164,23 +164,23 @@ static bool render_glass(Renderer *r, RenderFrame *frame, const GlassItem *glass
 	SDL_GPUTexture *source = blur_shrink(blur, r, frame, glass->steps, width, height);
 	SDL_Rect region = {0, 0, width >> blur->levels, height >> blur->levels};
 	SDL_GPUTexture *converted = glass->steps[SDL_max(blur->levels, 1) + 3];
-	if (source && r->glass_pipeline) {
+	if (source && r->shared->glass_pipeline) {
 		if (!render_glass_step(r, frame, source, converted, region, (GlassUniform){.prepares = 1})) return false;
 		source = converted;
 	}
 	SDL_GPUTexture *blurred = source ? blur_render(blur, r, frame, source, glass->steps, width, height) : NULL;
 	if (!blurred) return false;
-	if (r->glass_pipeline) return render_glass_step(r, frame, blurred, glass->texture, region, (GlassUniform){
+	if (r->shared->glass_pipeline) return render_glass_step(r, frame, blurred, glass->texture, region, (GlassUniform){
 		color_to_p3(glass->tint), glass->saturation, glass->darkest, glass->brightest, r->deep_color ? -1 : 0
 	});
 	// 没有 fs_glass 时不改变饱和度，只盖上颜色。边缘是半透明的，重复画几次就接近不透明，颜色不变。
 	const SDL_FRect whole = {0, 0, (float)region.w, (float)region.h};
 	if (!renderer_begin_pass(frame, converted, region, 1, (SDL_FColor){0})) return false;
-	for (int i = 0; i < 10; i++) renderer_draw_quad(r, frame, r->pipelines[1][DRAW_IMAGE], blurred, blur->first_vertex, whole, 0);
+	for (int i = 0; i < 10; i++) renderer_draw_quad(r, frame, r->shared->pipelines[1][DRAW_IMAGE], blurred, blur->first_vertex, whole, 0);
 	renderer_end_pass(frame);
 	const SDL_FColor *tint = &glass->tint;
 	if (!renderer_begin_pass(frame, glass->texture, region, 1, (SDL_FColor){tint->r, tint->g, tint->b, 1})) return false;
-	renderer_draw_quad(r, frame, r->pipelines[1][DRAW_IMAGE], converted, glass->first_vertex + 12, whole, 0);
+	renderer_draw_quad(r, frame, r->shared->pipelines[1][DRAW_IMAGE], converted, glass->first_vertex + 12, whole, 0);
 	renderer_end_pass(frame);
 	return true;
 }
@@ -203,7 +203,7 @@ static void draw_glass(Renderer *r, const RenderFrame *frame, const DrawCommand 
 			(float)(glass->region.x - blur->margin), (float)(glass->region.y - blur->margin),
 			(float)((glass->region.w + blur->margin * 2 + size - 1) / size * size), (float)((glass->region.h + blur->margin * 2 + size - 1) / size * size)
 		};
-		renderer_draw_quad(r, frame, r->pipelines[r->deep_color][DRAW_IMAGE], glass->texture, glass->first_vertex + 6, whole, command->mask);
+		renderer_draw_quad(r, frame, r->shared->pipelines[r->deep_color][DRAW_IMAGE], glass->texture, glass->first_vertex + 6, whole, command->mask);
 	}
 }
 
@@ -218,7 +218,7 @@ static void draw_group_shadow(Renderer *r, const RenderFrame *frame, const Rende
 	clip.y -= frame->region.y;
 	SDL_SetGPUScissor(frame->pass, &clip);
 	SDL_FRect whole = {(float)(target.x - group->page_x), (float)(target.y - group->page_y), (float)page->width, (float)page->height};
-	renderer_draw_quad(r, frame, r->pipelines[r->deep_color][DRAW_IMAGE], page->shadow, group->shadow.first_vertex, whole, batch->mask);
+	renderer_draw_quad(r, frame, r->shared->pipelines[r->deep_color][DRAW_IMAGE], page->shadow, group->shadow.first_vertex, whole, batch->mask);
 }
 
 // 与着色器中的 BlendUniform 对应。
@@ -264,7 +264,7 @@ static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch)
 	SDL_PushGPUFragmentUniformData(cmd, 0, &uniform, sizeof uniform);
 
 	SDL_GPUBuffer *buffer = r->text_buffer;
-	SDL_GPUTextureSamplerBinding texture = {batch.texture, r->text_sampler};
+	SDL_GPUTextureSamplerBinding texture = {batch.texture, r->shared->text_sampler};
 	Uint32 vertices = batch.count, instances = 1;
 	if (batch.kind == DRAW_VIEW || batch.kind == DRAW_VIEW_ADD || batch.kind == DRAW_SHADOW || batch.kind == DRAW_INNER_SHADOW) {
 		// 每个批次的 instance_id 从 0 开始，Metal 通过 first_instance 定位到对应数组。
@@ -272,7 +272,7 @@ static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch)
 		vertices = 6;
 		instances = batch.count;
 	} else if (batch.kind == DRAW_IMAGE || batch.kind == DRAW_IMAGE_ADD || batch.kind == DRAW_IMAGE_MASK) {
-		texture.sampler = r->image_sampler;
+		texture.sampler = r->shared->image_sampler;
 	} else if (group) {
 		texture.texture = r->pages[group->page - 1].result;
 		vertices = group->transformed ? group->vertex_count : 3;
@@ -280,14 +280,14 @@ static void draw_batch(Renderer *r, const RenderFrame *frame, DrawCommand batch)
 	DrawKind kind = batch.kind;
 	if (group && group->transformed) {
 		kind = DRAW_IMAGE; // 旋转和缩放后需要过滤，与普通图片相同
-		texture.sampler = r->image_sampler;
+		texture.sampler = r->shared->image_sampler;
 	}
-	SDL_GPUGraphicsPipeline *pipeline = r->pipelines[r->deep_color][kind];
+	SDL_GPUGraphicsPipeline *pipeline = r->shared->pipelines[r->deep_color][kind];
 	SDL_GPUTextureSamplerBinding backdrop = {0};
 	if (group && group->blend_mode && group->backdrop) {
 		const GlassItem *behind = &r->list.glasses[group->backdrop - 1];
-		pipeline = r->blend_pipelines[r->deep_color];
-		backdrop = (SDL_GPUTextureSamplerBinding){behind->texture, r->text_sampler};
+		pipeline = r->shared->blend_pipelines[r->deep_color];
+		backdrop = (SDL_GPUTextureSamplerBinding){behind->texture, r->shared->text_sampler};
 		BlendUniform blend = {.origin = {(float)behind->region.x, (float)behind->region.y}, .mode = (float)group->blend_mode};
 		SDL_PushGPUFragmentUniformData(cmd, 1, &blend, sizeof blend);
 	}
@@ -372,12 +372,12 @@ static bool draw_mixed(Renderer *r, RenderFrame *frame, SDL_GPUTexture *target, 
 	return true;
 }
 
-static bool draw_frame(Renderer *r, RenderFrame *frame) {
+bool renderer_draw_list(Renderer *r, RenderFrame *frame) {
 	bool from_list = r->views == r->list.views && r->shadows == r->list.shadows &&
 		r->view_count == r->list.view_count && r->shadow_count == r->list.shadow_count;
 	if (from_list && !draw_groups(r, frame)) return false;
 
-	const SDL_FColor clear = {0.78f, 0.84f, 0.92f, 1.0f};
+	const SDL_FColor clear = r->window ? (SDL_FColor){0.78f, 0.84f, 0.92f, 1.0f} : (SDL_FColor){0}; // 图片没有画到的地方是透明的
 	SDL_GPUTexture *canvas = renderer_get_canvas(r, frame);
 	if (!canvas || !renderer_begin_pass(frame, canvas, frame->viewport, 0, clear)) return false;
 	if (from_list) {
@@ -400,6 +400,6 @@ bool renderer_draw_frame(Renderer *r) {
 	RenderFrame frame;
 	if (!renderer_begin_frame(r, &frame)) return false;
 	if (!frame.cmd) return true;
-	bool ok = draw_frame(r, &frame);
+	bool ok = renderer_draw_list(r, &frame);
 	return renderer_end_frame(r, &frame, ok);
 }

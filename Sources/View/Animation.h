@@ -99,8 +99,8 @@ const Gradient *animation_get_gradients(const View *view, const Gradient *gradie
 // 绘制时使用，正在使用动画的视图填写现在的滤镜并返回 true。个数和种类不同的滤镜也能互相变化。
 bool animation_get_filter(const View *view, FilterEffect *effect);
 bool animation_commit(View *root, bool animated); // 绘制前比较布局的变化，返回是否还有动画。animated 为树中是否有视图使用了动画
-void animation_present(View *root); // 换成当前显示的值，绘制后用 animation_restore 换回来
-void animation_restore(View *root);
+void animation_present(View *root, bool animated); // 换成当前显示的值，绘制后用 animation_restore 换回来。animated 与 animation_commit 相同
+void animation_restore(View *root, bool animated);
 bool animation_update(View *view, Uint64 now, Uint64 *next);
 bool animation_run_completions(void);
 // 动画途中 view 显示的样子，没有动画时返回 view。只包括位置、大小和变换，保存在 shown。

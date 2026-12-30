@@ -1666,7 +1666,7 @@ int render_demo(DemoMode mode, const char *argument) {
 		glass = create_glass(&root, &layout_dirty);
 		if (!glass) goto done;
 	} else if (mode == DEMO_REVIEW) {
-		review = review_create(&root, argument, &layout_dirty);
+		review = review_create(&root, r, argument, &layout_dirty);
 		if (!review) goto done;
 	} else if (mode == DEMO_FORM) {
 		form = create_form(&root, &layout_dirty);

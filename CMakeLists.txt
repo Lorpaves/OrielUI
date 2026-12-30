@@ -34,6 +34,7 @@ add_library(
 	Sources/Graphics/ImageSlices.c
 	Sources/Graphics/Material.c
 	Sources/Graphics/Path.c
+	Sources/Graphics/RenderCapture.c
 	Sources/Graphics/RenderFilter.c
 	Sources/Graphics/RenderFrame.c
 	Sources/Graphics/Renderer.c
@@ -45,6 +46,7 @@ add_library(
 	Sources/View/PathDraw.c
 	Sources/View/TextDraw.c
 	Sources/View/View.c
+	Sources/View/ViewCapture.c
 	Sources/View/ViewDraw.c
 	Sources/View/ViewEvent.c
 	Sources/View/ViewLayout.c

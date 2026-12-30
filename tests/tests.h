@@ -20,6 +20,7 @@
 #include "test_filter.h"
 #include "test_transform.h"
 #include "test_wide_color.h"
+#include "test_capture.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -173,5 +174,9 @@ void test(){
 	test_display_p3();
 	test_wide_drawing();
 	test_wide_image();
+	test_capture_pixels();
+	test_capture_state();
+	test_capture_table();
+	test_capture_effects();
 	test_color_capacity();
 }

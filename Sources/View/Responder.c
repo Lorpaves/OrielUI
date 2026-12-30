@@ -135,7 +135,7 @@ void view_send_marked_text(View *root, const char *text, int start, int length) 
 
 // MARK: ---焦点框---
 bool view_draw_focus_ring(const View *view, ViewDrawContext *ctx) {
-	if (!view->is_first_responder || !view->shows_focus_ring) return true;
+	if (!view->is_first_responder || !view->shows_focus_ring || !view_is_drawing_to_screen()) return true;
 	// 窗口没有激活时按键不会送到这里，不显示焦点框。
 	SDL_Window *window = ctx->renderer->window;
 	if (window && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) return true;

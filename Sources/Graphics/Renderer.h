@@ -191,10 +191,9 @@ typedef struct RenderList {
 	Uint32 view_capacity, shadow_capacity, command_capacity;
 } RenderList;
 
-typedef struct Renderer {
-	SDL_GPUDevice *device;
-	SDL_Window *window;
-
+// 编译好的着色器和取样方式，只需要一份，存成图片时共用。
+typedef struct RenderShared {
+	SDL_GPUTextureFormat format; // 普通的输出格式。有 HDR 或广色域的内容时为浮点
 	// 渲染管线，按 DrawKind 排列。第二组输出到浮点画布，首次需要时才创建。
 	SDL_GPUGraphicsPipeline *pipelines[2][DRAW_KIND_COUNT];
 	SDL_GPUGraphicsPipeline *present_pipeline;
@@ -206,6 +205,22 @@ typedef struct Renderer {
 	bool liquid_missing; // 没有这个平台的 fs_liquid，改用毛玻璃
 	bool glass_missing; // 没有这个平台的 fs_glass，只盖上颜色，不改变饱和度
 	bool filter_missing; // 没有这个平台的 fs_filter，滤镜只能模糊，不改变颜色
+	SDL_GPUSampler *text_sampler;
+	SDL_GPUSampler *image_sampler;
+} RenderShared;
+
+typedef struct Renderer {
+	SDL_GPUDevice *device;
+	SDL_Window *window;
+
+	struct RenderShared *shared;  // 由第一个 Renderer 持有
+	struct Renderer *offscreen;   // 存成图片时使用，见 RenderCapture.c
+	struct Renderer *owner;       // offscreen 属于哪一个 Renderer，不是 offscreen 时为 NULL
+
+	// 没有窗口时画到 output，由 RenderCapture.c 填写。
+	SDL_GPUTexture *output;
+	int output_width, output_height; // 像素
+	float output_scale;              // 每个逻辑单位的像素数
 
 	// 画面中有 HDR、16 位图片或广色域的颜色时，先画到浮点画布，再转换为线性亮度输出。
 	// 画布仍使用 sRGB 曲线，所以混合效果与普通模式一致，只是数值可以超出 0–1。
@@ -215,8 +230,6 @@ typedef struct Renderer {
 	int canvas_width, canvas_height;
 	float headroom; // 屏幕当前能显示的最大亮度是普通白色的多少倍，随环境和系统亮度变化
 
-	SDL_GPUSampler *text_sampler;
-	SDL_GPUSampler *image_sampler;
 	TTF_TextEngine *text_engine;
 	TTF_TextEngine *blend_engine; // 粗细变化的途中使用，结束后连同其中的字形一起释放
 	bool blending;                // 这一帧用到了 blend_engine
@@ -275,6 +288,7 @@ typedef struct Renderer {
 } Renderer;
 
 Renderer *renderer_create(void);
+// window 为 NULL 时没有窗口，只能用 view_cache_display 画成图片，如在命令行中生成图片。需要先 SDL_Init(SDL_INIT_VIDEO)。
 bool renderer_init(Renderer *renderer, SDL_Window *window);
 void renderer_deinit(Renderer *renderer);
 void renderer_destory(Renderer *renderer);
@@ -349,8 +363,10 @@ typedef struct RenderFrame {
 	SDL_FPoint unit;   // 当前通道每个像素对应的逻辑尺寸
 } RenderFrame;
 
-// 每个逻辑单位对应多少物理像素，即系统的缩放比例。
+// 每个逻辑单位对应多少物理像素，即系统的缩放比例，或者图片的倍数。
 float renderer_get_scale(const Renderer *renderer);
+// 窗口或图片的大小，单位为物理像素。都没有时返回 false。
+bool renderer_get_output_size(const Renderer *renderer, int *width, int *height);
 // 等到屏幕的下一次刷新，返回这次刷新的时间（SDL_GetTicksNS 的时间轴）。
 // 在主循环开头、读取输入之前调用，画面才能紧跟输入。返回值可以直接传给 view_update。
 // next_update 为 view_update 给出的时间，在此之前没有输入时会一直休眠，不占用 CPU。传入 0 表示不休眠。

@@ -533,6 +533,7 @@ static void test_scroll_bounce(void) {
 	assert(send_gesture(root, SCROLL_PHASE_WHEEL, 10, -120, 8.0) && scroll_view_get_offset(&scroll).y == 480);
 	assert(send_gesture(root, SCROLL_PHASE_WHEEL, 10, 9999, 9.0) && scroll_view_get_offset(&scroll).y == 600);
 	assert(!send_gesture(root, SCROLL_PHASE_WHEEL, 10, 10, 9.1) && scroll.y.stretch == 0);
+	view_destroy(root);
 	printf("PASS: %s\n", __func__);
 }
 
@@ -627,6 +628,7 @@ static void test_scroll_nested(void) {
 	assert(outer.y.position == 40 && inner.y.position == 50);
 	// 不在视图上时不响应。
 	assert(!send_gesture(root, SCROLL_PHASE_WHEEL, 500, 10, 7.0));
+	view_destroy(&outer.base);
 	printf("PASS: %s\n", __func__);
 }
 
@@ -841,6 +843,7 @@ static void test_scroll_bar(void) {
 	send_mouse(root, SDL_EVENT_MOUSE_BUTTON_DOWN, 100, 300);
 	assert(!scroll.y.dragging && !scroll.y.animating && scroll.y.position == 0);
 	renderer_deinit(&r);
+	view_destroy(root);
 	printf("PASS: %s\n", __func__);
 }
 

@@ -866,7 +866,7 @@ static void SDLCALL prepare_draw(View *view) {
 		load(grid, get_container(grid));
 		update_content(grid);
 	}
-	fill(grid, true);
+	fill(grid, view_is_drawing_to_screen());
 }
 
 // MARK: ---布局---

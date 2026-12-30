@@ -37,6 +37,9 @@ void view_send_text(View *root, const char *text);
 bool view_send_scroll(View *root, const ScrollGesture *gesture); // 返回是否有视图响应
 void view_send_marked_text(View *root, const char *text, int start, int length);
 bool view_draw_focus_ring(const View *view, ViewDrawContext *ctx);
+bool view_prepare_tree(View *view); // 依次调用 prepare_draw，返回是否有视图使用了动画
+// 生成 view 的绘制命令，origin 处画在左上角。之前需要 renderer_reset_list，之后需要 renderer_finish_list。
+bool view_build_list(View *view, Renderer *renderer, SDL_FPoint origin, bool dark);
 
 // 更新 displayed，父视图需要先更新。隐藏时视为没有显示过，再次显示时直接出现在新的位置。
 void view_update_displayed(View *view);

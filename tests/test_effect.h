@@ -518,9 +518,9 @@ static void test_glass_button(void) {
 	view_update(&root, now += SDL_NS_PER_SECOND / 60, &next);
 	view_update(&root, now += SDL_NS_PER_SECOND / 2, &next);
 	animation_commit(&root, true);
-	animation_present(&root);
+	animation_present(&root, true);
 	Uint8 middle = button.label.text_color.r, tint = button.shown_glass.tint_color.a;
-	animation_restore(&root);
+	animation_restore(&root, true);
 	assert(ok && middle > 60 && middle < 150 && tint > 100 && tint < 155 && button.label.text_color.r == 255);
 	button.content_tint_color = (SDL_Color){1, 2, 3, 255}; // 自己指定
 	ok = view_prepare_draw(&root, &r);
