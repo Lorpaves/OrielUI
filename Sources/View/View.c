@@ -10,14 +10,14 @@ const ViewClass *view_get_class(const View *view) {
 }
 
 ViewClass view_class_inherit(const ViewClass *superclass) {
-	ViewClass result = *superclass;
-	result.superclass = superclass;
-	return result;
+    ViewClass result = *superclass;
+    result.superclass = superclass;
+    return result;
 }
 
 bool view_is_kind_of(const View *view, const ViewClass *view_class) {
-	const ViewClass *current = view->view_class;
-	while (current && current != view_class) current = current->superclass;
+    const ViewClass *current = view->view_class;
+    while (current && current != view_class) current = current->superclass;
 	return current != NULL;
 }
 

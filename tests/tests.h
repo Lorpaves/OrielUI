@@ -17,6 +17,7 @@
 #include "test_view_class.h"
 #include "test_math.h"
 #include "test_mask.h"
+#include "test_filter.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -159,4 +160,7 @@ void test(){
 	test_edge_fade_headers();
 	test_mask_animation();
 	test_mask_bounds();
+	test_filter_matrix();
+	test_filter_draw();
+	test_filter_animation();
 }

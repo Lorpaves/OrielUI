@@ -9,6 +9,10 @@ bool view_has_transform(const View *view);
 void view_get_rotation(const View *view, float *cosine, float *sine);
 SDL_FPoint view_to_parent_delta(const View *view, SDL_FPoint delta); // 与 view_to_local_delta 相反
 
+// content_filters 和 blur_radius 合在一起的效果。
+bool view_has_filters(const View *view);
+FilterEffect view_get_filter_effect(const View *view, bool dark);
+
 // MARK: ---事件---
 bool view_take_needs_display(void); // 是否调用过 view_set_needs_display，并重新开始记录
 bool view_is_tracking_touch(void);  // 正在处理按下，这时不滚动

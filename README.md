@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter
 ```
 
 ## 目录
@@ -65,7 +65,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `ViewLayout` | 计算大小和位置 |
 | `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。第一响应者、按键、文字和 Tab 切换 |
 | `ViewEvent` | 把鼠标的按下、移动、松开、悬停和滚动交给对应的视图，识别手势 |
-| `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪、按渐变淡出，以及跳过屏幕以外的视图 |
+| `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪、按渐变淡出、滤镜，以及跳过屏幕以外的视图 |
 | `ViewInternal.h` | 只供以上几个文件和 `Animation` 使用 |
 | `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同 |
 | `ImageDraw` | 在视图中画一张图片，由 `Image`、`Shape` 和富文本共用 |
@@ -78,6 +78,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- |
 | `Renderer` | 窗口、GPU 资源和绘制命令 |
 | `RenderFrame` | 把一帧的绘制命令提交给 GPU，包括阴影、毛玻璃和液态玻璃 |
+| `Filter` | 滤镜，把一组滤镜合成一次模糊和一个颜色矩阵。只有计算，不使用 GPU |
+| `RenderFilter` | 用 GPU 处理画完的一组内容，只认识模糊和颜色矩阵，不知道有哪些滤镜 |
+| `Blur` | 模糊，由阴影、毛玻璃和滤镜共用 |
+| `RendererInternal.h` | 只供 `Renderer`、`RenderFrame`、`RenderFilter` 和 `Blur` 使用 |
 | `Background` | 视图的背景：纯色、渐变、毛玻璃或液态玻璃 |
 | `Gradient` | 线性、径向和角向渐变，用于视图的背景和遮罩、`Shape` 和文字 |
 | `Material`、`Glass` | 毛玻璃的材质和液态玻璃的样式，数值与 macOS 一致 |

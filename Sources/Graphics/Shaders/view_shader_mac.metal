@@ -663,3 +663,24 @@ fragment float4 fs_blend(
 	alpha = saturate(max(alpha, max(needed.r, max(needed.g, needed.b))));
 	return float4(back.rgb + change / alpha, alpha);
 }
+
+struct FilterUniform {
+	float4 rows[3]; // 依次为结果的红、绿、蓝，每行为原来的红、绿、蓝各占多少，以及增加的数值
+	float opacity;
+	float _pad[3];
+};
+
+// 滤镜。image 为画完的内容，可能已经模糊过，为预乘 Alpha。
+fragment float4 fs_filter(
+	TextOut in [[stage_in]],
+	constant FilterUniform &effect [[buffer(1)]],
+	texture2d<float> image [[texture(0)]],
+	sampler image_sampler [[sampler(0)]]
+) {
+	float4 color = image.sample(image_sampler, in.uv);
+	if (color.a > 0.0) color.rgb /= color.a;
+	float brightest = max(1.0, max(color.r, max(color.g, color.b))); // HDR 的内容可以超过 1
+	float4 source = float4(color.rgb, 1.0);
+	color.rgb = clamp(float3(dot(effect.rows[0], source), dot(effect.rows[1], source), dot(effect.rows[2], source)), 0.0, brightest);
+	return float4(color.rgb, color.a * effect.opacity);
+}

@@ -26,12 +26,15 @@ add_library(
 	Sources/Text/FontFile.c
 	Sources/Text/LineBreak.c
 	Sources/Text/TextLayout.c
+	Sources/Graphics/Blur.c
+	Sources/Graphics/Filter.c
 	Sources/Graphics/Glass.c
 	Sources/Graphics/Gradient.c
 	Sources/Graphics/ImageLoader.c
 	Sources/Graphics/ImageSlices.c
 	Sources/Graphics/Material.c
 	Sources/Graphics/Path.c
+	Sources/Graphics/RenderFilter.c
 	Sources/Graphics/RenderFrame.c
 	Sources/Graphics/Renderer.c
 	Sources/Graphics/SystemColor.c

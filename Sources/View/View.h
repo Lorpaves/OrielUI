@@ -5,6 +5,7 @@
 #include "Animation.h"
 #include "Graphics/Background.h"
 #include "Graphics/BlendMode.h"
+#include "Graphics/Filter.h"
 #include "Responder.h"
 #include "Graphics/SystemColor.h"
 #include "ViewClass.h"
@@ -159,6 +160,13 @@ typedef struct View {
 	// 借用，start 和 end 相对于视图的大小。超出视图的部分不显示，阴影按淡出之后的样子，淡出的地方仍然响应点击。
 	// 每一个都需要先画到离屏纹理，不要在列表的每一行中使用。滚动到边缘时淡出使用 ScrollView 的 edge_fade。
 	const Gradient *mask_gradient;
+	// 滤镜，如模糊和变灰，处理整个视图画完之后的样子，与 NSView 的 contentFilters 相同，用法见 Filter.h。
+	// 之后再按 clip_to_bounds、clip_path 和 mask_gradient 裁剪，所以打开 clip_to_bounds 时（Image 默认打开）模糊不会超出视图。
+	// 阴影按处理之后的样子，不影响点击。需要多画几次，不要在列表的每一行中使用。
+	FilterList content_filters;
+	// 模糊整个视图，标准差，逻辑单位，默认为 0。相当于在 content_filters 中加上 FILTER_BLUR，可以同时使用。
+	// 只模糊后面的画面时使用 background_material。
+	float blur_radius;
 	// 以中心为原点旋转和缩放，包括全部子视图。只影响显示，不影响布局。
 	float rotation;         // 顺时针角度
 	float scale_x, scale_y; // view_init 默认设为 1，负数为镜像

@@ -1,4 +1,5 @@
 #pragma once
+#include "Graphics/Filter.h"
 #include "Graphics/Glass.h"
 #include "Graphics/Gradient.h"
 #include <SDL3/SDL.h>
@@ -12,7 +13,7 @@
 //	view_add_subview(card, detail);                   // 按 transition 出现
 //	animation_end();                                  // }
 //
-// 能变化的有位置、大小、背景的颜色和渐变、mask_gradient、圆角、透明度、旋转、缩放、阴影、边框、文字颜色、字号、粗细和图片，
+// 能变化的有位置、大小、背景的颜色和渐变、mask_gradient、滤镜、圆角、透明度、旋转、缩放、阴影、边框、文字颜色、字号、粗细和图片，
 // 包括重新 view_layout 后其他视图随之改变的位置和大小。背景可以在渐变和纯色之间变化，图片切换时淡入淡出。视图中的值立即变为最终的值，变化的只是显示。
 typedef struct View View;
 typedef struct ViewAnimator ViewAnimator;
@@ -95,6 +96,8 @@ const Gradient *animation_get_gradients(const View *view, const Gradient *gradie
 
 // MARK: ---Internal---
 // 以下由 View 调用。
+// 绘制时使用，正在使用动画的视图填写现在的滤镜并返回 true。个数和种类不同的滤镜也能互相变化。
+bool animation_get_filter(const View *view, FilterEffect *effect);
 bool animation_commit(View *root, bool animated); // 绘制前比较布局的变化，返回是否还有动画。animated 为树中是否有视图使用了动画
 void animation_present(View *root); // 换成当前显示的值，绘制后用 animation_restore 换回来
 void animation_restore(View *root);

@@ -1,5 +1,7 @@
 #pragma once
 #include "BlendMode.h"
+#include "Blur.h"
+#include "Filter.h"
 #include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_video.h>
 #include <SDL3_ttf/SDL_ttf.h>
@@ -60,17 +62,6 @@ typedef enum {
 	DRAW_BACKDROP, DRAW_GLASS
 } DrawKind;
 
-enum { BLUR_MAX_TAPS = 13, BLUR_MAX_LEVELS = 8, BLUR_MAX_STEPS = BLUR_MAX_LEVELS + 4 };
-
-// 模糊分为几步：每次缩小一半，再横向、纵向各模糊一次。范围大时，缩小后再模糊快得多。
-typedef struct {
-	int margin;             // 四周需要留出的像素
-	int levels;             // 缩小几次
-	int tap_count;          // 每个方向取样几次
-	float taps[BLUR_MAX_TAPS]; // 每次取样的距离，单位为缩小后的像素
-	Uint32 first_vertex;    // 几个边长为 1 的方形，先是不变的颜色，再是每次取样所占的比例
-} Blur;
-
 // 按内容形状的阴影：取出组中内容的形状，模糊后画在内容下面。用 render_list_set_shadow 填写。
 typedef struct {
 	bool enabled;
@@ -79,6 +70,14 @@ typedef struct {
 	Uint32 first_vertex;    // 边长为 1 的方形，颜色为阴影的颜色
 	float radius;           // 物理像素，相同的可以一起模糊
 } GroupShadow;
+
+// 组画完之后，先整张处理一遍再叠加。用 render_list_set_filter 填写。
+typedef struct {
+	FilterEffect effect;
+	bool blurs;
+	Blur blur;
+	Uint32 first_vertex; // 边长为 1 的方形
+} LayerFilter;
 
 enum { LIQUID_MAX_SHAPES = 8 };
 
@@ -135,6 +134,7 @@ typedef struct {
 	SDL_Rect bounds;         // 组内全部绘制的范围，单位为物理像素
 	SDL_Rect region;         // 纹理实际覆盖的范围，即 bounds 在窗口内的部分。有阴影时四周多出 blur.margin
 	GroupShadow shadow;
+	Uint32 filter;           // 第几个滤镜，从 1 开始，0 表示没有。不能同时有 shadow
 	// 由 Renderer 填写，画在第几张 GroupPage 的什么位置。不需要绘制时 page 为 0，否则从 1 开始。
 	Uint32 page, next_in_page;
 	int page_x, page_y;
@@ -150,6 +150,7 @@ typedef struct {
 	int width, height;
 	int x, y, row_height;   // 正在排列的一行
 	SDL_GPUTexture *texture; // 由 Renderer 持有
+	SDL_GPUTexture *result;  // 按滤镜处理之后的内容，没有滤镜时就是 texture
 	SDL_GPUTexture *steps[BLUR_MAX_LEVELS + 3], *shadow; // 模糊的各个步骤，shadow 为最后的结果
 } GroupPage;
 
@@ -164,7 +165,7 @@ typedef struct {
 } DrawCommand;
 
 // 由 Renderer 持有并复用。实例按类型存储，命令保留树的绘制顺序。
-typedef struct {
+typedef struct RenderList {
 	ViewInstance *views;
 	ShadowInstance *shadows;
 	TextVertex *vertices; // 文字和图片共用
@@ -173,6 +174,7 @@ typedef struct {
 	const void *last_gradient; // 最近加入的渐变，连续使用同一个时不重复上传
 	RenderGroup *groups;
 	GlassItem *glasses;
+	LayerFilter *filters;
 	TTF_Text **lines; // 每行一段或多段文字，保持图集引用直到下一次构建
 	Uint32 vertex_count, vertex_capacity;
 	Uint32 line_count, line_capacity;
@@ -180,6 +182,7 @@ typedef struct {
 	Uint32 gradient_count, gradient_capacity;
 	Uint32 group_count, group_capacity;
 	Uint32 glass_count, glass_capacity;
+	Uint32 filter_count, filter_capacity;
 	Uint32 current_group; // 正在构建的组，编号从 1 开始
 	Uint32 merge_start;   // 此前的命令属于已结束的组，不能再合并
 	bool has_deep_color;  // 含有 HDR 或 16 位图片
@@ -196,11 +199,13 @@ typedef struct Renderer {
 	SDL_GPUGraphicsPipeline *pipelines[2][DRAW_KIND_COUNT];
 	SDL_GPUGraphicsPipeline *present_pipeline;
 	SDL_GPUGraphicsPipeline *glass_pipeline;
+	SDL_GPUGraphicsPipeline *filter_pipeline;
 	SDL_GPUGraphicsPipeline *liquid_pipelines[2]; // 普通和 HDR 的输出格式
 	SDL_GPUGraphicsPipeline *blend_pipelines[2];
 	bool blend_missing; // 没有这个平台的 fs_blend，不使用混合模式
 	bool liquid_missing; // 没有这个平台的 fs_liquid，改用毛玻璃
 	bool glass_missing; // 没有这个平台的 fs_glass，只盖上颜色，不改变饱和度
+	bool filter_missing; // 没有这个平台的 fs_filter，滤镜只能模糊，不改变颜色
 
 	// 画面中有 HDR 或 16 位图片时，先画到浮点画布，再转换为线性亮度输出。
 	// 画布仍使用 sRGB 曲线，所以混合效果与普通模式一致，只是数值可以大于 1。
@@ -288,6 +293,9 @@ Uint32 render_list_add_gradient(RenderList *list, const GradientData *gradient, 
 // 两者之间追加的命令作为一个整体叠加到外层，可以嵌套。group 只需要填写前四项。
 // 在 render_list_begin_group 之前调用，给 group 加上按内容形状的阴影。radius 为模糊的距离，与 offset 都以物理像素为单位。
 bool render_list_set_shadow(RenderList *list, RenderGroup *group, SDL_FColor color, float radius, SDL_FPoint offset);
+// 在 render_list_begin_group 之前调用，group 画完之后按 effect 处理。scale 为每个逻辑单位的像素数。
+// margin 返回模糊会用到四周多少像素的内容，看不见的部分也需要画出来。
+bool render_list_set_filter(RenderList *list, RenderGroup *group, const FilterEffect *effect, float scale, int *margin);
 // 添加一块毛玻璃，返回编号。glass 中需要填写 region、饱和度、颜色和亮度，sigma 为模糊的标准差，单位为物理像素。
 // corners 为 region 的左上、右上、左下、右下角在窗口中的位置，0–1。
 bool renderer_add_glass(Renderer *renderer, GlassItem glass, float sigma, const SDL_FPoint corners[4], float opacity, Uint32 *index);

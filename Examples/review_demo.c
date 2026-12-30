@@ -1192,6 +1192,75 @@ static void create_mask(ReviewDemo *review) {
 	cycle_edge_fade(&review->controls[1]);
 }
 
+// MARK: ---15 滤镜---
+static const Filter blur_filter[] = {FILTER_BLUR(4)}, brightness_filter[] = {FILTER_BRIGHTNESS(0.3f)}, contrast_filter[] = {FILTER_CONTRAST(1.8f)},
+	saturation_filter[] = {FILTER_SATURATION(2)}, grayscale_filter[] = {FILTER_GRAYSCALE(1)}, hue_filter[] = {FILTER_HUE_ROTATION(120)},
+	invert_filter[] = {FILTER_COLOR_INVERT}, multiply_filter[] = {FILTER_COLOR_MULTIPLY({255, 200, 110, 255})};
+// 大卡片依次使用的几组，个数不同也能互相过渡。只模糊时使用 blur_radius。
+static const Filter dimmed_filters[] = {FILTER_GRAYSCALE(1), FILTER_BRIGHTNESS(-0.25f)},
+	mixed_filters[] = {FILTER_BLUR(5), FILTER_SATURATION(0.3f), FILTER_BRIGHTNESS(0.15f)};
+
+static void show_card_filter(ReviewDemo *review) {
+	static char *const titles[] = {"大卡片：原样", "大卡片：模糊", "大卡片：灰色变暗", "大卡片：三种一起"};
+	const FilterList filters[] = {{NULL, 0}, {NULL, 0}, FILTERS(dimmed_filters), FILTERS(mixed_filters)};
+	review->boxes[0].content_filters = filters[review->step];
+	review->boxes[0].blur_radius = review->step == 1 ? 8 : 0;
+	review->controls[0].label.text = titles[review->step];
+	view_set_needs_layout(&review->controls[0].base);
+	*review->layout_dirty = true;
+}
+
+static void SDLCALL cycle_card_filter(Button *button) {
+	ReviewDemo *review = button->userdata;
+	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.6f));
+	review->step = (review->step + 1) % 4;
+	show_card_filter(review);
+	animation_end();
+}
+
+static void SDLCALL count_card_click(Button *button) {
+	ReviewDemo *review = button->userdata;
+	SDL_snprintf(review->info_text, sizeof review->info_text, "点击了 %d 次", ++review->clicks);
+	update_info(review);
+}
+
+static void fill_sample(ReviewDemo *review, View *box, char *text, float size) {
+	static const Gradient sky = {.end = {1, 1}, .stop_count = 3, .stops = {{.color = {30, 120, 255, 255}}, {.color = {255, 90, 130, 255}}, {.color = {255, 200, 60, 255}}}};
+	box->background = background_gradient(&sky);
+	view_add_subview(box, &create_text(review, text, size, (SDL_Color){255, 255, 255, 255})->base);
+}
+
+static void create_filter(ReviewDemo *review) {
+	View *card = add_box(review, (SDL_FRect){10, 8, 420, 150}, 20, (SDL_Color){0});
+	card->spacing = 12;
+	card->axis = AXIS_VERTICAL;
+	card->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 12, .offset_y = 5, .opacity = 0.35f};
+	fill_sample(review, card, "整张卡片一起处理 🌈", 26);
+	Button *button = &review->buttons[review->button_count++];
+	button_init(button, "模糊时也能点");
+	button->on_click = count_card_click;
+	button->userdata = review;
+	view_add_subview(card, &button->base);
+
+	static char *const names[] = {"模糊", "亮度", "对比度", "饱和度", "变灰", "色相", "反色", "染色"};
+	const FilterList filters[] = {
+		FILTERS(blur_filter), FILTERS(brightness_filter), FILTERS(contrast_filter), FILTERS(saturation_filter),
+		FILTERS(grayscale_filter), FILTERS(hue_filter), FILTERS(invert_filter), FILTERS(multiply_filter)
+	};
+	for (int i = 0; i < (int)SDL_arraysize(names); i++) {
+		float x = (float)(i % 4) * 110 + 5, y = (float)(i / 4) * 108 + 180;
+		View *box = add_box(review, (SDL_FRect){x, y, 100, 76}, 12, (SDL_Color){0});
+		fill_sample(review, box, "Aa 文字", 20);
+		box->content_filters = filters[i];
+		add_caption(review, names[i], x + 4, y + 80);
+	}
+	SDL_strlcpy(review->info_text, "点击了 0 次", sizeof review->info_text);
+	add_info(review, 340, 400);
+	add_control(review, "", cycle_card_filter);
+	add_control(review, "慢放：关", toggle_slow);
+	show_card_filter(review);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -1221,7 +1290,9 @@ static const ReviewPage pages[] = {
 	{"grid", "网格", "操作：上下滚动，横向滑动卡片，点击或用方向键选择，再点下面的按钮。",
 		"应看到：卡片每次滑动一张并居中，标签自动换行。切换布局和增删时，每一格平滑移动。", create_grid},
 	{"mask", "渐变遮罩", "操作：点“遮罩”看变化，再上下滚动列表，左右滑动彩色的卡片。",
-		"应看到：图形慢慢变透明，露出后面的底色。列表边缘淡出，滚到头时恢复，标题和滚动条始终清楚。", create_mask}
+		"应看到：图形慢慢变透明，露出后面的底色。列表边缘淡出，滚到头时恢复，标题和滚动条始终清楚。", create_mask},
+	{"filter", "滤镜", "操作：点“大卡片”依次切换，再点卡片里的按钮。",
+		"应看到：卡片连同文字、按钮和阴影一起平滑地变化。下面八个分别只用一种滤镜。", create_filter}
 };
 
 static void show_page(ReviewDemo *review, int page) {

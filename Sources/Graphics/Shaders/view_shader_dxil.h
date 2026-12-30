@@ -7005,3 +7005,5 @@ _Alignas(16) static const unsigned char dxil_fs_blend[] = {
 0,8,130,1,34,147,1,56,6,37,25,148,100,160,143,65,
 128,0,0,0,0,0,0,0,
 };
+// 还没有编译：需要 dxc，运行 compile.sh 后会替换。在此之前，D3D12 上的滤镜只能模糊，不改变颜色。
+_Alignas(16) static const unsigned char dxil_fs_filter[] = {0};

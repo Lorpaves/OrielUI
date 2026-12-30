@@ -92,7 +92,8 @@ float animation_get_progress(Animation animation, double seconds) {
 // 一个渐变占用的 float：先是每种类型的比例、每种类型的起点和终点、每个颜色的位置，再是每个颜色。
 enum { GRADIENT_POINTS = GRADIENT_TYPE_COUNT, GRADIENT_GEOMETRY = GRADIENT_POINTS + GRADIENT_TYPE_COUNT * 4 + GRADIENT_MAX_STOPS, GRADIENT_FLOATS = GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS * 4 };
 enum { MAX_GRADIENTS = 4 }; // 背景和 mask_gradient，以及视图自己登记的 2 个
-enum { MAX_FIELDS = 48 + MAX_GRADIENTS * (GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS), MAX_FLOATS = 108 + MAX_GRADIENTS * GRADIENT_FLOATS };
+enum { FILTER_FLOATS = 14, EXTRA_FLOATS = GRADIENT_FLOATS + FILTER_FLOATS }; // 见 track_extras
+enum { MAX_FIELDS = 48 + FILTER_FLOATS + MAX_GRADIENTS * (GRADIENT_GEOMETRY + GRADIENT_MAX_STOPS), MAX_FLOATS = 108 + FILTER_FLOATS + MAX_GRADIENTS * GRADIENT_FLOATS };
 
 typedef struct AnimatableField {
 	float *number;
@@ -120,7 +121,8 @@ struct AnimatableList {
 	const ViewAnimator *animator;
 	GradientField gradients[MAX_GRADIENTS]; // fields 指向其中的数值，所以 AnimatableList 不能复制
 	int gradient_count;
-	bool masks; // 最后一个渐变为 mask_gradient
+	bool extras; // 包括 mask_gradient 和滤镜。mask_gradient 为最后一个渐变
+	FilterEffect filter; // 全部滤镜合在一起的效果，变化时不需要知道有哪些滤镜
 	// 视图的背景拆成颜色和渐变，变化之后再写回去。不是这种背景时，颜色为透明，渐变为 NULL。
 	SDL_Color background_color;
 	const Gradient *background_gradient;
@@ -153,7 +155,7 @@ static void add_positive(AnimatableList *list, float *value) {
 }
 
 static void load_last_gradient(const ViewAnimator *animator, int index, GradientField *field);
-static bool uses_mask(const View *view); // 是否需要登记 mask_gradient
+static bool uses_extras(const View *view); // 是否需要登记 mask_gradient 和滤镜
 
 // 整理成固定的 GRADIENT_MAX_STOPS 个颜色，不够时重复最后一个，颜色个数不同的渐变也能互相变化。
 // 纯色相当于每个颜色都相同的渐变，方向沿用之前的，变化时只有颜色改变。
@@ -250,8 +252,13 @@ static void list_fields(View *view, AnimatableList *list) {
 	const ViewClass *view_class = view_get_class(view);
 	if (view_class->animatable) view_class->animatable(view, list);
 	// 很少使用，所以放在最后，没有用过的视图不需要处理。没有遮罩时相当于全部不透明。
-	list->masks = uses_mask(view);
-	if (list->masks) animatable_add_gradient(list, &view->mask_gradient, (SDL_Color){0, 0, 0, 255});
+	list->extras = uses_extras(view);
+	if (!list->extras) return;
+	animatable_add_gradient(list, &view->mask_gradient, (SDL_Color){0, 0, 0, 255});
+	list->filter = view_get_filter_effect(view, list->dark);
+	add_positive(list, &list->filter.blur);
+	for (int i = 0; i < 12; i++) animatable_add_number(list, &list->filter.matrix[i / 4][i % 4]);
+	add_positive(list, &list->filter.opacity);
 }
 
 // 与 SwiftUI 相同，颜色在 Oklab 中混合，中间不会发灰。透明的颜色不影响色相。
@@ -390,7 +397,7 @@ struct ViewAnimator {
 	bool tracked;         // target 有效，与现在的值比较就能知道哪些改变了
 	bool inserted;        // 刚刚添加
 	bool presented;       // 视图中的值暂时换成了显示的值
-	bool masks;           // 使用过 mask_gradient，见 track_mask
+	bool extras;          // 使用过 mask_gradient 或滤镜，见 track_extras
 	const View *parent;   // 记录 target 时的父视图
 	float origin_x, origin_y; // 记录 target 时在窗口中的位置
 	float leaving_x, leaving_y; // 移除时父视图的位置
@@ -403,6 +410,7 @@ struct ViewAnimator {
 
 	SDL_FPoint shift;
 	Background background; // 显示期间保存视图中的值
+	FilterEffect filter;   // 显示期间，现在的滤镜
 	float *residual; // 当前的差距
 	float *target;   // 上次的值，位置相对于父视图
 	float saved[];   // 显示期间保存视图中的值
@@ -413,7 +421,7 @@ static ViewAnimator *create_animator(const AnimatableList *list) {
 	ViewAnimator *animator = SDL_calloc(1, sizeof *animator + size * 3 * sizeof(float));
 	if (!animator) return NULL;
 	animator->size = list->size;
-	animator->masks = list->masks;
+	animator->extras = list->extras;
 	animator->residual = animator->saved + size;
 	animator->target = animator->residual + size;
 	return animator;
@@ -426,8 +434,8 @@ static ViewAnimator *get_animator(View *view, const AnimatableList *list) {
 	return view->internal.animator = create_animator(list);
 }
 
-static bool uses_mask(const View *view) {
-	return view->internal.animator ? view->internal.animator->masks : view->mask_gradient != NULL;
+static bool uses_extras(const View *view) {
+	return view->internal.animator ? view->internal.animator->extras : view->mask_gradient || view_has_filters(view);
 }
 
 static void load_last_gradient(const ViewAnimator *animator, int index, GradientField *field) {
@@ -603,23 +611,29 @@ static void record_gradients(ViewAnimator *animator, const AnimatableList *list)
 	for (int i = 0; i < list->gradient_count; i++) record_gradient(&animator->gradients[i], &list->gradients[i]);
 }
 
-// 第一次设置 mask_gradient 时，在末尾加上它占用的部分，这样才能从没有遮罩开始变化。正在进行的动画不受影响。
-static void track_mask(View *view) {
+// 第一次设置 mask_gradient 或滤镜时，在末尾加上它们占用的部分，这样才能从没有开始变化。正在进行的动画不受影响。
+static void track_extras(View *view) {
 	ViewAnimator *old = view->internal.animator;
 	const Gradient *mask = view->mask_gradient;
-	if (!mask || !old || old->masks) return;
+	const FilterList filters = view->content_filters;
+	float radius = view->blur_radius;
+	if (!old || old->extras || (!mask && !view_has_filters(view))) return;
 	AnimatableList list;
 	float before[MAX_FLOATS];
-	old->masks = true;
+	old->extras = true;
 	view->mask_gradient = NULL;
+	view->content_filters = (FilterList){0};
+	view->blur_radius = 0;
 	list_fields(view, &list);
 	encode_fields(&list, before);
 	view->mask_gradient = mask;
+	view->content_filters = filters;
+	view->blur_radius = radius;
 	size_t size = (size_t)old->size, added = (size_t)list.size - size;
-	if (list.size != old->size + GRADIENT_FLOATS) return; // 其他登记的内容也变了，会重新创建
+	if (list.size != old->size + EXTRA_FLOATS) return; // 其他登记的内容也变了，会重新创建
 	ViewAnimator *animator = create_animator(&list);
 	if (!animator) {
-		old->masks = false;
+		old->extras = false;
 		return;
 	}
 	float *residual = animator->residual, *target = animator->target;
@@ -665,7 +679,7 @@ static void record(View *view, ViewAnimator *animator, const AnimatableList *lis
 // 与布局无关的变化。transaction 为 NULL 时只处理设置了 animation 的视图。
 static void compare_fields(View *view, Animation inherited, Transaction *transaction, bool visible) {
 	if (view->animation.type) inherited = view->animation;
-	track_mask(view);
+	track_extras(view);
 	AnimatableList list;
 	list_fields(view, &list);
 	ViewAnimator *animator = view->internal.animator && view->internal.animator->size == list.size ? view->internal.animator : NULL;
@@ -707,7 +721,7 @@ static void compare_fields(View *view, Animation inherited, Transaction *transac
 }
 
 static void record_tree(View *view) {
-	track_mask(view);
+	track_extras(view);
 	AnimatableList list;
 	list_fields(view, &list);
 	ViewAnimator *animator = get_animator(view, &list);
@@ -904,7 +918,7 @@ static bool commit_tree(View *view, Animation inherited, bool resized, bool pare
 		inherited = view->animation;
 		state.implicit = true;
 	}
-	track_mask(view);
+	track_extras(view);
 	AnimatableList list;
 	list_fields(view, &list);
 	ViewAnimator *animator = view->internal.animator && view->internal.animator->size == list.size ? view->internal.animator : NULL;
@@ -1044,6 +1058,7 @@ static void present_view(View *view, SDL_FPoint shift) {
 			}
 			animator->background = view->background;
 			apply_background(view, &list);
+			if (list.extras) animator->filter = list.filter;
 			view->x += shift.x;
 			view->y += shift.y;
 			animator->presented = true;
@@ -1099,6 +1114,13 @@ const Gradient *animation_get_gradients(const View *view, const Gradient *gradie
 		return weights[gradient->type] < 0.999f ? state->shown : NULL;
 	}
 	return NULL;
+}
+
+bool animation_get_filter(const View *view, FilterEffect *effect) {
+	const ViewAnimator *animator = view->internal.animator;
+	if (!animator || !animator->presented || !animator->extras) return false;
+	*effect = animator->filter;
+	return true;
 }
 
 bool animation_has_state(const View *view) {

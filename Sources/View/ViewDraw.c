@@ -247,9 +247,34 @@ static bool is_masked(const View *v) {
 	return v->clip_path || v->mask_gradient;
 }
 
+bool view_has_filters(const View *view) {
+	return view->content_filters.count > 0 || view->blur_radius > 0;
+}
+
+FilterEffect view_get_filter_effect(const View *view, bool dark) {
+	FilterEffect effect = filter_resolve(view->content_filters, dark);
+	float radius = maxf(0, view->blur_radius);
+	effect.blur = SDL_sqrtf(effect.blur * effect.blur + radius * radius); // 模糊两次，相当于一次更宽的
+	return effect;
+}
+
+// 动画途中的滤镜由动画提供。
+static FilterEffect get_filter(const View *v, bool dark) {
+	FilterEffect effect;
+	return animation_get_filter(v, &effect) ? effect : view_get_filter_effect(v, dark);
+}
+
+// 滤镜会改变画面。动态颜色在两种外观下可能不同，都要检查。
+static bool has_filter(const View *v) {
+	FilterEffect effect;
+	if (!view_has_filters(v) && !animation_get_filter(v, &effect)) return false;
+	FilterEffect light = get_filter(v, false), dark = get_filter(v, true);
+	return !filter_is_identity(&light) || !filter_is_identity(&dark);
+}
+
 // 阴影需要按画出的内容计算。
 static bool casts_content_shadow(const View *v) {
-	return (v->shadow.follows_content || is_masked(v)) && v->shadow.opacity > 0 && v->shadow.color.a;
+	return (v->shadow.follows_content || is_masked(v) || has_filter(v)) && v->shadow.opacity > 0 && v->shadow.color.a;
 }
 
 static const GlassEffect *get_glass(const View *view) {
@@ -335,6 +360,10 @@ static SDL_FRect measure_bounds(View *view) {
 		inner.y += shift.y + child->shift.y;
 		bounds = unite_bounds(bounds, inner);
 	}
+	if (view_has_filters(view)) {
+		float blur = get_filter(view, false).blur * 3; // 再远就看不出来了
+		bounds = (SDL_FRect){bounds.x - blur, bounds.y - blur, bounds.w + blur * 2, bounds.h + blur * 2};
+	}
 	if (casts_content_shadow(view)) {
 		float blur = maxf(0, view->shadow.radius) * 1.2f + 2; // 略大于圆角矩形的阴影
 		bounds = unite_bounds(bounds, (SDL_FRect){
@@ -417,12 +446,17 @@ typedef struct GlassGroup {
 	int count;
 } GlassGroup;
 
-// 找到里面的液态玻璃，超过 LIQUID_MAX_SHAPES 的单独绘制。旋转或缩放过的，以及只显示一部分的不能合并。
+// 自己画完之后还要整体处理，里面的液态玻璃不能与外面的合并。
+static bool is_separate(const View *view) {
+	return view_has_transform(view) || is_masked(view) || has_filter(view);
+}
+
+// 找到里面的液态玻璃，超过 LIQUID_MAX_SHAPES 的单独绘制。
 static void collect_glass(const View *view, SDL_FPoint offset, GlassGroup *group) {
 	SDL_FPoint shift = animation_get_shift(view), origin = view->bounds_origin;
 	offset = (SDL_FPoint){offset.x + shift.x - origin.x, offset.y + shift.y - origin.y};
 	for (const View *child = view->first_child; child; child = child->next_sibling) {
-		if (is_invisible(child) || view_has_transform(child) || is_masked(child)) continue;
+		if (is_invisible(child) || is_separate(child)) continue;
 		if (get_glass(child) && group->count < LIQUID_MAX_SHAPES) {
 			group->views[group->count] = child;
 			group->offsets[group->count++] = offset;
@@ -436,9 +470,9 @@ static void collect_glass(const View *view, SDL_FPoint offset, GlassGroup *group
 static bool is_merged_glass(const View *view) {
 	const View *group = view->parent;
 	for (; group && !merges_glass(group); group = group->parent) {
-		if (view_has_transform(group) || is_masked(group)) return false;
+		if (is_separate(group)) return false;
 	}
-	if (!group || !get_glass(view) || view_has_transform(view) || is_masked(view)) return false;
+	if (!group || !get_glass(view) || is_separate(view)) return false;
 	GlassGroup merged = {0};
 	collect_glass(group, (SDL_FPoint){0}, &merged);
 	for (int i = 0; i < merged.count; i++) {
@@ -653,6 +687,45 @@ static bool draw_contents(const View *view, ViewDrawContext ctx, Uint32 glass) {
 	return ok;
 }
 
+// 毛玻璃、阴影和内容。shadow 为假时，阴影已经由外层处理。
+static bool draw_plain(const View *view, ViewDrawContext ctx, bool shadow) {
+	Uint32 glass = 0;
+	if (has_backdrop(view) && !capture_backdrop(view, &ctx, &glass)) return false;
+	if (renderer_supports_liquid(ctx.renderer)) {
+		if (get_glass(view) && is_merged_glass(view)) return draw_contents(view, ctx, 0); // 玻璃和阴影已经由外层画好
+		if (merges_glass(view) && !append_merged_shadows(view, &ctx)) return false;
+	}
+	if (shadow && get_glass(view) && !has_shadow(view) && !append_glass_shadow(view, &ctx)) return false;
+	return (!shadow || !has_shadow(view) || append_shadow(view, &ctx, ctx.opacity)) && draw_contents(view, ctx, glass);
+}
+
+static SDL_Rect expand_rect(SDL_Rect rect, int x, int y) {
+	return (SDL_Rect){rect.x - x, rect.y - y, rect.w + x * 2, rect.h + y * 2};
+}
+
+// 有滤镜时先画到离屏纹理，处理之后再显示。
+static bool draw_filtered(const View *view, ViewDrawContext ctx, bool shadow) {
+	if (!has_filter(view)) return draw_plain(view, ctx, shadow);
+	FilterEffect effect = get_filter(view, ctx.dark);
+	RenderList *list = &ctx.renderer->list;
+	RenderGroup group = {.opacity = ctx.opacity, .scale = ctx.scale, .in_transform = ctx.transformed};
+	int margin;
+	if (!render_list_set_filter(list, &group, &effect, ctx.scale, &margin)) return false;
+	ViewDrawContext inner = ctx;
+	inner.opacity = 1;
+	inner.mask = 0;
+	if (view->clip_to_bounds) {
+		const View area = {.x = view->x, .y = view->y, .width = view->width, .height = view->height, .corner_radius = view->corner_radius};
+		if (!view_clip_to_bounds(&area, &ctx)) return false;
+	}
+	SDL_Rect visible;
+	if (!SDL_GetRectIntersection(&ctx.clip, &ctx.limit, &visible)) return true;
+	inner.clip = inner.limit = expand_rect(visible, margin, margin); // 看不见的部分模糊之后也可能看得见，所以多画一圈
+	if (!render_list_begin_group(list, group, ctx.clip, ctx.mask) || !draw_plain(view, inner, shadow)) return false;
+	render_list_end_group(list, NULL);
+	return true;
+}
+
 // 先画到离屏纹理，再按形状裁剪或者按渐变淡出，并用画出的内容产生阴影。
 static bool draw_in_group(const View *view, const ViewDrawContext *ctx, bool shadow) {
 	RenderList *list = &ctx->renderer->list;
@@ -671,7 +744,7 @@ static bool draw_in_group(const View *view, const ViewDrawContext *ctx, bool sha
 		SDL_Rect visible;
 		if (!SDL_GetRectIntersection(&ctx->clip, &ctx->limit, &visible)) return true;
 		int x = group.shadow.blur.margin + SDL_abs(group.shadow.offset_x), y = group.shadow.blur.margin + SDL_abs(group.shadow.offset_y);
-		inner.clip = inner.limit = (SDL_Rect){visible.x - x, visible.y - y, visible.w + x * 2, visible.h + y * 2};
+		inner.clip = inner.limit = expand_rect(visible, x, y);
 	}
 	if (view->mask_gradient) {
 		// 超出视图的部分不显示，圆角仍由 clip_to_bounds 决定。
@@ -693,10 +766,7 @@ static bool draw_in_group(const View *view, const ViewDrawContext *ctx, bool sha
 		};
 		if (!mask || !SDL_GetRectIntersection(&inner.clip, &pixels, &inner.clip)) return true;
 	}
-	Uint32 glass = 0;
-	if (!render_list_begin_group(list, group, ctx->clip, ctx->mask)) return false;
-	if (has_backdrop(view) && !capture_backdrop(view, &inner, &glass)) return false;
-	if (!draw_contents(view, inner, glass)) return false;
+	if (!render_list_begin_group(list, group, ctx->clip, ctx->mask) || !draw_filtered(view, inner, false)) return false;
 	if (mask && !image_apply_mask(&inner, mask, rect)) return false;
 	if (view->mask_gradient && !image_apply_gradient_mask(&inner, view->mask_gradient, get_area(view, ctx))) return false;
 	render_list_end_group(list, NULL);
@@ -705,15 +775,7 @@ static bool draw_in_group(const View *view, const ViewDrawContext *ctx, bool sha
 
 static bool draw_below_ring(const View *view, ViewDrawContext ctx) {
 	bool shadow = casts_content_shadow(view);
-	if (shadow || is_masked(view)) return draw_in_group(view, &ctx, shadow);
-	Uint32 glass = 0;
-	if (has_backdrop(view) && !capture_backdrop(view, &ctx, &glass)) return false;
-	if (renderer_supports_liquid(ctx.renderer)) {
-		if (get_glass(view) && is_merged_glass(view)) return draw_contents(view, ctx, 0); // 玻璃和阴影已经由外层画好
-		if (merges_glass(view) && !append_merged_shadows(view, &ctx)) return false;
-	}
-	if (get_glass(view) && !has_shadow(view) && !append_glass_shadow(view, &ctx)) return false;
-	return (!has_shadow(view) || append_shadow(view, &ctx, ctx.opacity)) && draw_contents(view, ctx, glass);
+	return shadow || is_masked(view) ? draw_in_group(view, &ctx, shadow) : draw_filtered(view, ctx, true);
 }
 
 // 焦点框在最上面，不受自身裁剪影响。
