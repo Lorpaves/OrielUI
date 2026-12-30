@@ -15,6 +15,7 @@
 #include "test_pointer.h"
 #include "test_grid_view.h"
 #include "test_view_class.h"
+#include "test_math.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -152,4 +153,5 @@ void test(){
 	test_bounds_origin();
 	test_scroll_wheel();
 	test_scroll_two_lists();
+	test_half_float();
 }

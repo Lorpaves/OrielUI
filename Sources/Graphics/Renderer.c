@@ -1,4 +1,5 @@
 #include "Renderer.h"
+#include "Foundation/math.h"
 #include "Text/Font.h"
 #include "Platform/FrameClock.h"
 #include <SDL3/SDL.h>
@@ -589,9 +590,11 @@ static SDL_Surface *prepare_pixels(SDL_Surface *surface, bool mask) {
 		surface, SDL_PIXELFORMAT_RGBA64_FLOAT, NULL, SDL_COLORSPACE_SRGB, SDL_GetSurfaceProperties(surface));
 	if (!pixels) return NULL;
 	for (int y = 0; y < pixels->h; y++) {
-		_Float16 *pixel = (_Float16 *)((Uint8 *)pixels->pixels + (size_t)y * (size_t)pixels->pitch);
+		Uint16 *pixel = (Uint16 *)((Uint8 *)pixels->pixels + (size_t)y * (size_t)pixels->pitch);
 		for (int x = 0; x < pixels->w; x++, pixel += 4) {
-			for (int i = 0; i < 3; i++) pixel[i] *= pixel[3];
+			if (pixel[3] == HALF_ONE) continue; // 不透明
+			float alpha = half_to_float(pixel[3]);
+			for (int i = 0; i < 3; i++) pixel[i] = half_from_float(half_to_float(pixel[i]) * alpha);
 		}
 	}
 	return pixels;

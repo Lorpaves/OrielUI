@@ -118,7 +118,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 | 文件 | 用途 |
 | --- | --- |
-| `utils`、`math` | 字符判断、数组、比较大小等小工具 |
+| `utils`、`math` | 字符判断、数组、比较大小、半精度浮点等小工具 |
 | `FontWeight.h` | 字体的粗细，`Text` 和 `Platform` 都要使用 |
 
 ## 添加新的功能
