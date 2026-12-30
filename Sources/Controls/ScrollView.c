@@ -813,6 +813,12 @@ static void SDLCALL hover(View *view, SDL_FPoint location, bool inside) {
 	set_hovered(scroll, &scroll->y, inside && has_bar_at(scroll, true, location));
 }
 
+// 只有滚动条，内容由里面的视图决定。
+static bool SDLCALL accepts_first_mouse(View *view, SDL_FPoint location) {
+	const ScrollView *scroll = TO_VIEW(view, ScrollView);
+	return has_bar_at(scroll, true, location) || has_bar_at(scroll, false, location);
+}
+
 static bool SDLCALL touch_began(View *view, Touch *touch) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
 	SDL_FPoint location = touch_get_location(touch, view);
@@ -884,7 +890,7 @@ static bool SDLCALL autoscroll(View *view, SDL_FPoint location, double *held, do
 
 const ViewResponder scroll_view_responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
-	.hover = hover, .scroll_wheel = scroll_wheel, .magnify = magnify, .hit_test = hit_test, .autoscroll = autoscroll
+	.accepts_first_mouse = accepts_first_mouse, .hover = hover, .scroll_wheel = scroll_wheel, .magnify = magnify, .hit_test = hit_test, .autoscroll = autoscroll
 };
 
 // MARK: ---淡出---

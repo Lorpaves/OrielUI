@@ -1,4 +1,5 @@
 #pragma once
+#include "Platform/SystemMouse.h"
 #include "View/ViewInternal.h"
 #include "test_reorder.h"
 
@@ -262,6 +263,177 @@ static void test_touchpad_gestures(void) {
 	for (size_t i = 0; i < SDL_arraysize(pinches); i++) view_handle_event(&root, &(SDL_Event){.pinch = {.type = pinches[i].type, .scale = pinches[i].scale}});
 	assert(calls_are("BCCE") && is_close(seen.magnification, 0.5f, 1e-5f));
 #endif
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
+// MARK: ---拖动的速度---
+static void send_timed(View *root, Uint32 type, float x, float y, double seconds) {
+	Uint64 time = SDL_NS_PER_SECOND * 100 + (Uint64)(seconds * SDL_NS_PER_SECOND);
+	SDL_Event event = {.button = {.type = type, .timestamp = time, .button = SDL_BUTTON_LEFT, .clicks = 1, .x = x, .y = y}};
+	if (type == SDL_EVENT_MOUSE_MOTION) event = (SDL_Event){.motion = {.type = type, .timestamp = time, .state = SDL_BUTTON_LMASK, .x = x, .y = y}};
+	view_handle_event(root, &event);
+}
+
+// 期望的结果由 NSPanGestureRecognizer 使用的 _NS2DVelocityFilter 得到。
+static void test_pan_velocity(void) {
+	static const struct { float dx, dy; double time; float x, y; } steps[] = {
+		{0, 0, 1, 0, 0}, {4, 2, 1.016, 250, 125}, {6, -2, 1.032, 350, -125}, {6, -3, 1.0325, 350, -125}, // 间隔太短，不计算
+		{-5, 1, 1.048, -312.5f, 62.5f}, {-8, 0, 1.064, -462.5f, 12.5f}, {0, 0, 1.066, -92.5f, 2.5f}, {0, 0, 1.09, -18.5f, 0.5f},
+		{3, 3, 1.6, 0, 0}, {3, 3, 1.61, 300, 300} // 停得太久，重新计算
+	};
+	View root;
+	init_colored_box(&root, 200, 200);
+	GestureRecognizer *pan = view_add_pan_gesture(&root, record_gesture);
+	view_layout(&root);
+	SDL_zero(seen);
+	float x = 50, y = 50;
+	send_timed(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y, 0.99);
+	for (size_t i = 0; i < SDL_arraysize(steps); i++) {
+		x += steps[i].dx;
+		y += steps[i].dy;
+		send_timed(&root, SDL_EVENT_MOUSE_MOTION, x, y, steps[i].time);
+		if (i >= 2) assert(is_close(pan->velocity.x, steps[i].x, 0.05f) && is_close(pan->velocity.y, steps[i].y, 0.05f)); // 移动 5 之后才开始
+	}
+	// 松开时没有移动，也算一次。
+	send_timed(&root, SDL_EVENT_MOUSE_BUTTON_UP, x, y, 1.62);
+	assert(pan->state == GESTURE_ENDED && is_close(pan->velocity.x, 60, 0.05f));
+	// 再次按下时从头计算。
+	send_timed(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 50, 50, 1.7);
+	send_timed(&root, SDL_EVENT_MOUSE_MOTION, 60, 50, 1.71);
+	assert(pan->state == GESTURE_BEGAN && pan->velocity.x == 0);
+	send_timed(&root, SDL_EVENT_MOUSE_MOTION, 61, 50, 1.72);
+	assert(is_close(pan->velocity.x, 100, 0.05f));
+	send_timed(&root, SDL_EVENT_MOUSE_BUTTON_UP, 61, 50, 1.73);
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
+// MARK: ---等待双击---
+static char tap_calls[32];
+
+static void SDLCALL record_taps(GestureRecognizer *tap) {
+	char call[8];
+	SDL_snprintf(call, sizeof call, "%d", tap->taps_required);
+	SDL_strlcat(tap_calls, call, sizeof tap_calls);
+	seen.location = tap->location;
+}
+
+static bool SDLCALL wait_for_more(GestureRecognizer *gesture, GestureRecognizer *other) {
+	return other->taps_required > gesture->taps_required;
+}
+
+static bool taps_are(const char *expected) {
+	bool same = SDL_strcmp(tap_calls, expected) == 0;
+	if (!same) printf("点击 %s，应为 %s\n", tap_calls, expected);
+	*tap_calls = '\0';
+	return same;
+}
+
+static void send_click(View *root, float x, float y, int clicks, bool down) {
+	view_handle_event(root, &(SDL_Event){.button = {
+		.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, .button = SDL_BUTTON_LEFT, .clicks = (Uint8)clicks, .x = x, .y = y
+	}});
+}
+
+static void click_times(View *root, float x, float y, int clicks) {
+	send_click(root, x, y, clicks, true);
+	send_click(root, x, y, clicks, false);
+}
+
+static void SDLCALL destroy_after_tap(GestureRecognizer *tap) {
+	record_taps(tap);
+	view_destroy(tap->view);
+}
+
+static void test_tap_failure(void) {
+	const double interval = (double)system_mouse_get_double_click_interval() / SDL_NS_PER_SECOND;
+	View root, card, other;
+	init_colored_box(&root, 200, 200);
+	init_colored_box(&card, 100, 100);
+	init_colored_box(&other, 100, 50);
+	view_add_subview(&root, &card);
+	view_add_subview(&root, &other);
+	view_layout(&root);
+	GestureRecognizer *single = view_add_tap_gesture(&card, record_taps), *twice = view_add_tap_gesture(&card, record_taps);
+	view_add_tap_gesture(&other, record_taps);
+	twice->taps_required = 2;
+
+	// 没有设置时，双击先触发一次单击。
+	click_times(&root, 50, 50, 1);
+	assert(taps_are("1"));
+	click_times(&root, 50, 50, 2);
+	assert(taps_are("12"));
+
+	// 单击要等到双击的时间过去，位置为点击的位置。
+	single->should_require_failure_of = wait_for_more;
+	click_times(&root, 30, 40, 1);
+	assert(taps_are(""));
+	double wake = hold(&root, interval / 2);
+	assert(is_close((float)wake, (float)interval, 1e-4f) && taps_are(""));
+	hold(&root, interval + 0.01);
+	assert(taps_are("1") && seen.location.x == 30 && seen.location.y == 40 && single->tap_count == 1);
+	assert(hold(&root, 1) < 0 && taps_are(""));
+	// 双击时只有双击。第二次按住时不计时。
+	click_times(&root, 50, 50, 1);
+	send_click(&root, 50, 50, 2, true);
+	assert(hold(&root, interval + 0.1) < 0 && taps_are(""));
+	send_click(&root, 50, 50, 2, false);
+	assert(taps_are("2") && hold(&root, 2) < 0 && taps_are(""));
+
+	// 第二次改为拖动、点在别处，或者系统不算双击时，单击立即响应。
+	click_times(&root, 50, 50, 1);
+	send_click(&root, 50, 50, 2, true);
+	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, 50, 50);
+	view_handle_event(&root, &(SDL_Event){.motion = {.type = SDL_EVENT_MOUSE_MOTION, .state = SDL_BUTTON_LMASK, .x = 70, .y = 50}});
+	assert(taps_are("1"));
+	send_click(&root, 70, 50, 2, false);
+	click_times(&root, 50, 99, 1);
+	click_times(&root, 50, 101, 2);
+	assert(taps_are("11")); // card 的单击，然后是 other 的
+	click_times(&root, 50, 50, 1);
+	send_click(&root, 50, 50, 1, true);
+	assert(taps_are("1"));
+	send_click(&root, 50, 50, 1, false);
+	hold(&root, interval + 0.1);
+	assert(taps_are("1"));
+
+	// 单击等双击，双击等三击。
+	GestureRecognizer *thrice = view_add_tap_gesture(&card, record_taps);
+	thrice->taps_required = 3;
+	twice->should_require_failure_of = wait_for_more;
+	click_times(&root, 50, 50, 1);
+	click_times(&root, 50, 50, 2);
+	assert(taps_are(""));
+	hold(&root, interval + 0.1);
+	assert(taps_are("2"));
+	for (int i = 1; i <= 3; i++) click_times(&root, 50, 50, i);
+	assert(taps_are("3") && hold(&root, 2) < 0 && taps_are(""));
+	view_remove_gesture(&card, thrice);
+
+	// 视图自己的响应也被取消，不会既点击又双击。
+	static const ViewResponder touches = {.touch_began = note_touch, .touch_ended = note_end, .touch_cancelled = note_cancel};
+	card.responder = &touches;
+	*touch_calls = '\0';
+	click_times(&root, 50, 50, 1);
+	assert(SDL_strcmp(touch_calls, "bx") == 0 && taps_are(""));
+	card.responder = NULL;
+
+	// 等待时关闭手势、移除视图，不再响应。等到之后可以销毁视图。
+	single->enabled = false;
+	hold(&root, interval + 0.1);
+	assert(taps_are(""));
+	single->enabled = true;
+	click_times(&root, 50, 50, 1);
+	view_remove_subview(&root, &card);
+	hold(&root, interval + 0.1);
+	assert(taps_are(""));
+	view_insert_subview_left(&root, &card, &other);
+	view_layout(&root);
+	single->action = destroy_after_tap;
+	click_times(&root, 50, 50, 1);
+	hold(&root, interval + 0.1);
+	assert(taps_are("1") && root.first_child == &other);
 	view_destroy(&root);
 	printf("PASS: %s\n", __func__);
 }

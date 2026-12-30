@@ -44,6 +44,7 @@ struct ReviewDemo {
 	GlassEffectContainerView container;
 	int image_count, box_count, label_count, button_count, glass_count, control_count, placed_count;
 	struct { View *view; SDL_FPoint position; } placed[MAX_PLACED]; // 位置相对于父视图
+	View *detached; // 从 stage 中移除，还没有销毁的视图
 	Label *info;
 	char info_text[96], title_text[48];
 	bool dark, changed, translucent;
@@ -2656,6 +2657,279 @@ static void create_key_release(ReviewDemo *review) {
 	view_become_first_responder(field);
 }
 
+// MARK: ---鼠标的其他键---
+// boxes 依次为画布、画布的内容和里面的方块。
+enum { CANVAS_HEIGHT = 170, CANVAS_COLOR_COUNT = 4, CURSOR_COUNT = 7 };
+static struct { SDL_FPoint origin; int color, clicks[2]; char titles[2][48]; } canvas;
+
+static void SDLCALL pan_canvas(GestureRecognizer *pan) {
+	SDL_FPoint *moved = &current->boxes[1].transform.translation;
+	if (pan->state == GESTURE_BEGAN) canvas.origin = *moved;
+	*moved = (SDL_FPoint){canvas.origin.x + pan->translation.x, canvas.origin.y + pan->translation.y};
+	SDL_snprintf(current->info_text, sizeof current->info_text, "画布移动到 (%.0f, %.0f)", (double)moved->x, (double)moved->y);
+	update_info(current);
+}
+
+// 侧键与浏览器的后退和前进相同。中键返回 false，由上面的拖动手势响应。
+static bool SDLCALL switch_canvas(View *view, Touch *touch) {
+	static const SDL_Color colors[CANVAS_COLOR_COUNT] = {{255, 255, 255, 255}, {214, 234, 255, 255}, {216, 245, 222, 255}, {255, 236, 209, 255}};
+	bool back = touch->button == SDL_BUTTON_X1;
+	if (!back && touch->button != SDL_BUTTON_X2) return false;
+	canvas.color = SDL_clamp(canvas.color + (back ? -1 : 1), 0, CANVAS_COLOR_COUNT - 1);
+	view->background = background_color(colors[canvas.color]);
+	SDL_snprintf(current->info_text, sizeof current->info_text, "%s到第 %d 种底色", back ? "后退" : "前进", canvas.color + 1);
+	update_info(current);
+	return true;
+}
+
+static void SDLCALL choose_tile(MenuItem *item) {
+	(void)item;
+	SDL_strlcpy(current->info_text, "选择了方块自己的菜单", sizeof current->info_text);
+	update_info(current);
+}
+
+static void show_first_mouse_title(int index) {
+	SDL_snprintf(canvas.titles[index], sizeof canvas.titles[index], index ? "第一次就响应：%d 次" : "默认：%d 次", canvas.clicks[index]);
+	view_set_needs_layout(&current->labels[index].base);
+	request_layout(current);
+}
+
+static void SDLCALL count_first_mouse(GestureRecognizer *tap) {
+	int index = tap->view == current->labels[1].base.parent;
+	canvas.clicks[index]++;
+	show_first_mouse_title(index);
+}
+
+static void create_mouse(ReviewDemo *review) {
+	static const ViewResponder canvas_responder = {.other_touch_began = switch_canvas};
+	static const ViewResponder first_mouse_responder = {.accepts_first_mouse = view_always_accepts_first_mouse};
+	static const struct { char *title; SDL_SystemCursor shape; } cursors[CURSOR_COUNT] = {
+		{"手形", SDL_SYSTEM_CURSOR_POINTER}, {"文字", SDL_SYSTEM_CURSOR_TEXT}, {"十字", SDL_SYSTEM_CURSOR_CROSSHAIR}, {"禁止", SDL_SYSTEM_CURSOR_NOT_ALLOWED},
+		{"左右调整", SDL_SYSTEM_CURSOR_EW_RESIZE}, {"上下调整", SDL_SYSTEM_CURSOR_NS_RESIZE}, {"箭头", SDL_SYSTEM_CURSOR_DEFAULT}
+	};
+	SDL_zero(canvas);
+	View *board = add_box(review, (SDL_FRect){0, 0, STAGE_WIDTH, CANVAS_HEIGHT}, 14, (SDL_Color){255, 255, 255, 255});
+	board->view_class = &placed_class;
+	board->responder = &canvas_responder;
+	board->clip_to_bounds = true;
+	GestureRecognizer *pan = view_add_pan_gesture(board, pan_canvas);
+	if (pan) pan->button_mask = SDL_BUTTON_MMASK | SDL_BUTTON_RMASK;
+	View *content = &review->boxes[review->box_count++];
+	view_init(content);
+	content->view_class = &placed_class;
+	set_size(content, STAGE_WIDTH, CANVAS_HEIGHT);
+	place(review, board, content, 0, 0);
+	Menu *menu = review->menus[review->menu_count++] = menu_create();
+	menu_add_item(menu, "方块自己的菜单", choose_tile, 0);
+
+	// 先创建两张卡片的文字，按位置区分。
+	Label *titles[] = {create_text(review, canvas.titles[0], 14, COLOR_LABEL), create_text(review, canvas.titles[1], 14, COLOR_LABEL)};
+	for (int i = 0; i < 2; i++) {
+		View *card = add_box(review, (SDL_FRect){(float)i * 225, 184, 215, 56}, 12, (SDL_Color){255, 255, 255, 255});
+		view_add_tap_gesture(card, count_first_mouse);
+		if (i) card->responder = &first_mouse_responder;
+		view_add_subview(card, &titles[i]->base);
+	}
+	for (int i = 0; i < 6; i++) {
+		View *tile = &review->boxes[review->box_count++];
+		view_init(tile);
+		set_size(tile, 64, 64);
+		tile->corner_radius = (CornerRadii){12, 12, 12, 12};
+		tile->alignment_x = tile->alignment_y = 0.5f;
+		tile->background = background_color(drag_colors[i % DRAG_CARD_COUNT]);
+		if (i == 4) {
+			tile->menu = menu;
+			view_add_subview(tile, &create_text(review, "右键", 14, (SDL_Color){255, 255, 255, 255})->base);
+		}
+		place(review, content, tile, 30 + (float)(i % 3) * 158, 14 + (float)(i / 3) * 78);
+	}
+
+	ScrollView *scroll = &review->scroll;
+	scroll_view_init(scroll);
+	set_size(&scroll->base, STAGE_WIDTH, 120);
+	scroll->base.corner_radius = (CornerRadii){12, 12, 12, 12};
+	scroll->base.background = background_color((SDL_Color){255, 255, 255, 255});
+	for (int i = 0; i < CURSOR_COUNT * 2; i++) {
+		View *row = &review->boxes[review->box_count++];
+		view_init(row);
+		set_size(row, STAGE_WIDTH, 40);
+		row->alignment_y = 0.5f;
+		row->padding.left = 14;
+		row->background = background_color(i % 2 ? (SDL_Color){240, 244, 250, 255} : (SDL_Color){255, 255, 255, 255});
+		row->cursor = cursors[i % CURSOR_COUNT].shape;
+		view_add_subview(row, &create_text(review, cursors[i % CURSOR_COUNT].title, 13, COLOR_LABEL)->base);
+		view_add_subview(&scroll->base, row);
+	}
+	place(review, &review->stage, &scroll->base, 0, 254);
+	SDL_strlcpy(review->info_text, "还没有按中键、右键或侧键", sizeof review->info_text);
+	add_info(review, 0, 392);
+	for (int i = 0; i < 2; i++) show_first_mouse_title(i);
+}
+
+// MARK: ---甩动和双击---
+enum { RINK_HEIGHT = 250, PUCK_SIZE = 60 };
+static struct { SDL_FPoint origin, velocity; Uint64 time; GestureRecognizer *single; int color; } puck;
+
+// 每秒减慢到原来的几分之一，碰到边缘时弹回。
+static bool SDLCALL slide_puck(View *view, Uint64 now, Uint64 *next) {
+	(void)view;
+	SDL_FPoint *moved = &current->boxes[1].transform.translation;
+	float passed = puck.time ? SDL_min((float)(now - puck.time) / SDL_NS_PER_SECOND, 0.05f) : 0;
+	bool moving = SDL_fabsf(puck.velocity.x) + SDL_fabsf(puck.velocity.y) > 4;
+	puck.time = moving ? now : 0;
+	if (!moving) return false;
+	view_request_update(next, now);
+	float right = (STAGE_WIDTH - PUCK_SIZE) / 2.0f, bottom = (RINK_HEIGHT - PUCK_SIZE) / 2.0f, slowdown = SDL_expf(-2 * passed);
+	float *positions[] = {&moved->x, &moved->y}, *velocities[] = {&puck.velocity.x, &puck.velocity.y}, limits[] = {right, bottom};
+	for (int i = 0; i < 2; i++) {
+		*positions[i] += *velocities[i] * passed;
+		*velocities[i] *= slowdown;
+		if (SDL_fabsf(*positions[i]) <= limits[i]) continue;
+		*positions[i] = SDL_clamp(*positions[i], -limits[i], limits[i]);
+		*velocities[i] *= -0.7f;
+	}
+	return true;
+}
+
+static void SDLCALL throw_puck(GestureRecognizer *pan) {
+	SDL_FPoint *moved = &pan->view->transform.translation;
+	if (pan->state == GESTURE_BEGAN) puck.origin = *moved;
+	puck.velocity = pan->state == GESTURE_ENDED ? pan->velocity : (SDL_FPoint){0};
+	*moved = (SDL_FPoint){
+		SDL_clamp(puck.origin.x + pan->translation.x, -(STAGE_WIDTH - PUCK_SIZE) / 2.0f, (STAGE_WIDTH - PUCK_SIZE) / 2.0f),
+		SDL_clamp(puck.origin.y + pan->translation.y, -(RINK_HEIGHT - PUCK_SIZE) / 2.0f, (RINK_HEIGHT - PUCK_SIZE) / 2.0f)
+	};
+	SDL_snprintf(current->info_text, sizeof current->info_text, "%s的速度：每秒 (%.0f, %.0f)", pan->state == GESTURE_ENDED ? "松开时" : "现在", (double)pan->velocity.x, (double)pan->velocity.y);
+	update_info(current);
+}
+
+static bool SDLCALL wait_for_double(GestureRecognizer *gesture, GestureRecognizer *other) {
+	(void)gesture;
+	return other->taps_required == 2;
+}
+
+static void SDLCALL tap_twice_card(GestureRecognizer *tap) {
+	View *card = tap->view;
+	bool twice = tap->taps_required == 2;
+	animation_begin(card, ANIMATION_SPRING(0.3f, 0.2f));
+	if (twice) card->transform.scale_x = card->transform.scale_y = card->transform.scale_x == 1 ? 0.85f : 1;
+	else card->background = background_color(drag_colors[++puck.color % DRAG_CARD_COUNT]);
+	animation_end();
+	SDL_strlcpy(current->info_text, twice ? "双击：改变大小" : "单击：改变颜色", sizeof current->info_text);
+	update_info(current);
+}
+
+static void SDLCALL toggle_waiting(Button *button) {
+	bool waits = !puck.single->should_require_failure_of;
+	puck.single->should_require_failure_of = waits ? wait_for_double : NULL;
+	button->label.text = waits ? "单击等待双击：开" : "单击等待双击：关";
+	view_set_needs_layout(&button->base);
+	request_layout(current);
+}
+
+static void create_fling(ReviewDemo *review) {
+	static const ViewClass rink_class = {.layout_subviews = layout_placed, .update = slide_puck};
+	SDL_zero(puck);
+	View *rink = add_box(review, (SDL_FRect){0, 0, STAGE_WIDTH, RINK_HEIGHT}, 14, (SDL_Color){255, 255, 255, 255});
+	rink->view_class = &rink_class;
+	View *ball = &review->boxes[review->box_count++];
+	view_init(ball);
+	set_size(ball, PUCK_SIZE, PUCK_SIZE);
+	ball->corner_radius = (CornerRadii){PUCK_SIZE / 2.0f, PUCK_SIZE / 2.0f, PUCK_SIZE / 2.0f, PUCK_SIZE / 2.0f};
+	ball->background = background_color(drag_colors[2]);
+	view_add_pan_gesture(ball, throw_puck);
+	place(review, rink, ball, (STAGE_WIDTH - PUCK_SIZE) / 2.0f, (RINK_HEIGHT - PUCK_SIZE) / 2.0f);
+	View *card = add_box(review, (SDL_FRect){0, 266, STAGE_WIDTH, 110}, 14, drag_colors[0]);
+	view_add_subview(card, &create_text(review, "单击改变颜色，双击改变大小", 16, (SDL_Color){255, 255, 255, 255})->base);
+	puck.single = view_add_tap_gesture(card, tap_twice_card);
+	view_add_tap_gesture(card, tap_twice_card)->taps_required = 2;
+	puck.single->should_require_failure_of = wait_for_double;
+	add_control(review, "单击等待双击：开", toggle_waiting);
+	SDL_strlcpy(review->info_text, "还没有拖动", sizeof review->info_text);
+	add_info(review, 0, 392);
+}
+
+// MARK: ---视图的状态---
+// boxes 依次为外层和卡片。
+enum { STATE_LINE_COUNT = 12 };
+static struct { char lines[STATE_LINE_COUNT][40], text[STATE_LINE_COUNT * 40]; int count; Label *label; } state_history;
+
+static void add_state(const char *text) {
+	SDL_snprintf(state_history.lines[state_history.count % STATE_LINE_COUNT], sizeof state_history.lines[0], "%d. %s", state_history.count + 1, text);
+	int count = ++state_history.count;
+	*state_history.text = '\0';
+	for (int i = SDL_max(count - STATE_LINE_COUNT, 0); i < count; i++) {
+		if (*state_history.text) SDL_strlcat(state_history.text, "\n", sizeof state_history.text);
+		SDL_strlcat(state_history.text, state_history.lines[i % STATE_LINE_COUNT], sizeof state_history.text);
+	}
+	if (!state_history.label->base.parent) return; // 换页时，说明可能已经先销毁
+	view_set_needs_layout(&state_history.label->base);
+	request_layout(current);
+}
+
+static void SDLCALL card_moved(View *view) { add_state(view_get_window(view) ? "进入窗口" : "离开窗口"); }
+static void SDLCALL card_hidden(View *view) { (void)view; add_state("隐藏"); }
+static void SDLCALL card_shown(View *view) { (void)view; add_state("重新显示"); }
+static void SDLCALL card_appearance_changed(View *view) { add_state(view_is_dark(view) ? "变为深色" : "变为浅色"); }
+
+static void SDLCALL card_became_key(View *view) {
+	view->background = background_color(drag_colors[0]);
+	add_state("窗口激活");
+}
+
+static void SDLCALL card_resigned_key(View *view) {
+	view->background = background_color((SDL_Color){142, 142, 147, 255});
+	add_state("窗口不再激活");
+}
+
+static void SDLCALL toggle_card(Button *button) {
+	View *outer = &current->boxes[0], *card = &current->boxes[1];
+	bool shown = card->parent != NULL;
+	if (shown) view_remove_subview(outer, card);
+	else view_add_subview(outer, card);
+	current->detached = shown ? card : NULL;
+	button->label.text = shown ? "放回卡片" : "移除卡片";
+	view_set_needs_layout(&button->base);
+	request_layout(current);
+}
+
+static void SDLCALL toggle_outer(Button *button) {
+	View *outer = &current->boxes[0];
+	outer->hidden = !outer->hidden;
+	button->label.text = outer->hidden ? "显示外层" : "隐藏外层";
+	view_set_needs_layout(&button->base);
+	request_layout(current);
+}
+
+static void SDLCALL toggle_outer_appearance(Button *button) {
+	View *outer = &current->boxes[0];
+	outer->appearance = view_is_dark(outer) ? APPEARANCE_LIGHT : APPEARANCE_DARK;
+	view_set_needs_display(&button->base);
+}
+
+static void create_states(ReviewDemo *review) {
+	static const ViewClass card_class = {
+		.did_move_to_window = card_moved, .did_hide = card_hidden, .did_unhide = card_shown, .did_change_effective_appearance = card_appearance_changed,
+		.window_did_become_key = card_became_key, .window_did_resign_key = card_resigned_key
+	};
+	SDL_zero(state_history);
+	state_history.label = create_text(review, state_history.text, 14, current->info_color);
+	View *outer = add_box(review, (SDL_FRect){0, 0, 200, 300}, 14, COLOR_WINDOW_BACKGROUND);
+	View *card = &review->boxes[review->box_count++];
+	view_init(card);
+	set_size(card, 130, 130);
+	card->corner_radius = (CornerRadii){16, 16, 16, 16};
+	card->alignment_x = card->alignment_y = 0.5f;
+	card->background = background_color((SDL_Color){142, 142, 147, 255});
+	card->view_class = &card_class;
+	view_add_subview(card, &create_text(review, "卡片", 18, (SDL_Color){255, 255, 255, 255})->base);
+	view_add_subview(outer, card);
+	place(review, &review->stage, &state_history.label->base, 222, 4);
+	add_control(review, "移除卡片", toggle_card);
+	add_control(review, "隐藏外层", toggle_outer);
+	add_control(review, "外层的外观", toggle_outer_appearance);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -2713,7 +2987,13 @@ static const ReviewPage pages[] = {
 	{"command", "通用命令", "操作：选中表格的几行（按住 Command），用按钮、“编辑”菜单或 ⌘C 拷贝，再到输入框粘贴。打字后撤销。",
 		"应看到：命令发给正在使用的控件。没有选中时，菜单里的拷贝和删除变灰。“加星标”⌘D 只在表格中可用。", create_commands},
 	{"keyup", "松开按键和修饰键", "操作：按住方向键，再松开。按住 Shift 会更快。途中点输入框，或者切换到别的应用。再单独按 Shift、Option 等键。",
-		"应看到：按住时小球才移动，松开就停，中途离开也会停。键帽在按下时变蓝，松开时恢复，左右分开。", create_key_release}
+		"应看到：按住时小球才移动，松开就停，中途离开也会停。键帽在按下时变蓝，松开时恢复，左右分开。", create_key_release},
+	{"mouse", "鼠标的其他键", "操作：用中键或右键拖动画布，按侧键，再用右键点写着“右键”的方块。把指针停在列表上滚动。再切换到别的应用，直接点两张卡片。",
+		"应看到：画布跟着移动，侧键换底色，方块弹出自己的菜单。滚动时指针形状跟着变。macOS 上左边的卡片第一次点击只激活窗口，右边的立即计数。", create_mouse},
+	{"fling", "甩动和双击", "操作：拖动小球，移动中松开；再停住不动，然后松开。单击、双击下面的卡片，切换按钮后再试。",
+		"应看到：移动中松开时小球按当时的速度滑出，停住再松开就不动。等待打开时，单击稍慢，双击只改变大小；关闭后双击还会先改变颜色。", create_fling},
+	{"state", "视图的状态", "操作：依次点下面三个按钮，再切换到别的应用，然后回来。隐藏外层时，移除并放回卡片。",
+		"应看到：右边按顺序记录卡片收到的通知，隐藏外层时卡片也收到。窗口激活时卡片为蓝色，否则为灰色。", create_states}
 };
 
 static void destroy_paths(ReviewDemo *review) {
@@ -2726,6 +3006,8 @@ static void destroy_paths(ReviewDemo *review) {
 static void show_page(ReviewDemo *review, int page) {
 	int count = (int)SDL_arraysize(pages);
 	while (review->stage.first_child) view_destroy(review->stage.first_child);
+	view_destroy(review->detached);
+	review->detached = NULL;
 	review->image_count = review->box_count = review->label_count = review->button_count = review->glass_count = review->control_count = review->placed_count = 0;
 	review->container = (GlassEffectContainerView){0};
 	while (review->menu_count) menu_destroy(review->menus[--review->menu_count]);
@@ -2827,6 +3109,7 @@ void review_destroy(ReviewDemo *review) {
 	if (!review) return;
 	while (review->menu_count) menu_destroy(review->menus[--review->menu_count]);
 	destroy_paths(review);
+	view_destroy(review->detached);
 	if (current == review) current = NULL;
 	SDL_free(review); // 其中的视图已经随 root 释放
 }

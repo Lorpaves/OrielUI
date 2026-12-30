@@ -135,7 +135,7 @@ static bool SDLCALL perform_key_equivalent(View *view, const KeyPress *key) {
 
 static const ViewResponder responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_cancelled,
-	.press_began = press_began, .perform_key_equivalent = perform_key_equivalent, .can_become_first_responder = can_become_first_responder
+	.accepts_first_mouse = view_always_accepts_first_mouse, .press_began = press_began, .perform_key_equivalent = perform_key_equivalent, .can_become_first_responder = can_become_first_responder
 };
 
 static bool SDLCALL button_update(View *view, Uint64 now, Uint64 *next) {
@@ -178,9 +178,6 @@ static const ViewClass button_class = {
 };
 
 void button_init(Button *button, char *title) {
-	// 窗口没有激活时，第一次点击直接作用于按钮，而不只是激活窗口。应用自己的设置优先。
-	SDL_SetHintWithPriority(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1", SDL_HINT_DEFAULT);
-
 	*button = (Button){.enabled = true, .pressed_color = COLOR_QUATERNARY_LABEL, .glass.tint_amount = GLASS_TINT_SYSTEM};
 	View *base = &button->base;
 	view_init(base);

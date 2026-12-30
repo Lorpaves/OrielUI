@@ -1985,6 +1985,7 @@ static const ViewResponder *get_responder(void) {
 	responder.touch_moved = touch_moved;
 	responder.touch_ended = touch_ended;
 	responder.touch_cancelled = touch_cancelled;
+	responder.accepts_first_mouse = view_always_accepts_first_mouse;
 	responder.dragging_destination = &drag_destination;
 	responder.press_began = press_began;
 	responder.validate_command = validate_command;

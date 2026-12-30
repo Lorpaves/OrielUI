@@ -75,6 +75,20 @@ struct ViewClass {
 	bool (SDLCALL *update)(View *view, Uint64 now, Uint64 *next);
 	void (SDLCALL *animatable)(View *view, AnimatableList *list); // 登记自己的数值和颜色，让它们也能带动画
 
+	// MARK: ---状态---
+	// 状态改变之后，在下一次 view_update 中调用，可以增删视图。之前又恢复原状的不会调用。销毁还在窗口中的视图时立即调用，这时不能再销毁它。
+	// 添加到窗口中，或者从窗口中移除，与 viewDidMoveToWindow 相同，适合开始和停止计时、监听等。用 view_get_window 读取，移除之后为 NULL。
+	// 在窗口中换到另一个父视图时也会调用。子视图比父视图先调用，以下其他方法是父视图先调用。
+	void (SDLCALL *did_move_to_window)(View *view);
+	// 自己或外层的 hidden 改变之后，与 viewDidHide 和 viewDidUnhide 相同。列表中等待重复使用的行也算隐藏。
+	void (SDLCALL *did_hide)(View *view);
+	void (SDLCALL *did_unhide)(View *view);
+	// 浅色和深色改变之后，与 viewDidChangeEffectiveAppearance 相同，用 view_is_dark 读取。第一次显示之前也会调用。动态颜色会自动更新，不需要处理。
+	void (SDLCALL *did_change_effective_appearance)(View *view);
+	// 窗口开始或不再接收键盘，与 NSWindowDelegate 的 windowDidBecomeKey: 和 windowDidResignKey: 相同。添加到这样的窗口中，或者从中移除时也会调用。
+	void (SDLCALL *window_did_become_key)(View *view);
+	void (SDLCALL *window_did_resign_key)(View *view);
+
 	// MARK: ---滚动---
 	// 移动自己的 bounds_origin，让子视图中的 rect 显示出来，返回滚动结束后的 bounds_origin。
 	// rect 与子视图的 x、y 使用同一坐标。由 view_scroll_rect_to_visible 调用。

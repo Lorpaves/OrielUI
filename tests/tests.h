@@ -28,7 +28,7 @@
 #include "test_magnification.h"
 #include "test_shortcut.h"
 #include "test_system_menu.h"
-#include "test_key_release.h"
+#include "test_view_state.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -213,5 +213,11 @@ void test(){
 	test_command_routing();
 	test_edit_menu();
 	test_key_release();
+	test_pan_velocity();
+	test_tap_failure();
+	test_other_buttons();
+	test_first_mouse();
+	test_cursor_update();
+	test_view_state();
 	test_color_capacity();
 }

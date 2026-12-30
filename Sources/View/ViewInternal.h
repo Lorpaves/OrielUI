@@ -3,7 +3,7 @@
 #include "Platform/TouchpadGesture.h"
 #include "View.h"
 
-// View.c、ViewLayout.c、ViewEvent.c、ViewDraw.c、Responder.c 和 Animation.c 共用的部分，其他文件不要使用。
+// View.c、ViewLayout.c、ViewEvent.c、ViewState.c、ViewDraw.c、Responder.c 和 Animation.c 共用的部分，其他文件不要使用。
 
 const ViewClass *view_get_class(const View *view); // 没有设置 view_class 时，返回没有任何方法的，不会是 NULL
 
@@ -30,9 +30,13 @@ void view_forget_events(View *view); // view 即将销毁，不再向它发送�
 void view_guard(View *view);
 bool view_is_guarded(void);
 
-// 指针下面的视图与上次不同，需要更新 hovered。
-bool view_needs_hover_update(View *root);
-void view_update_hover(View *root);
+void view_forget_window(const View *view); // view 不再是窗口最外层的视图
+
+// 指针没有动，但下面的视图与上次不同，需要更新 hovered 和指针的形状。
+bool view_needs_pointer_update(View *root);
+void view_update_pointer(View *root);
+// 窗口没有激活时，在 location 处点击是否也交给视图，见 accepts_first_mouse。
+bool view_accepts_first_mouse(View *root, SDL_FPoint location);
 
 // 盖在最上面、接收全部事件的视图，如菜单。没有时返回 NULL。
 View *view_find_modal(const View *root);
@@ -41,7 +45,7 @@ View *view_find_modal(const View *root);
 void view_send_key(View *root, const SDL_KeyboardEvent *key); // 按下或松开
 bool view_send_menu_event(View *root, const SDL_Event *event); // 在系统的菜单栏中选择了一项。不是这种事件时返回 false
 void view_send_text(View *root, const char *text);
-bool view_update_press(const View *root, Uint64 now, Uint64 *next); // 按住达到时间时开始长按
+void view_update_gestures(const View *root, Uint64 now, Uint64 *next); // 按住达到时间时开始长按，或者没有等到双击
 void view_send_touchpad(View *root, const TouchpadGesture *gesture);
 bool view_send_scroll(View *root, const ScrollGesture *gesture); // 返回是否有视图响应
 void view_send_marked_text(View *root, const char *text, int start, int length);
@@ -59,6 +63,13 @@ void view_forget_dragging(const View *view); // view 即将销毁
 void view_handle_drop(View *root, const SDL_DropEvent *event, SDL_FPoint location);
 bool view_update_dragging(const View *root, Uint64 now, Uint64 *next);
 bool view_draw_dragging(const View *root, ViewDrawContext *ctx); // 预览图，画在最上面
+
+// MARK: ---状态---
+void view_note_removed(View *view);          // 刚刚离开父视图，可能马上又添加回来
+bool view_needs_state_update(View *root);    // 是否有需要告诉视图的变化
+bool view_update_states(View *root);         // 调用 did_move_to_window 等方法，返回 root 是否仍然存在
+void view_leave_window(View *view);          // view 即将销毁，立即告诉它和子视图
+void view_forget_states(View *view);
 
 bool view_draw_focus_ring(const View *view, ViewDrawContext *ctx);
 bool view_prepare_tree(View *view); // 依次调用 prepare_draw，返回是否有视图使用了动画

@@ -258,6 +258,10 @@ static bool SDLCALL touch_began(View *view, Touch *touch) {
 	return area != NULL;
 }
 
+static bool SDLCALL accepts_first_mouse(View *view, SDL_FPoint location) {
+	return find_area(TO_VIEW(view, AttributedLabel), location) != NULL;
+}
+
 static void SDLCALL touch_ended(View *view, Touch *touch) {
 	AttributedLabel *label = TO_VIEW(view, AttributedLabel);
 	const ClickArea *area = find_area(label, touch_get_location(touch, view));
@@ -272,7 +276,9 @@ static SDL_SystemCursor SDLCALL cursor_for_location(View *view, SDL_FPoint locat
 	return area && area->shows_hand ? SDL_SYSTEM_CURSOR_POINTER : view->cursor;
 }
 
-static const ViewResponder responder = {.touch_began = touch_began, .touch_ended = touch_ended, .cursor_for_location = cursor_for_location};
+static const ViewResponder responder = {
+	.touch_began = touch_began, .touch_ended = touch_ended, .accepts_first_mouse = accepts_first_mouse, .cursor_for_location = cursor_for_location
+};
 
 // MARK: ---Draw---
 static bool SDLCALL draw(const View *view, ViewDrawContext *ctx) {

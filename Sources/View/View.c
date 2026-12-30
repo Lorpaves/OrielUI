@@ -80,6 +80,7 @@ static void unlink_view(View *subview) {
 	subview->parent = NULL;
 	subview->omitted = subview->follows_parent = false;
 	subview->shift = (SDL_FPoint){0};
+	view_note_removed(subview);
 }
 
 void view_remove_subview(View *self, View *subview) {
@@ -141,7 +142,10 @@ void view_destroy(View *view) {
 	if (!view) { return; }
 	view_set_needs_layout(view);
 	unlink_view(view);
+	view_forget_window(view);
+	view_leave_window(view);
 	while (view->first_child) { view_destroy(view->first_child); }
+	view_forget_states(view);
 	view_forget_events(view);
 	animation_deinit(view);
 	if (view->internal.clip_cache) {

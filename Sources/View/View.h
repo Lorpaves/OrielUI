@@ -103,6 +103,8 @@ typedef struct ViewInternal {
 	SDL_FRect drawn_bounds;       // 最近一次绘制时，自己连同子视图画出的范围，用来跳过屏幕以外的部分
 	bool displayed;               // 已经绘制过。第一次显示时位置和大小直接到位，不带动画
 	bool hover_pending;           // 见 ViewEvent.c
+	Uint8 state;                  // 已经告诉过视图的状态，见 ViewState.c
+	struct View *next_removed;
 } ViewInternal;
 
 typedef struct View {

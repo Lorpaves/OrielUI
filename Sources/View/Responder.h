@@ -27,13 +27,13 @@ typedef struct TouchpadGesture TouchpadGesture;
 typedef struct DraggingDestination DraggingDestination;
 
 // MARK: ---触摸---
-// 从按下到松开的过程，与 UITouch 相同，包括鼠标左键和触屏。鼠标没有按下时的移动见 hover。
+// 从按下到松开的过程，与 UITouch 相同，包括鼠标和触屏。同时只有一个，按住一个键时不响应其他键。鼠标没有按下时的移动见 hover。
 typedef struct Touch {
 	View *view;             // 响应它的视图
 	SDL_FPoint location;    // 窗口中的位置，用 touch_get_location 换算到视图中
 	SDL_FPoint previous_location;
 	int tap_count;          // 在同一位置连续按下的次数，双击时为 2
-	Uint8 button;           // SDL_BUTTON_LEFT。右键只发送给正在显示的菜单，其他视图设置 menu
+	Uint8 button;           // 按下的键，如 SDL_BUTTON_LEFT。其他键见 right_touch_began 和 other_touch_began
 	SDL_Keymod modifiers;
 	Uint64 timestamp;       // 纳秒
 } Touch;
@@ -79,6 +79,17 @@ typedef struct ViewResponder {
 	void (SDLCALL *touch_moved)(View *view, Touch *touch); // 移到视图以外时也会收到
 	void (SDLCALL *touch_ended)(View *view, Touch *touch);
 	void (SDLCALL *touch_cancelled)(View *view, Touch *touch); // 被手势接管，或者 view 从窗口中移除
+
+	// 鼠标的右键，以及中键和侧键（SDL_BUTTON_X1 为后退，SDL_BUTTON_X2 为前进），与 rightMouseDown: 和 otherMouseDown: 相同。
+	// 返回 true 时由 view 响应，之后同样收到 touch_moved、touch_ended 或 touch_cancelled，用 touch 的 button 区分。
+	// 右键由最里面的响应：有 right_touch_began 或右键手势的视图，或者有 menu 的视图，后者弹出菜单。
+	bool (SDLCALL *right_touch_began)(View *view, Touch *touch);
+	bool (SDLCALL *other_touch_began)(View *view, Touch *touch);
+
+	// 窗口没有激活时，第一次点击是否也发送给 view，与 acceptsFirstMouse: 相同。没有设置时只激活窗口，不会误点。
+	// 返回 false 时询问外层的视图，直到响应点击的视图为止。按钮、输入框和列表总是响应，与 AppKit 相同。
+	// 只用于 macOS，Linux 和 Windows 按系统的习惯总是响应。
+	bool (SDLCALL *accepts_first_mouse)(View *view, SDL_FPoint location);
 
 	// 鼠标没有按下时，在 view 或它的子视图上移动。离开时再调用一次，inside 为 false。location 与 view 的 x、y 使用同一坐标。
 	void (SDLCALL *hover)(View *view, SDL_FPoint location, bool inside);
@@ -133,6 +144,9 @@ typedef struct ViewResponder {
 	bool (SDLCALL *autoscroll)(View *view, SDL_FPoint location, double *held, double steps);
 } ViewResponder;
 
+// 用作 accepts_first_mouse，总是返回 true。
+bool SDLCALL view_always_accepts_first_mouse(View *view, SDL_FPoint location);
+
 // view 不再响应正在进行的触控板手势，也不会收到剩余的惯性，用于把它移作他用的时候。
 void view_cancel_scroll(View *view);
 
@@ -166,7 +180,14 @@ struct GestureRecognizer {
 	void *userdata;
 	bool enabled;                 // 默认开启
 	bool cancels_touches_in_view; // 识别之后，view 自己的 touch_began 等改为收到 touch_cancelled，默认开启
+	Uint32 button_mask;           // 点击、拖动和长按响应鼠标的哪些键，如 SDL_BUTTON_MMASK，可以组合。默认为左键 SDL_BUTTON_LMASK
 	int taps_required;            // 需要连续点击几次，默认为 1
+	// 同一个视图的两个点击手势，gesture 是否要等 other 失败才响应，与 gestureRecognizer:shouldRequireFailureOfGestureRecognizer: 相同。
+	// 没有设置时，双击会先触发一次单击。返回 true 时单击要等到系统的双击时间过去，所以会慢一些：
+	//
+	//	static bool SDLCALL wait_for_double(GestureRecognizer *gesture, GestureRecognizer *other) { return other->taps_required == 2; }
+	//	single->should_require_failure_of = wait_for_double;
+	bool (SDLCALL *should_require_failure_of)(GestureRecognizer *gesture, GestureRecognizer *other);
 	float minimum_press_duration; // 长按需要多少秒，默认 0.25，与 AppKit 相同
 	float allowable_movement;     // 长按开始之前最多移动多远，默认 5
 
@@ -175,11 +196,13 @@ struct GestureRecognizer {
 	GestureState state;
 	SDL_FPoint location;    // 与 view 的 x、y 使用同一坐标
 	SDL_FPoint translation; // 拖动或长按开始以来移动的距离
+	SDL_FPoint velocity;    // 拖动的速度，每秒移动多远，与 velocityInView: 相同。松开之前停住时接近 0
 	float magnification;    // 缩放开始以来增加了多少，1 + magnification 为倍数，可能小于 0
 	float rotation;         // 旋转开始以来转了多少度，顺时针为正，与 View 的 transform 相同
 	int tap_count;          // 连续点击的次数，双击时先后为 1 和 2
 	SDL_Keymod modifiers;
 
+	bool waiting; // 由 ViewEvent.c 管理，已经点击，正在等其他手势失败
 	GestureRecognizer *next;
 };
 

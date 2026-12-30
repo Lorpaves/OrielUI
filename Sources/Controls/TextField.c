@@ -828,7 +828,7 @@ static bool SDLCALL can_become_first_responder(const View *view) {
 
 static const ViewResponder responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
-	.cursor_for_location = cursor_for_location, .press_began = press_began, .insert_text = insert_typed_text, .set_marked_text = set_marked_text,
+	.accepts_first_mouse = view_always_accepts_first_mouse, .cursor_for_location = cursor_for_location, .press_began = press_began, .insert_text = insert_typed_text, .set_marked_text = set_marked_text,
 	.can_become_first_responder = can_become_first_responder, .first_responder_changed = first_responder_changed, .menu_for_location = menu_for_location,
 	.validate_command = validate_command, .perform_command = perform_command
 };
