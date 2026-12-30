@@ -13,6 +13,10 @@ TransformMatrix view_get_matrix(const View *view);     // 包括平移，相对�
 SDL_FPoint view_get_anchor(const View *view);       // 与 view 的 x、y 使用同一坐标
 bool view_shows_nothing(const View *view);          // 背对着观看者，不显示也不响应点击
 SDL_FPoint view_to_parent(const View *view, SDL_FPoint point); // 与 view_to_local 相反
+ContentMagnification view_get_content_magnification(const View *view);
+// 子视图的坐标与 view 的坐标互相换算，包括滚动和放大。
+SDL_FPoint view_from_content(const View *view, SDL_FPoint point);
+SDL_FPoint view_to_content(const View *view, SDL_FPoint point);
 
 // content_filters 和 blur_radius 合在一起的效果。
 bool view_has_filters(const View *view);

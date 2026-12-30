@@ -31,6 +31,12 @@ typedef enum LayoutStep {
 	LAYOUT_POSITION // 设置子视图的 x 和 y
 } LayoutStep;
 
+// 子视图整体放大之后的样子，见 get_content_magnification。
+typedef struct ContentMagnification {
+	float scale;   // 1 为不放大
+	bool changing; // 倍数正在改变，这时略微模糊，以免每一帧都重新生成文字
+} ContentMagnification;
+
 struct ViewClass {
 	const ViewClass *superclass; // 由 view_class_inherit 设置，用 view_is_kind_of 判断
 
@@ -73,6 +79,9 @@ struct ViewClass {
 	// 移动自己的 bounds_origin，让子视图中的 rect 显示出来，返回滚动结束后的 bounds_origin。
 	// rect 与子视图的 x、y 使用同一坐标。由 view_scroll_rect_to_visible 调用。
 	SDL_FPoint (SDLCALL *scroll_rect_to_visible)(View *view, SDL_FRect rect);
+	// 把子视图整体放大，不改变布局，与 NSView 的 bounds 和 frame 大小不同时一样。先减去 bounds_origin，再以 view 的左上角为中心放大。
+	// 点击、悬停和坐标换算会相应地改变。省略时不放大。
+	void (SDLCALL *get_content_magnification)(const View *view, ContentMagnification *magnification);
 
 	void (SDLCALL *deinit)(View *view); // 释放内容，不包括子视图和 view 本身
 };

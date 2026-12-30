@@ -17,6 +17,27 @@ bool view_shows_nothing(const View *v) {
 	return !v->double_sided && view_has_transform(v) && transform_faces_away(&v->transform);
 }
 
+// MARK: ---放大的内容---
+ContentMagnification view_get_content_magnification(const View *view) {
+	ContentMagnification result = {.scale = 1};
+	const ViewClass *view_class = view_get_class(view);
+	if (view_class->get_content_magnification) view_class->get_content_magnification(view, &result);
+	return result;
+}
+
+SDL_FPoint view_from_content(const View *view, SDL_FPoint point) {
+	float scale = view_get_content_magnification(view).scale;
+	point = (SDL_FPoint){point.x - view->bounds_origin.x, point.y - view->bounds_origin.y};
+	if (scale == 1) return point;
+	return (SDL_FPoint){view->x + (point.x - view->x) * scale, view->y + (point.y - view->y) * scale};
+}
+
+SDL_FPoint view_to_content(const View *view, SDL_FPoint point) {
+	float scale = view_get_content_magnification(view).scale;
+	if (scale != 1) point = (SDL_FPoint){view->x + (point.x - view->x) / scale, view->y + (point.y - view->y) / scale};
+	return (SDL_FPoint){point.x + view->bounds_origin.x, point.y + view->bounds_origin.y};
+}
+
 // MARK: ---坐标---
 static const SDL_FPoint nowhere = {-1e9f, -1e9f}; // 不在任何视图中
 
@@ -60,18 +81,15 @@ SDL_FPoint view_convert_to_root(const View *view, SDL_FPoint point) {
 	for (; view; view = view->parent) {
 		point = view_to_parent(view, point);
 		point = (SDL_FPoint){point.x + view->shift.x, point.y + view->shift.y};
-		if (!view->parent) continue;
-		point.x -= view->parent->bounds_origin.x;
-		point.y -= view->parent->bounds_origin.y;
+		if (view->parent) point = view_from_content(view->parent, point);
 	}
 	return point;
 }
 
 SDL_FPoint view_convert_from_root(const View *view, SDL_FPoint point) {
 	if (view->parent) {
-		point = view_convert_from_root(view->parent, point);
-		SDL_FPoint origin = view->parent->bounds_origin, shift = view->shift;
-		point = (SDL_FPoint){point.x + origin.x - shift.x, point.y + origin.y - shift.y};
+		point = view_to_content(view->parent, view_convert_from_root(view->parent, point));
+		point = (SDL_FPoint){point.x - view->shift.x, point.y - view->shift.y};
 	}
 	return view_to_local(view, point);
 }

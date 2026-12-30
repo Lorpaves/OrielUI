@@ -22,6 +22,7 @@
 typedef struct View View;
 typedef struct Menu Menu;
 typedef struct ScrollGesture ScrollGesture;
+typedef struct TouchpadGesture TouchpadGesture;
 typedef struct DraggingDestination DraggingDestination;
 
 // MARK: ---触摸---
@@ -64,6 +65,10 @@ typedef struct ViewResponder {
 	// 触控板的手势由第一个响应移动的视图一直响应到惯性结束。之后开始新的手势时，先发送 SCROLL_PHASE_CANCELLED，
 	// 返回 true 时仍由它响应，返回 false 时重新从指针下面的视图开始。
 	bool (SDLCALL *scroll_wheel)(View *view, const ScrollGesture *gesture);
+
+	// 触控板上两指缩放，以及轻点两下，与 magnifyWithEvent: 和 smartMagnifyWithEvent: 相同。gesture 见 Platform/TouchpadGesture.h。
+	// 从指针下面的视图开始，有缩放手势的视图优先。返回 true 时由它响应，缩放时一直响应到结束，之后的返回值没有作用。
+	bool (SDLCALL *magnify)(View *view, const TouchpadGesture *gesture);
 
 	// 按键。相当于 pressesBegan:，从第一响应者开始。
 	bool (SDLCALL *press_began)(View *view, const KeyPress *press);

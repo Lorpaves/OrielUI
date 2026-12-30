@@ -40,8 +40,8 @@ static struct {
 	bool pressing;     // 长按已经开始
 } current;
 
-// 触控板上正在缩放和旋转的视图，没有时为 NULL。amount 为开始以来的总和。
-static struct { View *view; float amount; } touchpad[2];
+// 触控板上正在缩放和旋转的视图，没有时为 NULL。amount 为开始以来的总和，responds 表示由 ViewResponder 的 magnify 响应。
+static struct { View *view; float amount; bool responds; } touchpad[2];
 
 // 鼠标最近的位置，内容在它下面移动之后还需要使用。
 static struct { const View *root, *target; SDL_FPoint location; bool held; } pointer; // 只用来比较
@@ -335,26 +335,59 @@ bool view_update_press(const View *root, Uint64 now, Uint64 *next) {
 }
 
 // MARK: ---触控板---
+static void send_touchpad(View *view, bool responds, const TouchpadGesture *gesture) {
+	static const GestureState states[] = {GESTURE_BEGAN, GESTURE_CHANGED, GESTURE_ENDED, GESTURE_CANCELLED};
+	if (responds) view->responder->magnify(view, gesture);
+	else recognize(view, gesture->type == TOUCHPAD_ROTATE ? GESTURE_ROTATION : GESTURE_MAGNIFICATION, states[gesture->phase], (SDL_FPoint){gesture->x, gesture->y}, (SDL_FPoint){0});
+}
+
+// 从指针下面的视图开始，找到响应的视图。手势已经发送给 responds 为真的视图。
+static View *find_touchpad_target(View *root, const TouchpadGesture *gesture, bool *responds) {
+	View *view = view_hit_test(root, (SDL_FPoint){gesture->x, gesture->y});
+	*responds = false;
+	while (view) {
+		if (gesture->type != TOUCHPAD_SMART_MAGNIFY && has_gesture(view, gesture->type == TOUCHPAD_ROTATE ? GESTURE_ROTATION : GESTURE_MAGNIFICATION)) return view;
+		if (gesture->type != TOUCHPAD_ROTATE && view->responder && view->responder->magnify) {
+			view_guard(view);
+			*responds = view->responder->magnify(view, gesture);
+			if (!view_is_guarded()) return NULL; // 回调中已经销毁
+			if (*responds) return view;
+		}
+		view = view->floating && view->responder ? NULL : view->parent; // 菜单打开时，下面的视图不响应
+	}
+	return NULL;
+}
+
 void view_send_touchpad(View *root, const TouchpadGesture *gesture) {
-	int index = gesture->rotates;
-	GestureType type = gesture->rotates ? GESTURE_ROTATION : GESTURE_MAGNIFICATION;
-	SDL_FPoint location = {gesture->x, gesture->y};
+	if (gesture->type == TOUCHPAD_SMART_MAGNIFY) {
+		bool responds;
+		find_touchpad_target(root, gesture, &responds);
+		return;
+	}
+	int index = gesture->type == TOUCHPAD_ROTATE;
 	if (gesture->phase == TOUCHPAD_PHASE_BEGAN) {
 		View *previous = touchpad[index].view;
 		touchpad[index].view = NULL;
-		if (previous) recognize(previous, type, GESTURE_CANCELLED, location, (SDL_FPoint){0}); // 上一次没有收到结束
+		if (previous) { // 上一次没有收到结束
+			TouchpadGesture cancelled = *gesture;
+			cancelled.phase = TOUCHPAD_PHASE_CANCELLED;
+			cancelled.change = 0;
+			send_touchpad(previous, touchpad[index].responds, &cancelled);
+		}
 		if (!window_root) return;
-		View *view = view_hit_test(root, location);
-		while (view && !has_gesture(view, type)) view = view->floating && view->responder ? NULL : view->parent; // 菜单打开时，下面的视图不响应
+		touchpad[index].amount = gesture->total;
+		bool responds;
+		View *view = find_touchpad_target(root, gesture, &responds);
 		touchpad[index].view = view;
-		touchpad[index].amount = 0;
+		touchpad[index].responds = responds;
+		if (view && !responds) send_touchpad(view, false, gesture);
+		return;
 	}
 	View *view = touchpad[index].view;
 	if (!view || !is_inside(view, root)) return;
-	touchpad[index].amount += gesture->change;
-	static const GestureState states[] = {GESTURE_BEGAN, GESTURE_CHANGED, GESTURE_ENDED, GESTURE_CANCELLED};
+	touchpad[index].amount = gesture->total;
 	if (gesture->phase >= TOUCHPAD_PHASE_ENDED) touchpad[index].view = NULL;
-	recognize(view, type, states[gesture->phase], location, (SDL_FPoint){0});
+	send_touchpad(view, touchpad[index].responds, gesture);
 }
 
 // MARK: ---悬停---

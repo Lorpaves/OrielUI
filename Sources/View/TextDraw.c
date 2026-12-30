@@ -200,7 +200,7 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 			if (line->blend) {
 				color.a = line->color.a * (glyph->glyph_font == line->blend->base ? line->blend->base_share : line->blend->fallback_share);
 			}
-			int ascent = line->emoji_ascent ? line->emoji_ascent : TTF_GetFontAscent(glyph->glyph_font);
+			int ascent = line->emoji_ascent ? line->emoji_ascent : (int)SDL_lroundf((float)TTF_GetFontAscent(glyph->glyph_font) * k);
 			origin = (SDL_FPoint){(float)x, (float)y};
 			corner.x = line->left + new_x + (float)line->emoji_x;
 			corner.y = (float)(line->baseline - ascent - line->shift + line->emoji_y + (int)SDL_lroundf((float)y * k));
@@ -226,6 +226,13 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 		.kind = line->blend ? DRAW_TEXT_ADD : DRAW_TEXT, .first = first, .count = list->vertex_count - first,
 		.texture = seq->atlas_texture, .clip = line->clip, .mask = line->mask
 	}, bounds);
+}
+
+// 图集放不下太大的字形，超过这个字号（物理像素）时按它生成，绘制时再放大。
+#define MAX_GLYPH_SIZE (TEXT_ATLAS_SIZE / 2.0f)
+
+static float get_enlargement(const TextRun *run, float scale) {
+	return TTF_FontIsScalable(run->font) ? SDL_max(1.0f, TTF_GetFontSize(run->font) * scale / MAX_GLYPH_SIZE) : 1;
 }
 
 static bool has_glyph_image(const TTF_Text *text) {
@@ -288,15 +295,16 @@ static void place_emoji(LinePlacement *line, const TTF_Text *text, int size, int
 // 高出第一行的笔画（如越南文的音符）和最后一行取整后多出的一两个像素，与系统一样显示在外面，不裁掉。
 // 文字放不下时仍严格裁剪。
 static SDL_Rect get_line_clip(const TextBlock *block, int line, TTF_Text **texts, const TextRun *runs, int count,
-	int baseline, SDL_Rect clip, bool fits) {
+	int baseline, SDL_Rect clip, bool fits, float scale) {
 	int above = 0, bottom = clip.y + clip.h;
 	for (int i = 0; fits && i < count; i++) {
 		if (!runs[i].text_count) continue;
 		TTF_Text *text = *texts;
 		texts += runs[i].text_count;
 		if (runs[i].is_emoji) continue; // emoji 的大小已经包含在行高中
-		if (line == 0) above = SDL_max(above, text_get_shift(text));
-		if (line == block->line_count - 1) bottom = SDL_max(bottom, baseline - TTF_GetFontDescent(TTF_GetTextFont(text)));
+		float larger = get_enlargement(&runs[i], scale);
+		if (line == 0) above = SDL_max(above, (int)SDL_lroundf((float)text_get_shift(text) * larger));
+		if (line == block->line_count - 1) bottom = SDL_max(bottom, baseline - (int)SDL_lroundf((float)TTF_GetFontDescent(TTF_GetTextFont(text)) * larger));
 	}
 	return (SDL_Rect){clip.x, clip.y - above, clip.w, bottom - clip.y + above};
 }
@@ -385,19 +393,20 @@ static float create_texts(Renderer *r, const TextBlock *block, TextRun *runs, in
 	float total = 0;
 	for (int i = 0; i < count; i++) {
 		const TextRunStyle *style = runs[i].style;
-		float *width = &runs[i].pixel_width;
+		float *width = &runs[i].pixel_width, larger = get_enlargement(&runs[i], scale);
 		runs[i].text_count = !runs[i].is_attachment;
 		if (runs[i].is_attachment) {
 			*width = SDL_roundf(SDL_ceilf(style->width) * scale);
 		} else if (runs[i].is_emoji) {
-			if (!add_emoji(r, &runs[i], scale)) return -1;
+			if (!add_emoji(r, &runs[i], scale / larger)) return -1;
 			*width = SDL_roundf((float)style->set->emoji_height * scale);
-		} else if (changing && style->set && runs[i].font == style->set->base && !(style->run.style.attributes & TEXT_WEIGHT)) {
+		} else if (changing && larger == 1 && style->set && runs[i].font == style->set->base && !(style->run.style.attributes & TEXT_WEIGHT)) {
 			// 只有没有指定粗细的文字才会变化。
 			if (!add_blended_texts(r, &runs[i], scale, block->shown_weight, blend)) return -1;
 		} else {
-			TTF_Font *font = renderer_get_font(r, runs[i].font, scale);
+			TTF_Font *font = renderer_get_font(r, runs[i].font, scale / larger);
 			if (!font || !add_text(&r->list, r->text_engine, font, &runs[i], width)) return -1;
+			*width *= larger;
 		}
 		if (runs[i].text_count <= 1) runs[i].end_widths[0] = runs[i].end_widths[1] = *width;
 		for (int k = 0; k < 2; k++) blend->natural_widths[k] += runs[i].end_widths[k];
@@ -409,9 +418,9 @@ static float create_texts(Renderer *r, const TextBlock *block, TextRun *runs, in
 static bool draw_glyphs(RenderList *list, TTF_Text *text, const TextRun *run, LinePlacement *placement) {
 	const FontSet *set = run->style->set;
 	float scale = placement->scale;
-	placement->glyph_scale = 1;
+	placement->glyph_scale = get_enlargement(run, scale);
 	placement->emoji_ascent = placement->emoji_x = placement->emoji_y = 0;
-	placement->shift = text_get_shift(text);
+	placement->shift = (int)SDL_lroundf((float)text_get_shift(text) * placement->glyph_scale);
 	if (run->is_emoji) {
 		int ascent = (int)SDL_lroundf((float)(set->emoji_height - set->emoji_below) * scale);
 		place_emoji(placement, text, (int)run->pixel_width, ascent);
@@ -481,7 +490,7 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 	changing = blend.active;
 
 	ViewDrawContext inner = *ctx;
-	SDL_Rect clip = get_line_clip(block, index, list->lines + next_text, runs, run_count, area.baseline, area.clip, area.fits);
+	SDL_Rect clip = get_line_clip(block, index, list->lines + next_text, runs, run_count, area.baseline, area.clip, area.fits, scale);
 	if (!SDL_GetRectIntersection(&clip, &ctx->clip, &inner.clip)) return true;
 
 	// 高分屏下字距取整可能让整行多出几像素，收紧字距以免截掉最后一个字。

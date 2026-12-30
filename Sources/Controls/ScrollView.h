@@ -5,7 +5,7 @@
 // 一个方向的滚动状态。
 typedef struct ScrollAxis {
 	double position; // 已滚动的距离，始终在内容范围以内。内容很长时，单精度会丢掉很小的移动
-	double content;  // 内容总长度，包含内边距，由 view_layout 计算
+	double content;  // 内容总长度，包含内边距，由 view_layout 计算。这里的长度都是放大之后的
 	float viewport; // 可见长度
 
 	// 回弹。stretch 为超出边缘的距离，开头为负，末尾为正。
@@ -29,6 +29,17 @@ typedef struct ScrollAxis {
 	float expansion; // 指针悬停时变宽，0–1
 } ScrollAxis;
 
+// 放大的状态。
+typedef struct ScrollMagnification {
+	float value;        // 现在的倍数
+	SDL_FPoint content; // 没有放大时内容的大小
+	bool live;          // 正在用两指缩放
+	float start;        // 这次缩放开始时的倍数
+	bool animating;
+	double start_time;  // 动画第一帧的时间，0 为还没有开始
+	struct { float value; SDL_FPoint origin; } from, to; // 倍数，以及左上角显示的位置
+} ScrollMagnification;
+
 enum { SCROLL_SAMPLE_COUNT = 8 };
 
 // 子视图直接添加到 base，布局方式与普通 View 相同，超出的部分通过滚动查看。
@@ -48,9 +59,17 @@ struct ScrollView {
 	float line_scroll;         // 一行有多高，与 verticalLineScroll 相同，默认 10。拖放停在边缘时按它决定滚动的快慢，TableView 使用行高
 	// 决定松手后停在哪里，用来分页或对齐内容，与 scrollViewWillEndDragging:withVelocity:targetContentOffset: 相同。
 	// start 为开始滚动时的位置，velocity 为松手时每秒移动的距离，target 为按惯性会停下的位置。返回真正停下的位置。
-	// 没有设置时按系统的惯性滚动。鼠标滚轮在停止转动后调用。
+	// 没有设置时按系统的惯性滚动。鼠标滚轮在停止转动后调用。放大之后，这些距离仍然使用内容的坐标。
 	double (SDLCALL *target_offset)(ScrollView *scroll, bool vertical, double start, double target, float velocity);
 
+	// 触控板两指缩放内容，轻点两下在 1 倍和 1.5 倍之间切换，与 NSScrollView 的同名属性相同。默认关闭。
+	// 只改变显示的大小，不重新布局。放大之后，即使没有开启那个方向的滚动，也可以滚动查看。
+	// TableView 和 GridView 不支持。不要用在最外层的视图上，否则菜单也会跟着放大。
+	bool allows_magnification;
+	float min_magnification, max_magnification; // 默认 0.25 和 4。手指可以稍微超过，松手后弹回
+	void (SDLCALL *magnification_changed)(ScrollView *scroll); // 倍数改变时调用，包括动画的每一帧。相当于观察 magnification
+
+	ScrollMagnification magnification;
 	ScrollAxis x, y;
 	bool tracking;          // 正在响应当前手势，直到下一次手势开始
 	bool tracking_vertical; // 一次手势只沿一个方向滚动
@@ -77,12 +96,19 @@ void scroll_view_init(ScrollView *scroll);
 extern const ViewClass scroll_view_class;
 extern const ViewResponder scroll_view_responder;
 
-// 立即滚动到指定位置，超出内容范围时停在边缘。返回位置是否有变化。
+// 立即滚动到指定位置，超出内容范围时停在边缘。返回位置是否有变化。放大之后仍然使用内容的坐标，与 scrollPoint: 相同。
 bool scroll_view_scroll_to(ScrollView *scroll, float x, float y);
 
 // 平滑滚动最短的距离，让 rect 完整显示，放不下时显示开头。rect 与子视图的 x、y 使用同一坐标。
 // 返回滚动结束后的位置。
 SDL_FPoint scroll_view_reveal(ScrollView *scroll, SDL_FRect rect);
+
+float scroll_view_get_magnification(const ScrollView *scroll);
+// 与 setMagnification:centeredAtPoint: 相同，超出范围时取最小或最大的倍数。point 的位置不动，与子视图的 x、y 使用同一坐标。
+// 不需要开启 allows_magnification。
+void scroll_view_set_magnification(ScrollView *scroll, float magnification, SDL_FPoint point, bool animated);
+// 与 magnifyToFitRect: 相同，让 rect 刚好放得下，并位于中间。
+void scroll_view_magnify_to_fit(ScrollView *scroll, SDL_FRect rect, bool animated);
 
 // 设置内容的大小。自己排列子视图时（如 TableView）在 LAYOUT_POSITION 中调用，其他时候由 ScrollView 自己调用。
 void scroll_view_set_content(ScrollView *scroll, float width, float height);

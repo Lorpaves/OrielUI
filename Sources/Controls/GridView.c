@@ -418,6 +418,7 @@ static const ViewClass *get_scroller_class(void) {
 	static ViewClass view_class;
 	if (view_class.superclass) return &view_class;
 	view_class = view_class_inherit(&scroll_view_class);
+	view_class.get_content_magnification = NULL;
 	view_class.layout_subviews = layout_scroller;
 	view_class.draw_content = draw_scroller;
 	return &view_class;
@@ -1953,6 +1954,7 @@ static const ViewClass *get_class(void) {
 	static ViewClass view_class;
 	if (view_class.superclass) return &view_class;
 	view_class = view_class_inherit(&scroll_view_class);
+	view_class.get_content_magnification = NULL; // 按可见的范围创建内容，不能放大
 	view_class.fitting_size = fitting_size;
 	view_class.layout_subviews = layout_subviews;
 	view_class.prepare_draw = prepare_draw;

@@ -201,7 +201,9 @@ static void test_press_in_table(void) {
 
 static void send_pinch(View *root, bool rotates, TouchpadPhase phase, float x, float y, float change) {
 	drain_display(root); // 记住窗口正在使用的 root
-	view_send_touchpad(root, &(TouchpadGesture){.rotates = rotates, .phase = phase, .x = x, .y = y, .change = change});
+	static float totals[2];
+	totals[rotates] = (phase == TOUCHPAD_PHASE_BEGAN ? 0 : totals[rotates]) + change;
+	view_send_touchpad(root, &(TouchpadGesture){.type = rotates ? TOUCHPAD_ROTATE : TOUCHPAD_MAGNIFY, .phase = phase, .x = x, .y = y, .change = change, .total = totals[rotates]});
 }
 
 static void test_touchpad_gestures(void) {

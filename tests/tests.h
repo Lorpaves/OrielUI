@@ -25,6 +25,7 @@
 #include "test_dragging.h"
 #include "test_reorder.h"
 #include "test_gestures.h"
+#include "test_magnification.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -198,5 +199,9 @@ void test(){
 	test_press_gesture();
 	test_press_in_table();
 	test_touchpad_gestures();
+	test_magnify_gesture();
+	test_magnify_position();
+	test_magnify_drawing();
+	test_huge_text();
 	test_color_capacity();
 }

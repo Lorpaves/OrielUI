@@ -223,6 +223,8 @@ void view_scroll_rect_to_visible(const View *view, SDL_FRect rect) {
 		SDL_FPoint origin = view_class->scroll_rect_to_visible(parent, rect);
 		rect.x -= origin.x;
 		rect.y -= origin.y;
+		float scale = view_get_content_magnification(parent).scale;
+		if (scale != 1) rect = (SDL_FRect){parent->x + (rect.x - parent->x) * scale, parent->y + (rect.y - parent->y) * scale, rect.w * scale, rect.h * scale};
 		// 比可见区域大的部分会被裁剪，外层只需要露出剩下的。
 		SDL_FRect bounds = {parent->x, parent->y, parent->width, parent->height}, visible;
 		if (SDL_GetRectIntersectionFloat(&rect, &bounds, &visible)) rect = visible;
@@ -262,10 +264,10 @@ bool view_is_hidden(const View *view) {
 
 View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point) {
 	if (!view_contains(view, point)) return NULL;
-	SDL_FPoint origin = view->bounds_origin;
+	SDL_FPoint inner = view_to_content(view, point);
 	// 后添加的子视图显示在上面，优先响应。
 	for (View *child = view->last_child; child; child = child->prev_sibling) {
-		View *hit = view_hit_test(child, (SDL_FPoint){point.x + origin.x, point.y + origin.y});
+		View *hit = view_hit_test(child, inner);
 		if (hit) return hit;
 	}
 	return view;

@@ -301,6 +301,12 @@ bool view_begin_dragging_session(View *view, const DraggingItem *items, int coun
 		// 之后 view 可能改变样子，所以现在就画好。
 		if (!item.image && shown && renderer) item.image = created = view_cache_display_in_rect(view, item.frame, renderer, 0);
 		SDL_FPoint origin = view_convert_to_root(view, (SDL_FPoint){item.frame.x, item.frame.y});
+		SDL_FPoint right = view_convert_to_root(view, (SDL_FPoint){item.frame.x + item.frame.w, item.frame.y});
+		SDL_FPoint bottom = view_convert_to_root(view, (SDL_FPoint){item.frame.x, item.frame.y + item.frame.h});
+		float width = SDL_sqrtf((right.x - origin.x) * (right.x - origin.x) + (right.y - origin.y) * (right.y - origin.y));
+		float height = SDL_sqrtf((bottom.x - origin.x) * (bottom.x - origin.x) + (bottom.y - origin.y) * (bottom.y - origin.y));
+		if (SDL_fabsf(width - item.frame.w) > 0.01f) item.frame.w = width; // 放大之后显示得更大，换算的误差不算
+		if (SDL_fabsf(height - item.frame.h) > 0.01f) item.frame.h = height;
 		item.frame.x = origin.x;
 		item.frame.y = origin.y;
 		bool added = add_item(&item);

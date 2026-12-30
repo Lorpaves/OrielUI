@@ -2143,6 +2143,85 @@ static void create_gestures(ReviewDemo *review) {
 	add_control(review, "复位", reset_photo);
 }
 
+// MARK: ---放大内容---
+enum { MAP_COLUMNS = 6, MAP_ROWS = 4 };
+
+static void SDLCALL show_magnification(ScrollView *scroll) {
+	SDL_snprintf(current->info_text, sizeof current->info_text, "%.2f 倍", (double)scroll_view_get_magnification(scroll));
+	update_info(current);
+}
+
+static void SDLCALL tap_place(GestureRecognizer *tap) {
+	int index = (int)(tap->view - &current->boxes[1]);
+	SDL_snprintf(current->info_text, sizeof current->info_text, "%.2f 倍，点击了第 %d 块", (double)scroll_view_get_magnification(&current->scroll), index + 1);
+	update_info(current);
+}
+
+static void SDLCALL show_whole_map(Button *button) {
+	ReviewDemo *review = button->userdata;
+	const View *map = &review->boxes[0];
+	scroll_view_magnify_to_fit(&review->scroll, (SDL_FRect){map->x, map->y, map->width, map->height}, true);
+}
+
+// 以正在看的位置为中心。
+static void magnify_map(ReviewDemo *review, float magnification) {
+	ScrollView *scroll = &review->scroll;
+	SDL_FPoint origin = scroll_view_get_offset(scroll);
+	float now = scroll_view_get_magnification(scroll);
+	scroll_view_set_magnification(scroll, magnification, (SDL_FPoint){
+		scroll->base.x + origin.x + scroll->base.width / now / 2, scroll->base.y + origin.y + scroll->base.height / now / 2
+	}, true);
+}
+
+static void SDLCALL show_actual_size(Button *button) {
+	magnify_map(button->userdata, 1);
+}
+
+static void SDLCALL show_triple_size(Button *button) {
+	magnify_map(button->userdata, 3);
+}
+
+static void create_zoom(ReviewDemo *review) {
+	static const Gradient ground = {.end = {1, 1}, .stop_count = 3, .stops = {{.color = {204, 229, 214, 255}}, {.color = {190, 215, 240, 255}}, {.color = {232, 218, 240, 255}}}};
+	View *map = &review->boxes[review->box_count++];
+	view_init(map);
+	set_size(map, 880, 680);
+	map->background = background_gradient(&ground);
+	map->view_class = &placed_class;
+	static char names[MAP_COLUMNS * MAP_ROWS][4], notes[MAP_COLUMNS * MAP_ROWS][64];
+	for (int i = 0; i < MAP_COLUMNS * MAP_ROWS; i++) {
+		View *tile = &review->boxes[review->box_count++];
+		view_init(tile);
+		set_size(tile, 124, 134);
+		tile->corner_radius = (CornerRadii){14, 14, 14, 14};
+		tile->background = background_color(drag_colors[(i + i / MAP_COLUMNS) % DRAG_CARD_COUNT]);
+		tile->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 8, .offset_y = 2, .opacity = 0.2f};
+		tile->alignment_x = tile->alignment_y = 0.5f;
+		tile->spacing = 6;
+		SDL_snprintf(names[i], sizeof names[i], "%d", i + 1);
+		SDL_snprintf(notes[i], sizeof notes[i], "放大才看得清的小字 %d", i + 1);
+		view_add_subview(tile, &create_text(review, names[i], 30, (SDL_Color){255, 255, 255, 255})->base);
+		view_add_subview(tile, &create_text(review, notes[i], 6, (SDL_Color){255, 255, 255, 255})->base);
+		view_add_tap_gesture(tile, tap_place);
+		place(review, map, tile, 18 + (float)(i % MAP_COLUMNS) * 144, 28 + (float)(i / MAP_COLUMNS) * 162);
+	}
+	ScrollView *scroll = &review->scroll;
+	scroll_view_init(scroll);
+	scroll->horizontal = scroll->allows_magnification = true;
+	scroll->max_magnification = 8;
+	scroll->magnification_changed = show_magnification;
+	scroll->base.background = background_color(COLOR_WINDOW_BACKGROUND);
+	scroll->base.corner_radius = (CornerRadii){14, 14, 14, 14};
+	set_size(&scroll->base, STAGE_WIDTH, 340);
+	view_add_subview(&scroll->base, map);
+	place(review, &review->stage, &scroll->base, 0, 0);
+	SDL_strlcpy(review->info_text, "1.00 倍", sizeof review->info_text);
+	add_info(review, 0, 356);
+	add_control(review, "看到全部", show_whole_map);
+	add_control(review, "原来的大小", show_actual_size);
+	add_control(review, "放大到 3 倍", show_triple_size);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -2190,7 +2269,9 @@ static const ReviewPage pages[] = {
 	{"reorder", "拖动排序", "操作：拖动行和方块，也可以移到另一组。按住 Command 选几个一起拖，停在边缘会滚动，Esc 取消。",
 		"应看到：其他的平滑地让开，放开后滑到空位里。行可以拖到别的应用，如备忘录。", create_reorder},
 	{"gesture", "长按和双指", "操作：指针放在卡片上，用触控板双指缩放、旋转，也可以一起做。再按住下面的方块不放。",
-		"应看到：卡片以指针的位置为中心变化，快转正时松开会自动转正。方块按住一会儿才变大，松开恢复。", create_gestures}
+		"应看到：卡片以指针的位置为中心变化，快转正时松开会自动转正。方块按住一会儿才变大，松开恢复。", create_gestures},
+	{"zoom", "双指放大内容", "操作：指针放在方块上，触控板双指放大和缩小，再两指轻点两下。放大后滚动，点方块。",
+		"应看到：指针下面的内容不动，松手后文字变清晰。经过 1 倍时稍微停一下，超过最大或最小时变慢，松手弹回。", create_zoom}
 };
 
 static void destroy_paths(ReviewDemo *review) {

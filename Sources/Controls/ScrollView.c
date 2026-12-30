@@ -1,4 +1,6 @@
 #include "ScrollView.h"
+#include "Platform/TouchpadGesture.h"
+#include "View/Animation.h"
 #include "Foundation/utils.h"
 #include <float.h>
 
@@ -6,6 +8,9 @@
 #define STRETCH_RESISTANCE 20.0f // 手指移动 20，内容只移动 1
 #define SNAP_AMPLITUDE 0.31f     // 惯性撞到边缘时冲出的幅度
 #define SNAP_DAMPING 12.5f       // 回弹的衰减速度
+#define DETENT_RANGE 0.05f        // 缩放经过 1 倍和 0.5 倍时，在 5% 以内变慢
+#define SMART_MAGNIFICATION 1.5f // 两指轻点两下放大多少
+#define MAGNIFY_ANIMATION ANIMATION_CURVE(0.25f, 0.25f, 0.1f, 0.25f, 1) // 系统动画默认的时间和曲线
 #define BAR_WIDTH 6.0f
 #define BAR_EXPANDED_WIDTH 11.0f
 #define BAR_INSET 3.0f
@@ -142,10 +147,21 @@ static SDL_FPoint get_current(const ScrollView *scroll) {
 	return (SDL_FPoint){(float)(scroll->x.position + (double)scroll->x.stretch), (float)(scroll->y.position + (double)scroll->y.stretch)};
 }
 
+// bounds_origin 使用内容的坐标，其他的都是放大之后的距离。
+static void show_offset(ScrollView *scroll, SDL_FPoint offset) {
+	float scale = scroll->magnification.value;
+	scroll->base.bounds_origin = (SDL_FPoint){offset.x / scale, offset.y / scale};
+}
+
+static SDL_FPoint get_shown(const ScrollView *scroll) {
+	float scale = scroll->magnification.value;
+	return (SDL_FPoint){scroll->base.bounds_origin.x * scale, scroll->base.bounds_origin.y * scale};
+}
+
 // 位置被直接改变（跳转、拖动、滚轮）时，立即显示。
 static void reset_samples(ScrollView *scroll) {
 	scroll->sample_count = 0;
-	scroll->base.bounds_origin = get_current(scroll);
+	show_offset(scroll, get_current(scroll));
 }
 
 static void add_sample(ScrollView *scroll, double time) {
@@ -211,6 +227,8 @@ static void show_bars(ScrollView *scroll, double time) {
 }
 
 static void settle(ScrollView *scroll, bool vertical, float velocity, double time);
+static bool update_magnification(ScrollView *scroll, double time);
+static void finish_magnification(ScrollView *scroll);
 
 static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
@@ -230,9 +248,10 @@ static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	}
 	bool moved = update_axis(&scroll->x, shown_time, elapsed);
 	moved |= update_axis(&scroll->y, shown_time, elapsed);
-	SDL_FPoint offset = sample_offset(scroll, shown_time);
-	moved |= offset.x != scroll->base.bounds_origin.x || offset.y != scroll->base.bounds_origin.y;
-	scroll->base.bounds_origin = offset;
+	SDL_FPoint before = scroll->base.bounds_origin;
+	show_offset(scroll, sample_offset(scroll, shown_time));
+	moved |= update_magnification(scroll, time);
+	moved |= before.x != scroll->base.bounds_origin.x || before.y != scroll->base.bounds_origin.y;
 
 	const ScrollAxis *x = &scroll->x, *y = &scroll->y;
 	bool active = x->snapping || y->snapping || x->animating || y->animating || x->force != 0 || y->force != 0 ||
@@ -250,7 +269,7 @@ static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	bool settling = scroll->sample_count &&
 		time - scroll->samples[scroll->sample_count - 1].time < EVENT_TIMEOUT + scroll->latency;
 	bool expanding = x->expansion != (x->hovered || x->dragging) || y->expansion != (y->hovered || y->dragging);
-	if (settling || expanding || x->snapping || y->snapping || x->animating || y->animating) {
+	if (settling || expanding || scroll->magnification.animating || x->snapping || y->snapping || x->animating || y->animating) {
 		view_request_update(next, now);
 	} else if (alpha > 0 && !active && !always_visible) {
 		// 滚动条到时间才开始淡出，之前不需要更新。
@@ -264,7 +283,7 @@ void scroll_view_init(ScrollView *scroll) {
 	*scroll = (ScrollView){
 		.vertical = true, .bounces = true, .shows_bars = true,
 		.bar_color = color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145}), .latency = 0.008, .line_scroll = 10,
-		.header_distance = FLT_MAX, .footer_distance = FLT_MAX
+		.header_distance = FLT_MAX, .footer_distance = FLT_MAX, .min_magnification = 0.25f, .max_magnification = 4, .magnification = {.value = 1}
 	};
 	view_init(&scroll->base);
 	scroll->base.view_class = &scroll_view_class;
@@ -283,9 +302,16 @@ ScrollView *scroll_view_create(void) {
 }
 
 // MARK: ---Position---
+// 放大之后，两个方向都可以滚动。
+static bool is_enabled(const ScrollView *scroll, bool vertical) {
+	return (vertical ? scroll->vertical : scroll->horizontal) || scroll->magnification.value > 1;
+}
+
 void scroll_view_set_content(ScrollView *scroll, float width, float height) {
-	scroll->x.content = width;
-	scroll->y.content = height;
+	float scale = scroll->magnification.value;
+	scroll->magnification.content = (SDL_FPoint){width, height};
+	scroll->x.content = width * scale;
+	scroll->y.content = height * scale;
 	scroll->x.viewport = scroll->base.width;
 	scroll->y.viewport = scroll->base.height;
 	// 内容变短后不能停在末尾之外。
@@ -298,9 +324,10 @@ void scroll_view_set_content(ScrollView *scroll, float width, float height) {
 }
 
 void scroll_view_shift(ScrollView *scroll, double dy) {
+	scroll->base.bounds_origin.y += (float)dy;
+	dy *= (double)scroll->magnification.value;
 	scroll->y.position += dy;
 	scroll->y.target += dy;
-	scroll->base.bounds_origin.y += (float)dy;
 	for (int i = 0; i < scroll->sample_count; i++) scroll->samples[i].offset.y += (float)dy;
 }
 
@@ -316,8 +343,10 @@ static void jump_to(ScrollAxis *axis, double position) {
 
 bool scroll_view_scroll_to(ScrollView *scroll, float x, float y) {
 	SDL_FPoint before = scroll_view_get_offset(scroll);
-	if (scroll->horizontal) jump_to(&scroll->x, x);
-	if (scroll->vertical) jump_to(&scroll->y, y);
+	finish_magnification(scroll);
+	double scale = (double)scroll->magnification.value;
+	if (is_enabled(scroll, false)) jump_to(&scroll->x, (double)x * scale);
+	if (is_enabled(scroll, true)) jump_to(&scroll->y, (double)y * scale);
 	scroll->ignore_momentum = true; // 之前的惯性不应改变新的位置
 	reset_samples(scroll);
 	SDL_FPoint after = scroll_view_get_offset(scroll);
@@ -345,16 +374,180 @@ static float reveal_axis(ScrollView *scroll, ScrollAxis *axis, bool enabled, flo
 }
 
 SDL_FPoint scroll_view_reveal(ScrollView *scroll, SDL_FRect rect) {
+	finish_magnification(scroll);
+	float scale = scroll->magnification.value;
 	return (SDL_FPoint){
-		reveal_axis(scroll, &scroll->x, scroll->horizontal, rect.x - scroll->base.x, rect.w),
-		reveal_axis(scroll, &scroll->y, scroll->vertical, rect.y - scroll->base.y, rect.h)
+		reveal_axis(scroll, &scroll->x, is_enabled(scroll, false), (rect.x - scroll->base.x) * scale, rect.w * scale) / scale,
+		reveal_axis(scroll, &scroll->y, is_enabled(scroll, true), (rect.y - scroll->base.y) * scale, rect.h * scale) / scale
 	};
+}
+
+// MARK: ---放大---
+// 规则来自 NSScrollView 的 _applyMagnificationDelta:centeredAroundContentPoint: 和 _endMagnifyGesture。
+static bool can_magnify(const ScrollView *scroll) {
+	return scroll->base.view_class->get_content_magnification && scroll->base.width > 0 && scroll->base.height > 0;
+}
+
+static float clamp_magnification(const ScrollView *scroll, float value) {
+	return SDL_max(SDL_max(SDL_min(value, scroll->max_magnification), scroll->min_magnification), 0.0001f);
+}
+
+// 左上角显示的位置不超出内容，放得下时从开头显示。
+static SDL_FPoint clamp_origin(const ScrollView *scroll, float value, SDL_FPoint origin) {
+	SDL_FPoint content = scroll->magnification.content;
+	return (SDL_FPoint){
+		SDL_max(0, SDL_min(origin.x, content.x - scroll->base.width / value)), SDL_max(0, SDL_min(origin.y, content.y - scroll->base.height / value))
+	};
+}
+
+// 放大到 value 并且 point 不动时，左上角显示的位置。point 与子视图的 x、y 使用同一坐标。
+static SDL_FPoint get_origin_around(const ScrollView *scroll, float value, SDL_FPoint point) {
+	const View *view = &scroll->base;
+	float ratio = scroll->magnification.value / value;
+	point = (SDL_FPoint){point.x - view->x, point.y - view->y};
+	return clamp_origin(scroll, value, (SDL_FPoint){
+		point.x - (point.x - view->bounds_origin.x) * ratio, point.y - (point.y - view->bounds_origin.y) * ratio
+	});
+}
+
+static void show_magnified(ScrollView *scroll, float value, SDL_FPoint origin) {
+	ScrollMagnification *magnification = &scroll->magnification;
+	bool changed = value != magnification->value;
+	magnification->value = value;
+	scroll->x.content = (double)magnification->content.x * (double)value;
+	scroll->y.content = (double)magnification->content.y * (double)value;
+	jump_to(&scroll->x, 0);
+	jump_to(&scroll->y, 0);
+	scroll->x.position = (double)origin.x * (double)value;
+	scroll->y.position = (double)origin.y * (double)value;
+	reset_samples(scroll);
+	view_set_needs_display(&scroll->base);
+	if (changed && scroll->magnification_changed) scroll->magnification_changed(scroll);
+}
+
+static void finish_magnification(ScrollView *scroll) {
+	ScrollMagnification *magnification = &scroll->magnification;
+	if (!magnification->animating) return;
+	magnification->animating = false;
+	show_magnified(scroll, magnification->to.value, magnification->to.origin);
+}
+
+// 看到的范围均匀地变化，所以 point 途中也不动。
+static bool update_magnification(ScrollView *scroll, double time) {
+	ScrollMagnification *magnification = &scroll->magnification;
+	if (!magnification->animating) return false;
+	if (magnification->start_time == 0) magnification->start_time = time;
+	double elapsed = time - magnification->start_time;
+	show_bars(scroll, time);
+	if (elapsed >= (double)MAGNIFY_ANIMATION.duration) {
+		finish_magnification(scroll);
+		return true;
+	}
+	float t = animation_get_progress(MAGNIFY_ANIMATION, elapsed);
+	float from = 1 / magnification->from.value, to = 1 / magnification->to.value;
+	SDL_FPoint start = magnification->from.origin, end = magnification->to.origin;
+	show_magnified(scroll, 1 / (from + (to - from) * t), (SDL_FPoint){start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t});
+	return true;
+}
+
+static void magnify_to(ScrollView *scroll, float value, SDL_FPoint origin, bool animated) {
+	ScrollMagnification *magnification = &scroll->magnification;
+	magnification->animating = false;
+	scroll->tracking = false;
+	scroll->ignore_momentum = true;
+	if (!animated) {
+		show_magnified(scroll, value, origin);
+		return;
+	}
+	magnification->from.value = magnification->value;
+	magnification->from.origin = scroll->base.bounds_origin;
+	magnification->to.value = value;
+	magnification->to.origin = origin;
+	if (value == magnification->value && origin.x == scroll->base.bounds_origin.x && origin.y == scroll->base.bounds_origin.y) return;
+	magnification->start_time = 0;
+	magnification->animating = true;
+	view_set_needs_display(&scroll->base);
+}
+
+float scroll_view_get_magnification(const ScrollView *scroll) {
+	return scroll->magnification.value;
+}
+
+void scroll_view_set_magnification(ScrollView *scroll, float value, SDL_FPoint point, bool animated) {
+	if (!can_magnify(scroll)) return;
+	value = clamp_magnification(scroll, value);
+	magnify_to(scroll, value, get_origin_around(scroll, value, point), animated);
+}
+
+void scroll_view_magnify_to_fit(ScrollView *scroll, SDL_FRect rect, bool animated) {
+	const View *view = &scroll->base;
+	if (!can_magnify(scroll) || rect.w <= 0 || rect.h <= 0) return;
+	float value = clamp_magnification(scroll, SDL_min(view->width / rect.w, view->height / rect.h));
+	magnify_to(scroll, value, clamp_origin(scroll, value, (SDL_FPoint){
+		rect.x - view->x + (rect.w - view->width / value) / 2, rect.y - view->y + (rect.h - view->height / value) / 2
+	}), animated);
+}
+
+// 从一侧刚好越过 1 倍或 0.5 倍时返回它，否则返回 0。
+static float get_detent(const ScrollView *scroll, float value) {
+	const float detents[] = {1, 0.5f};
+	float start = scroll->magnification.start;
+	for (int i = 0; i < 2; i++) {
+		float detent = detents[i], range = detent * DETENT_RANGE;
+		if (start < detent && value > detent && value < detent + range) return detent;
+		if (start > detent && value < detent && value > detent - range) return detent;
+	}
+	return 0;
+}
+
+// 超出范围，或者刚好越过 1 倍和 0.5 倍时，移动得慢很多。
+static void magnify_by(ScrollView *scroll, float change, SDL_FPoint point) {
+	float value = scroll->magnification.value, moved = value * change, target = value + moved;
+	if (target != clamp_magnification(scroll, target) || get_detent(scroll, target) != 0) target = value + moved / STRETCH_RESISTANCE;
+	target = SDL_max(target, 0.0001f);
+	magnify_to(scroll, target, get_origin_around(scroll, target, point), false);
+}
+
+static bool SDLCALL magnify(View *view, const TouchpadGesture *gesture) {
+	ScrollView *scroll = TO_VIEW(view, ScrollView);
+	ScrollMagnification *magnification = &scroll->magnification;
+	if (!magnification->live && (!scroll->allows_magnification || !can_magnify(scroll))) return false;
+	// 指针下面的内容不动。
+	SDL_FPoint point = view_convert_from_root(view, (SDL_FPoint){gesture->x, gesture->y}), origin = view->bounds_origin;
+	point = (SDL_FPoint){
+		view->x + origin.x + (point.x - view->x) / magnification->value, view->y + origin.y + (point.y - view->y) / magnification->value
+	};
+	show_bars(scroll, (double)SDL_GetTicksNS() / SDL_NS_PER_SECOND);
+	if (gesture->type == TOUCHPAD_SMART_MAGNIFY) {
+		scroll_view_set_magnification(scroll, magnification->value == 1 ? SMART_MAGNIFICATION : 1, point, true);
+		return true;
+	}
+	if (gesture->phase == TOUCHPAD_PHASE_BEGAN) {
+		magnification->live = true;
+		magnification->start = magnification->value;
+		magnify_to(scroll, magnification->value, clamp_origin(scroll, magnification->value, origin), false); // 停住滚动和动画
+	}
+	if (gesture->change != 0) magnify_by(scroll, gesture->change, point);
+	if (gesture->phase >= TOUCHPAD_PHASE_ENDED) {
+		magnification->live = false;
+		float detent = get_detent(scroll, magnification->value);
+		float target = detent != 0 ? detent : clamp_magnification(scroll, magnification->value);
+		if (target != magnification->value) magnify_to(scroll, target, get_origin_around(scroll, target, point), true);
+		view_set_needs_display(view); // 重新画清楚
+	}
+	return true;
 }
 
 // MARK: ---Gesture---
 // 把窗口中的位移换算到 view 内部，依次经过每一层祖先的旋转和缩放。
 static SDL_FPoint get_local_delta(const View *view, SDL_FPoint delta) {
-	if (view->parent) delta = get_local_delta(view->parent, delta);
+	if (view->parent) {
+		delta = get_local_delta(view->parent, delta);
+		if (view_is_kind_of(view->parent, &scroll_view_class)) {
+			float scale = TO_VIEW(view->parent, ScrollView)->magnification.value;
+			delta = (SDL_FPoint){delta.x / scale, delta.y / scale};
+		}
+	}
 	return view_to_local_delta(view, delta);
 }
 
@@ -372,11 +565,11 @@ static Movement get_movement(const ScrollView *scroll, const ScrollGesture *gest
 
 // 这个方向上内容超出了可见区域。
 static bool has_overflow(const ScrollView *scroll, bool vertical) {
-	return vertical ? scroll->vertical && get_max(&scroll->y) > 0 : scroll->horizontal && get_max(&scroll->x) > 0;
+	return is_enabled(scroll, vertical) && get_max(vertical ? &scroll->y : &scroll->x) > 0;
 }
 
 static bool can_move(const ScrollView *scroll, Movement movement) {
-	return movement.vertical ? can_scroll(&scroll->y, scroll->vertical, movement.delta) : can_scroll(&scroll->x, scroll->horizontal, movement.delta);
+	return can_scroll(movement.vertical ? &scroll->y : &scroll->x, is_enabled(scroll, movement.vertical), movement.delta);
 }
 
 // 外层有还能继续滚动的 ScrollView，自己到头后交给它。
@@ -394,7 +587,7 @@ static bool can_outer_move(const ScrollView *scroll, const ScrollGesture *gestur
 static void begin_gesture(ScrollView *scroll, double time) {
 	// 显示的位置比实际稍早，从显示的位置停住，按住正在滚动的内容时不会跳动。
 	ScrollAxis *axes[] = {&scroll->x, &scroll->y};
-	const float shown[] = {scroll->base.bounds_origin.x, scroll->base.bounds_origin.y};
+	const float shown[] = {get_shown(scroll).x, get_shown(scroll).y};
 	for (int i = 0; i < 2; i++) {
 		axes[i]->position = clamp_position(axes[i], shown[i]);
 		axes[i]->stretch = shown[i] - axes[i]->position;
@@ -416,7 +609,8 @@ static void begin_gesture(ScrollView *scroll, double time) {
 static void settle(ScrollView *scroll, bool vertical, float velocity, double time) {
 	ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
 	double target = clamp_position(axis, axis->position + (double)(velocity * MOMENTUM_TIME));
-	target = scroll->target_offset(scroll, vertical, axis->start, target, velocity);
+	float scale = scroll->magnification.value;
+	target = scroll->target_offset(scroll, vertical, axis->start / (double)scale, target / (double)scale, velocity / scale) * (double)scale;
 	start_glide(axis, target, velocity, time);
 	reset_samples(scroll);
 	scroll->ignore_momentum = true;
@@ -463,6 +657,7 @@ static bool interrupt(ScrollView *scroll, double time) {
 static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
 	ScrollPhase phase = gesture->phase;
+	if (scroll->magnification.live || scroll->magnification.animating) return true; // 正在缩放时不滚动
 	if (phase == SCROLL_PHASE_WHEEL) return handle_wheel(scroll, gesture);
 	if (phase == SCROLL_PHASE_CANCELLED) return scroll->tracking && interrupt(scroll, gesture->time);
 	if (scroll->tracking && phase == SCROLL_PHASE_BEGAN) interrupt(scroll, gesture->time);
@@ -510,18 +705,18 @@ static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
 // 轨道的可用长度，两端留出边距。
 static float get_track_length(const ScrollView *scroll, bool vertical) {
 	float length = (vertical ? scroll->y.viewport : scroll->x.viewport) - BAR_INSET * 2;
-	bool both = scroll->horizontal && scroll->vertical && get_max(&scroll->x) > 0 && get_max(&scroll->y) > 0;
+	bool both = has_overflow(scroll, false) && has_overflow(scroll, true);
 	return both ? length - BAR_CORNER : length;
 }
 
 void scroll_view_get_bar(const ScrollView *scroll, bool vertical, float *start, float *length) {
 	const ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
-	bool enabled = vertical ? scroll->vertical : scroll->horizontal;
+	bool enabled = is_enabled(scroll, vertical);
 	float max = (float)get_max(axis), track = get_track_length(scroll, vertical);
 	*start = *length = 0;
 	if (!enabled || max <= 0 || track < BAR_MIN_LENGTH) return;
 	// 超出边缘时滑块随之变短。
-	float shown = vertical ? scroll->base.bounds_origin.y : scroll->base.bounds_origin.x, position = (float)clamp_position(axis, (double)shown);
+	float shown = vertical ? get_shown(scroll).y : get_shown(scroll).x, position = (float)clamp_position(axis, (double)shown);
 	*length = SDL_max(BAR_MIN_LENGTH, track * axis->viewport / ((float)axis->content + SDL_fabsf(shown - position)));
 	*start = BAR_INSET + (track - *length) * position / max;
 }
@@ -678,8 +873,8 @@ static bool SDLCALL autoscroll(View *view, SDL_FPoint location, double *held, do
 	point.x -= view->x;
 	point.y -= view->y;
 	if (point.x < 0 || point.y < 0 || point.x > view->width || point.y > view->height) return false;
-	bool scrolls = autoscroll_axis(&scroll->x, scroll->horizontal, scroll->line_scroll, point.x, held, steps);
-	scrolls |= autoscroll_axis(&scroll->y, scroll->vertical, scroll->line_scroll, point.y, held, steps);
+	bool scrolls = autoscroll_axis(&scroll->x, is_enabled(scroll, false), scroll->line_scroll, point.x, held, steps);
+	scrolls |= autoscroll_axis(&scroll->y, is_enabled(scroll, true), scroll->line_scroll, point.y, held, steps);
 	if (!scrolls || !held) return scrolls;
 	scroll->ignore_momentum = true;
 	reset_samples(scroll);
@@ -689,7 +884,7 @@ static bool SDLCALL autoscroll(View *view, SDL_FPoint location, double *held, do
 
 const ViewResponder scroll_view_responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
-	.hover = hover, .scroll_wheel = scroll_wheel, .hit_test = hit_test, .autoscroll = autoscroll
+	.hover = hover, .scroll_wheel = scroll_wheel, .magnify = magnify, .hit_test = hit_test, .autoscroll = autoscroll
 };
 
 // MARK: ---淡出---
@@ -706,8 +901,8 @@ static int SDLCALL get_content_masks(const View *view, Gradient masks[2]) {
 	for (int vertical = 0; vertical < 2 && scroll->edge_fade > 0; vertical++) {
 		const ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
 		float size = vertical ? view->height : view->width, length = SDL_min(scroll->edge_fade, size / 2);
-		if (!(vertical ? scroll->vertical : scroll->horizontal) || length <= 0) continue;
-		double before = (double)(vertical ? view->bounds_origin.y : view->bounds_origin.x);
+		if (!is_enabled(scroll, vertical) || length <= 0) continue;
+		double before = (double)(vertical ? get_shown(scroll).y : get_shown(scroll).x);
 		SDL_Color start = get_edge_color(before, vertical ? scroll->header_distance : FLT_MAX, length);
 		SDL_Color end = get_edge_color(axis->content - (double)size - before, vertical ? scroll->footer_distance : FLT_MAX, length);
 		if (start.a == 255 && end.a == 255) continue;
@@ -740,7 +935,13 @@ static SDL_FPoint SDLCALL scroll_rect_to_visible(View *view, SDL_FRect rect) {
 	return scroll_view_reveal(TO_VIEW(view, ScrollView), rect);
 }
 
+static void SDLCALL get_content_magnification(const View *view, ContentMagnification *magnification) {
+	const ScrollView *scroll = TO_VIEW(view, ScrollView);
+	magnification->scale = scroll->magnification.value;
+	magnification->changing = scroll->magnification.live || scroll->magnification.animating;
+}
+
 const ViewClass scroll_view_class = {
 	.get_min_width = get_min_width, .get_min_height = get_min_height, .layout_subviews = layout_subviews,
-	.draw_above = draw_bars, .get_content_masks = get_content_masks, .get_drawn_bounds = view_draws_nearby, .update = update, .scroll_rect_to_visible = scroll_rect_to_visible
+	.draw_above = draw_bars, .get_content_masks = get_content_masks, .get_drawn_bounds = view_draws_nearby, .update = update, .scroll_rect_to_visible = scroll_rect_to_visible, .get_content_magnification = get_content_magnification
 };

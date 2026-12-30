@@ -132,7 +132,7 @@ typedef struct View {
 	// 不参与父视图的排列，占满父视图，里面的位置由自己的 layout_subviews 决定，相当于 NSStackView 中不在 arrangedSubviews 的子视图。
 	// 添加到最外层时，最先收到按键。用于菜单等盖在上面的内容。
 	bool floating;
-	// 全部子视图向左上移动的距离，与 NSView 的 bounds.origin 相同，ScrollView 用它滚动。
+	// 全部子视图向左上移动的距离，与 NSView 的 bounds.origin 相同，ScrollView 用它滚动。单位与子视图相同，不受 ScrollView 的放大影响。
 	// 只影响显示和点击的位置，不影响布局。改变时直接到位，之后调用 view_set_needs_display。
 	SDL_FPoint bounds_origin;
 

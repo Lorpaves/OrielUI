@@ -16,12 +16,17 @@ static TouchpadPhase get_phase(NSEventPhase phase) {
 static void push_gesture(NSEvent *event) {
 	SDL_WindowID window = system_window_get_id(event.window);
 	if (!window) return;
-	bool rotates = event.type == NSEventTypeRotate;
+	static float totals[2]; // 与 NSMagnificationGestureRecognizer 和 NSRotationGestureRecognizer 相同，依次相加
+	bool rotates = event.type == NSEventTypeRotate, taps = event.type == NSEventTypeSmartMagnify;
+	float change = taps ? 0 : rotates ? -event.rotation : (float)event.magnification; // 系统以逆时针为正
+	TouchpadPhase phase = taps ? TOUCHPAD_PHASE_ENDED : get_phase(event.phase);
+	if (phase == TOUCHPAD_PHASE_BEGAN) totals[rotates] = 0;
+	if (!taps) totals[rotates] += change;
 	SDL_FPoint point = system_window_get_location(event);
 	Uint32 index = queue_count++ % QUEUE_SIZE;
 	queue[index] = (TouchpadGesture){
-		.rotates = rotates, .phase = get_phase(event.phase), .x = point.x, .y = point.y,
-		.change = rotates ? -event.rotation : (float)event.magnification // 系统以逆时针为正
+		.type = taps ? TOUCHPAD_SMART_MAGNIFY : rotates ? TOUCHPAD_ROTATE : TOUCHPAD_MAGNIFY, .phase = phase,
+		.x = point.x, .y = point.y, .change = change, .total = taps ? 0 : totals[rotates]
 	};
 	SDL_PushEvent(&(SDL_Event){.user = {.type = event_type, .windowID = window, .code = (Sint32)index, .data1 = queue}});
 }
@@ -30,7 +35,7 @@ bool touchpad_gesture_from_event(const SDL_Event *event, TouchpadGesture *gestur
 	if (!monitor) {
 		event_type = SDL_RegisterEvents(1);
 		@autoreleasepool {
-			monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify | NSEventMaskRotate handler:^(NSEvent *received) {
+			monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify | NSEventMaskRotate | NSEventMaskSmartMagnify handler:^(NSEvent *received) {
 				push_gesture(received);
 				return received;
 			}];

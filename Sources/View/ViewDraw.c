@@ -359,14 +359,12 @@ static SDL_FRect measure_bounds(View *view) {
 		});
 	}
 	SDL_FPoint shift = animation_get_shift(view);
-	shift.x -= view->bounds_origin.x;
-	shift.y -= view->bounds_origin.y;
+	float scale = view_get_content_magnification(view).scale;
 	for (View *child = view->first_child; child; child = child->next_sibling) {
 		SDL_FRect inner = measure_bounds(child);
 		if (view->clip_to_bounds || view->mask_gradient || is_empty_bounds(inner)) continue;
-		inner.x += shift.x + child->shift.x;
-		inner.y += shift.y + child->shift.y;
-		bounds = unite_bounds(bounds, inner);
+		SDL_FPoint corner = view_from_content(view, (SDL_FPoint){inner.x + child->shift.x, inner.y + child->shift.y});
+		bounds = unite_bounds(bounds, (SDL_FRect){corner.x + shift.x, corner.y + shift.y, inner.w * scale, inner.h * scale});
 	}
 	if (view_has_filters(view)) {
 		float blur = get_filter(view, false).blur * 3; // 再远就看不出来了
@@ -502,6 +500,7 @@ static bool is_separate(const View *view) {
 
 // 找到里面的液态玻璃，超过 LIQUID_MAX_SHAPES 的单独绘制。
 static void collect_glass(const View *view, SDL_FPoint offset, GlassGroup *group) {
+	if (view_get_content_magnification(view).scale != 1) return; // 放大的内容画在离屏纹理中
 	SDL_FPoint shift = animation_get_shift(view), origin = view->bounds_origin;
 	offset = (SDL_FPoint){offset.x + shift.x - origin.x, offset.y + shift.y - origin.y};
 	for (const View *child = view->first_child; child; child = child->next_sibling) {
@@ -658,18 +657,18 @@ static bool draw_glass(const View *view, ViewDrawContext ctx, Uint32 glass) {
 	}, bounds);
 }
 
-// 自己的内容和子视图。
-static bool draw_content(const View *view, ViewDrawContext ctx) {
-	const ViewClass *view_class = view_get_class(view);
-	if (view->width > 0 && view->height > 0 && view_class->draw_content &&
-	    !view_class->draw_content(view, &ctx)) return false;
+// 怎样变换。magnification 为大约放大多少，决定离屏纹理的精细程度。
+typedef struct Projection {
+	TransformMatrix matrix;
+	SDL_FPoint anchor; // 与 view 的 x、y 使用同一坐标
+	float magnification;
+	enum { PROJECT_VIEW, PROJECT_BODY, PROJECT_SUBVIEWS } part; // 整个视图，毛玻璃以外的内容，或者只有子视图
+	bool exact; // 按 magnification 绘制，与直接画一样清晰。每次改变都会重新生成文字
+} Projection;
 
-	// 滚动只移动子视图。对齐到物理像素，避免滚动时文字和背景错开。
-	ctx.offset_x -= SDL_roundf(view->bounds_origin.x * ctx.scale) / ctx.scale;
-	ctx.offset_y -= SDL_roundf(view->bounds_origin.y * ctx.scale) / ctx.scale;
-	SDL_FPoint shift = animation_get_shift(view);
-	ctx.offset_x += shift.x;
-	ctx.offset_y += shift.y;
+static bool draw_projected(const View *view, Projection projection, const ViewDrawContext *ctx, float opacity);
+
+static bool draw_subviews(const View *view, ViewDrawContext ctx) {
 	if (view->leaves_below && !draw_leaving(view, &ctx)) return false;
 	// 没有背景或尺寸为零的布局容器也可能有可见的子视图。
 	for (const View *child = view->first_child; child; child = child->next_sibling) {
@@ -680,6 +679,30 @@ static bool draw_content(const View *view, ViewDrawContext ctx) {
 		if (!view_draw_tree(child, &inner)) return false;
 	}
 	return view->leaves_below || draw_leaving(view, &ctx);
+}
+
+// 自己的内容和子视图。
+static bool draw_content(const View *view, ViewDrawContext ctx) {
+	const ViewClass *view_class = view_get_class(view);
+	if (view->width > 0 && view->height > 0 && view_class->draw_content &&
+	    !view_class->draw_content(view, &ctx)) return false;
+
+	// 滚动只移动子视图。对齐到物理像素，避免滚动时文字和背景错开。
+	ContentMagnification magnified = view_get_content_magnification(view);
+	float scale = magnified.scale;
+	SDL_FPoint shift = animation_get_shift(view);
+	SDL_FPoint origin = {
+		SDL_roundf(view->bounds_origin.x * scale * ctx.scale) / ctx.scale, SDL_roundf(view->bounds_origin.y * scale * ctx.scale) / ctx.scale
+	};
+	if (scale != 1) return draw_projected(view, (Projection){
+		.matrix = {.x = {scale, 0}, .y = {0, scale}, .translation = {shift.x - origin.x, shift.y - origin.y}}, .anchor = {view->x, view->y},
+		.magnification = scale, .part = PROJECT_SUBVIEWS, .exact = !magnified.changing
+	}, &ctx, ctx.opacity);
+	ctx.offset_x -= origin.x;
+	ctx.offset_y -= origin.y;
+	ctx.offset_x += shift.x;
+	ctx.offset_y += shift.y;
+	return draw_subviews(view, ctx);
 }
 
 static SDL_FRect get_area(const View *view, const ViewDrawContext *ctx) {
@@ -720,15 +743,6 @@ static bool draw_body(const View *view, ViewDrawContext ctx) {
 	return !view_class->draw_above || view_class->draw_above(view, &ctx); // 固定不动，不随子视图滚动
 }
 
-// 怎样变换。magnification 为大约放大多少，决定离屏纹理的精细程度。
-typedef struct Projection {
-	TransformMatrix matrix;
-	SDL_FPoint anchor; // 与 view 的 x、y 使用同一坐标
-	float magnification;
-} Projection;
-
-static bool draw_projected(const View *view, Projection projection, const ViewDrawContext *ctx, float opacity, bool body);
-
 static bool draw_contents(const View *view, ViewDrawContext ctx, Uint32 glass) {
 	if (glass && !draw_glass(view, ctx, glass)) return false;
 	const GlassEffect *effect = get_glass(view);
@@ -736,8 +750,8 @@ static bool draw_contents(const View *view, ViewDrawContext ctx, Uint32 glass) {
 	// 玻璃的形状已经放大，内容跟着放大。
 	float scale = 1 + effect->press.scale;
 	return draw_projected(view, (Projection){
-		.matrix = {.x = {scale, 0}, .y = {0, scale}}, .anchor = {view->x + view->width / 2, view->y + view->height / 2}, .magnification = scale
-	}, &ctx, ctx.opacity, true);
+		.matrix = {.x = {scale, 0}, .y = {0, scale}}, .anchor = {view->x + view->width / 2, view->y + view->height / 2}, .magnification = scale, .part = PROJECT_BODY
+	}, &ctx, ctx.opacity);
 }
 
 // 毛玻璃、阴影和内容。shadow 为假时，阴影已经由外层处理。
@@ -915,8 +929,8 @@ static SDL_FPoint get_snap(const Projection *projection, SDL_FPoint corner, floa
 	return (SDL_FPoint){SDL_roundf(pos.x * scale) / scale - pos.x, SDL_roundf(pos.y * scale) / scale - pos.y};
 }
 
-// 先按没有变换的样子画到离屏纹理，再把纹理贴到变换后的位置。body 为真时只包括毛玻璃以外的内容。
-static bool draw_projected(const View *view, Projection projection, const ViewDrawContext *ctx, float opacity, bool body) {
+// 先按没有变换的样子画到离屏纹理，再把纹理贴到变换后的位置。
+static bool draw_projected(const View *view, Projection projection, const ViewDrawContext *ctx, float opacity) {
 	const TransformMatrix *matrix = &projection.matrix;
 	SDL_Rect visible;
 	SDL_FPoint point;
@@ -926,7 +940,7 @@ static bool draw_projected(const View *view, Projection projection, const ViewDr
 	anchor->x += ctx->offset_x;
 	anchor->y += ctx->offset_y;
 	ViewDrawContext inner = *ctx;
-	inner.scale *= get_raster_scale(view, projection.magnification, ctx->scale);
+	inner.scale *= projection.exact ? projection.magnification : get_raster_scale(view, projection.magnification, ctx->scale);
 	inner.opacity = 1;
 	inner.mask = 0;
 	inner.transformed = true;
@@ -946,6 +960,7 @@ static bool draw_projected(const View *view, Projection projection, const ViewDr
 	SDL_FPoint middle = {
 		SDL_roundf((view->x + ctx->offset_x + view->width / 2) * inner.scale), SDL_roundf((view->y + ctx->offset_y + view->height / 2) * inner.scale)
 	};
+	if (projection.part == PROJECT_SUBVIEWS) middle = (SDL_FPoint){area.x + area.w / 2, area.y + area.h / 2}; // 可能已经滚动到很远的地方
 	float left = maxf(area.x, middle.x - half), right = minf(area.x + area.w, middle.x + half);
 	float top = maxf(area.y, middle.y - half), bottom = minf(area.y + area.h, middle.y + half);
 	if (left >= right || top >= bottom) return true; // 在屏幕以外。缩得很小时换算后的数值很大，不能直接转为整数
@@ -956,7 +971,8 @@ static bool draw_projected(const View *view, Projection projection, const ViewDr
 	RenderList *list = &ctx->renderer->list;
 	RenderGroup info = {.opacity = opacity, .scale = inner.scale, .transformed = true, .in_transform = true};
 	if (!render_list_begin_group(list, info, ctx->clip, ctx->mask)) return false;
-	if (!(body ? draw_body(view, inner) : draw_layers(view, inner))) return false; // 出错后整个列表都会清空
+	bool drawn = projection.part == PROJECT_BODY ? draw_body(view, inner) : projection.part == PROJECT_SUBVIEWS ? draw_subviews(view, inner) : draw_layers(view, inner);
+	if (!drawn) return false; // 出错后整个列表都会清空
 
 	RenderGroup *group = &list->groups[list->current_group - 1];
 	if (!SDL_RectEmpty(&group->bounds)) group->bounds = expand_rect(group->bounds, 1, 1); // 留出一圈透明像素，旋转后的边缘才是平滑的
@@ -982,7 +998,7 @@ static bool draw_transformed(const View *view, const ViewDrawContext *ctx, float
 		nearest = minf(nearest, transform_get_depth(&projection.matrix, corner));
 	}
 	projection.magnification /= maxf(nearest, 0.25f);
-	return draw_projected(view, projection, ctx, opacity, false);
+	return draw_projected(view, projection, ctx, opacity);
 }
 
 // 先正常画到离屏纹理，再与后面的画面混合。
