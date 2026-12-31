@@ -62,11 +62,13 @@ add_library(
 	Sources/View/ViewTransform.c
 	Sources/View/Window.c
 	Sources/Controls/AttributedLabel.c
+	Sources/Controls/Box.c
 	Sources/Controls/Button.c
 	Sources/Controls/ButtonMark.c
 	Sources/Controls/ComboBox.c
 	Sources/Controls/Control.c
 	Sources/Controls/ControlDraw.c
+	Sources/Controls/Disclosure.c
 	Sources/Controls/GlassEffectView.c
 	Sources/Controls/GridLayout.c
 	Sources/Controls/GridView.c
@@ -84,8 +86,10 @@ add_library(
 	Sources/Controls/SegmentedControl.c
 	Sources/Controls/Shape.c
 	Sources/Controls/Slider.c
+	Sources/Controls/SplitView.c
 	Sources/Controls/Stepper.c
 	Sources/Controls/Switch.c
+	Sources/Controls/TabView.c
 	Sources/Controls/TableView.c
 	Sources/Controls/TextField.c
 )

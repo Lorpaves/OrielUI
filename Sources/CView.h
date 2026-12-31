@@ -19,8 +19,10 @@
 
 // 控件
 #include "Controls/AttributedLabel.h"
+#include "Controls/Box.h"
 #include "Controls/Button.h"
 #include "Controls/ComboBox.h"
+#include "Controls/Disclosure.h"
 #include "Controls/GlassEffectView.h"
 #include "Controls/GridView.h"
 #include "Controls/Image.h"
@@ -35,8 +37,10 @@
 #include "Controls/SegmentedControl.h"
 #include "Controls/Shape.h"
 #include "Controls/Slider.h"
+#include "Controls/SplitView.h"
 #include "Controls/Stepper.h"
 #include "Controls/Switch.h"
+#include "Controls/TabView.h"
 #include "Controls/TableView.h"
 #include "Controls/TextField.h"
 

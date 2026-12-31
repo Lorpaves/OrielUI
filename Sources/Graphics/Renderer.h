@@ -96,7 +96,8 @@ typedef struct {
 	float black, white, saturation, dark;
 	float fill, fill_opacity, frosted, highlight;
 	float lift, contrast, chroma, prepared;
-	float pressed, thickness, damping, _pad;
+	float pressed, thickness, damping, rim_width;
+	float rim_threshold, rim_curve, rim_shade, _pad;
 } LiquidUniform;
 
 // 毛玻璃：模糊后面的画面，再提高饱和度、盖上颜色、限制亮度。

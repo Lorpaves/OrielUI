@@ -640,6 +640,158 @@ static void create_passwords(View *panel) {
 	}
 }
 
+// MARK: ---分栏---
+static void describe_split(SplitView *split) {
+	const SplitItem *first = split_view_get_item(split, 0), *second = split_view_get_item(split, 1);
+	if (first->collapsed) SDL_snprintf(demo.info_text, sizeof demo.info_text, "侧边栏已经收起，右边宽 %.0f", (double)second->thickness);
+	else SDL_snprintf(demo.info_text, sizeof demo.info_text, "%.0f 和 %.0f", (double)first->thickness, (double)second->thickness);
+	update_info();
+}
+
+static void SDLCALL show_split(SplitView *split) {
+	describe_split(split);
+}
+
+static void SDLCALL toggle_sidebar(Button *button, void *context) {
+	(void)button;
+	SplitView *split = context;
+	SplitItem *sidebar = split_view_get_item(split, 0);
+	split_view_set_collapsed(split, sidebar, !sidebar->collapsed, true);
+	describe_split(split);
+}
+
+static View *create_pane(char *const *lines, int count, SDL_Color color) {
+	View *pane = view_create();
+	pane->padding = (EdgeInset){10, 10, 10, 10};
+	pane->spacing = 8;
+	pane->background = background_color(color);
+	for (int i = 0; i < count; i++) add_text(pane, lines[i], 13, FONT_WEIGHT_REGULAR, COLOR_LABEL)->max_lines = 1;
+	return pane;
+}
+
+static SplitView *add_split(View *panel, float height) {
+	SplitView *split = split_view_create();
+	split->base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	split->base.height = height;
+	split->base.border = (Border){.width = 1, .color = COLOR_SEPARATOR};
+	split->on_resize = show_split;
+	view_add_subview(panel, &split->base);
+	view_release(&split->base);
+	return split;
+}
+
+static void create_splits(View *panel) {
+	static char *const folders[] = {"收件箱", "已发送", "草稿"}, *const mail[] = {"周末的安排", "周六早上九点在公园门口见面，记得带水。"}, *const parts[] = {"上", "中", "下"};
+	panel->spacing = 14;
+	SplitView *split = add_split(panel, 150);
+	View *panes[] = {create_pane(folders, 3, COLOR_UNDER_PAGE_BACKGROUND), create_pane(mail, 2, (SDL_Color){0})};
+	SplitItem *sidebar = split_view_add_sidebar(split, panes[0]);
+	sidebar->thickness = 110;
+	sidebar->minimum_thickness = 80;
+	split_view_add_item(split, panes[1])->minimum_thickness = 90;
+	for (int i = 0; i < 2; i++) view_release(panes[i]);
+	button_set_action(add_button(panel, "显示或隐藏侧边栏", -1, IMAGE_POSITION_LEADING), toggle_sidebar, split, NULL);
+	split = add_split(panel, 170); // 上下排列，粗的分隔线
+	split->on_resize = NULL;
+	view_set_axis(&split->base, AXIS_VERTICAL);
+	split_view_set_divider_style(split, SPLIT_DIVIDER_THICK);
+	for (int i = 0; i < 3; i++) {
+		View *pane = create_pane(&parts[i], 1, COLOR_UNDER_PAGE_BACKGROUND);
+		split_view_add_item(split, pane)->minimum_thickness = 32;
+		view_release(pane);
+	}
+}
+
+// MARK: ---标签页---
+static void SDLCALL show_tab(TabView *tabs, int index) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "切换到了“%s”", tab_view_get_label(tabs, index));
+	update_info();
+}
+
+static TabView *add_tabs(View *panel, float height, ControlSize size, TabPosition position) {
+	static char *const names[] = {"通用", "外观", "高级"}, *const options[][2] = {{"登录时打开", "显示在菜单栏"}, {"使用大图标", "减少动画"}, {"开发者模式", "详细日志"}};
+	TabView *tabs = tab_view_create();
+	tabs->base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	tabs->base.height = height;
+	tabs->on_select = show_tab;
+	for (int i = 0; i < 3; i++) {
+		View *page = view_create();
+		page->padding = (EdgeInset){10, 10, 14, 14};
+		page->spacing = 8;
+		for (int k = 0; k < 2; k++) add_check_box(page, options[i][k], k == 0 ? CONTROL_STATE_ON : CONTROL_STATE_OFF);
+		tab_view_add_tab(tabs, names[i], page);
+		view_release(page);
+	}
+	tab_view_set_control_size(tabs, size);
+	tab_view_set_position(tabs, position);
+	view_add_subview(panel, &tabs->base);
+	view_release(&tabs->base);
+	return tabs;
+}
+
+static void create_tabs(View *panel) {
+	panel->spacing = 14;
+	add_tabs(panel, 110, CONTROL_SIZE_REGULAR, TAB_POSITION_TOP);
+	add_tabs(panel, 106, CONTROL_SIZE_SMALL, TAB_POSITION_BOTTOM);
+	tab_view_set_bordered(add_tabs(panel, 90, CONTROL_SIZE_LARGE, TAB_POSITION_TOP), false);
+}
+
+// MARK: ---折叠---
+static void SDLCALL show_disclosure(Disclosure *disclosure) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "%s了“%s”", disclosure->expanded ? "展开" : "收起", disclosure_get_title(disclosure));
+	update_info();
+}
+
+static Disclosure *add_disclosure(View *parent, char *title, char *const *options, int count) {
+	Disclosure *disclosure = disclosure_create(title);
+	disclosure->on_change = show_disclosure;
+	for (int i = 0; i < count; i++) add_check_box(disclosure_get_content_view(disclosure), options[i], CONTROL_STATE_OFF);
+	view_add_subview(parent, &disclosure->base);
+	view_release(&disclosure->base);
+	return disclosure;
+}
+
+static void create_disclosures(View *panel) {
+	static char *const options[] = {"保留原始文件", "包括子文件夹"}, *const formats[] = {"PNG", "JPEG", "HEIC"};
+	panel->spacing = 8;
+	Disclosure *disclosure = add_disclosure(panel, "更多选项", options, 2);
+	add_disclosure(disclosure_get_content_view(disclosure), "格式", formats, 3); // 可以嵌套
+	add_check_box(panel, "下面的内容会让开", CONTROL_STATE_ON);
+	add_disclosure(panel, "带动画", formats, 3)->animates = true;
+	add_check_box(panel, "平滑地让开", CONTROL_STATE_ON);
+	disclosure_set_enabled(add_disclosure(panel, "不可用", options, 2), false);
+}
+
+// MARK: ---分组框---
+static void add_separator(View *parent) {
+	Box *line = box_create_separator();
+	view_add_subview(parent, &line->base);
+	view_release(&line->base);
+}
+
+static void create_boxes(View *panel) {
+	static char *const names[] = {"横幅", "声音", "标记"};
+	panel->spacing = 14;
+	for (int i = 0; i < 2; i++) {
+		Box *box = box_create(i ? NULL : "通知");
+		box->base.sizing_rule_horizontal = SIZING_RULE_GROW;
+		View *content = box_get_content_view(box);
+		content->padding = (EdgeInset){6, 6, 8, 8};
+		for (int k = 0; k < 3; k++) {
+			if (i && k) add_separator(content); // 横线
+			add_check_box(content, names[k], k ? CONTROL_STATE_OFF : CONTROL_STATE_ON);
+		}
+		view_add_subview(panel, &box->base);
+		view_release(&box->base);
+	}
+	View *row = add_stack(panel, AXIS_HORIZONTAL, 12); // 竖线
+	row->alignment_y = 0.5f;
+	for (int i = 0; i < 3; i++) {
+		if (i) add_separator(row);
+		add_text(row, names[i], 13, FONT_WEIGHT_REGULAR, COLOR_LABEL);
+	}
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -665,7 +817,15 @@ static const ControlPage pages[] = {
 	{"combobox", "组合框", "操作：点箭头，选择一项。再按住箭头，滑到另一项上松开。点输入框，按下键打开，上下键移动，回车或 Esc。",
 		"应看到：列表可以超出窗口。指针经过时变成强调色。按 Esc 时文字不变。在“补全”里输入 M，自动补上 enlo。", create_combos, false},
 	{"secure", "密码框", "操作：输入密码，双击，再按拷贝的快捷键，粘贴到“对照”中。按住 Option（Ctrl）加左右键。",
-		"应看到：每个字是一个圆点。双击全选，不能拷贝，可以粘贴。按词移动时每次只移动一个字。", create_passwords, false}
+		"应看到：每个字是一个圆点。双击全选，不能拷贝，可以粘贴。按词移动时每次只移动一个字。", create_passwords, false},
+	{"split", "分栏", "操作：拖动细线，拖到很窄时继续往左，再从左边拖出来。点按钮收起和展开。下面的上下拖动圆点。看不清时打开“慢放”。",
+		"应看到：靠近细线时指针变成箭头。窄到一半以下时侧边栏向左移出去，拖出来又展开。按钮展开后恢复原来的宽度。", create_splits, true},
+	{"tab", "标签页", "操作：点每个标签，再按住一个滑到另一个上松开。在一页里勾选，切换之后再切回来。",
+		"应看到：选中的标签下面是一块玻璃，平滑地滑过去，内容立即改变。松开才切换。勾选的状态还在。", create_tabs, true},
+	{"disclosure", "折叠", "操作：点箭头展开，再点里面的“格式”。点标题。展开“带动画”。",
+		"应看到：箭头变成向下，下面的内容让开。点标题没有反应，与系统相同。“带动画”展开时平滑地让开，内容淡入。", create_disclosures, true},
+	{"box", "分组框", "操作：看第一个有标题的、第二个没有标题的，以及最下面一行。",
+		"应看到：标题在框的上面，字小一些。第二个框里每项之间有横线，最下面一行之间是竖线。", create_boxes, false}
 };
 
 static void SDLCALL toggle_slow(Button *button, void *context) {

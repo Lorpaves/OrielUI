@@ -575,9 +575,11 @@ static bool add_liquid(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
 		if (i) SDL_GetRectUnion(&item.bounds, &pixels, &item.bounds);
 		else item.bounds = pixels;
 	}
-	SDL_Rect visible;
-	if (!SDL_GetRectIntersection(&item.bounds, &ctx->limit, &item.bounds) || !SDL_GetRectIntersection(&item.bounds, &ctx->clip, &visible)) return true;
 	GlassValues values = glass_get_values(effect, size, size, view_window_is_active(ctx));
+	SDL_Rect visible;
+	const int rim = (int)SDL_ceilf(values.rim_width * ctx->scale); // 暗边在玻璃的外面
+	item.bounds = (SDL_Rect){item.bounds.x - rim, item.bounds.y - rim, item.bounds.w + rim * 2, item.bounds.h + rim * 2};
+	if (!SDL_GetRectIntersection(&item.bounds, &ctx->limit, &item.bounds) || !SDL_GetRectIntersection(&item.bounds, &ctx->clip, &visible)) return true;
 	glass_get_tint(effect->tint_color, effect->dark, &liquid->tint_low, &liquid->tint);
 	liquid->count = (float)group.count;
 	liquid->smoothness = spacing;
@@ -587,6 +589,10 @@ static bool add_liquid(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
 	liquid->prepared = effect->style == GLASS_STYLE_REGULAR && values.blur_near > 0.4f; // 小块的几乎不模糊，需要清楚的画面
 	liquid->thickness = values.thickness;
 	liquid->damping = values.damping;
+	liquid->rim_width = values.rim_width;
+	liquid->rim_threshold = values.rim_threshold;
+	liquid->rim_curve = values.rim_curve;
+	liquid->rim_shade = values.rim_shade;
 	// 模糊会用到周围的画面，所以多取一圈。
 	int margin = (int)SDL_ceilf(GLASS_FROST_BLUR * 2 * ctx->scale);
 	item.region = (SDL_Rect){item.bounds.x - margin, item.bounds.y - margin, item.bounds.w + margin * 2, item.bounds.h + margin * 2};

@@ -7,7 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
-./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -107,6 +107,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SecureTextField` | 密码框，用法与 `NSSecureTextField` 相同，在 `TextField` 的基础上实现 |
 | `SearchField` | 搜索框，用法与 `NSSearchField` 相同，停止输入后自动搜索，可以有最近的搜索，在 `TextField` 的基础上实现，菜单为 `Menu` |
 | `ComboBox` | 组合框，用法与 `NSComboBox` 相同，可以输入，也可以从列表中选择，在 `TextField` 的基础上实现，列表为 `TableView`，可以超出窗口 |
+| `SplitView` | 分栏，用法与 `NSSplitView` 相同，拖动分隔线调整大小，侧边栏可以收起 |
+| `TabView` | 标签页，用法与 `NSTabView` 相同，标签的文字为 `Label`，选中的下面是液态玻璃 |
+| `Disclosure` | 折叠，点箭头展开或收起下面的内容，标题为 `Label` |
+| `Box` | 分组框和分隔线，用法与 `NSBox` 相同，标题为 `Label` |
 | `Image` | 图片、动图、图片着色 |
 | `Shape` | 显示 `Graphics/Path` 的矢量图形 |
 | `ScrollView` | 滚动，可以用双指放大内容，内容可以在边缘淡出。滚动条跟随系统设置，只在滚动时显示，或者始终显示并占用一列 |

@@ -303,10 +303,46 @@ static void test_capture_glass(void) {
 			SDL_Surface *image = view_cache_display(&root, r, (float)scale);
 			assert(image && image->w == 61 * scale && image->h == 41 * scale);
 			for (int y = 0; y < image->h; y++) {
-				for (int x = 0; x < image->w; x++) assert(get_pixel(image, x, y).r * 255 > 140);
+				for (int x = 0; x < image->w; x++) assert(get_pixel(image, x, y).r * 255 > 85); // 圆角外面有暗边
 			}
 			SDL_DestroySurface(image);
 		}
+	}
+	view_destroy(&root);
+	destroy_offscreen(r);
+	printf("PASS: %s\n", __func__);
+}
+
+// 紧贴着玻璃外面的一圈暗边。数值由系统的 KeyFillHighlight 的算法得到，与实际画出的相同。
+static void test_capture_glass_rim(void) {
+	Renderer *r = create_offscreen();
+	if (!r) {
+		printf("SKIP: %s，没有可用的显卡\n", __func__);
+		return;
+	}
+	const struct { GlassStyle style; bool dark; int width; float side, top; } cases[] = {
+		{GLASS_STYLE_CLEAR, false, 1, 64, 128}, {GLASS_STYLE_LENS, false, 2, 51, 77}, {GLASS_STYLE_REGULAR, false, 1, 64, 108}, {GLASS_STYLE_REGULAR, true, 1, 64, 128}
+	};
+	View root, glass;
+	init_box(&root, 100, 80);
+	root.background = background_color((SDL_Color){128, 128, 128, 255});
+	root.padding = (EdgeInset){20, 20, 20, 20};
+	init_box(&glass, 60, 40);
+	glass.corner_radius = (CornerRadii){10, 10, 10, 10};
+	view_add_subview(&root, &glass);
+	view_layout(&root);
+	for (size_t i = 0; i < SDL_arraysize(cases); i++) {
+		const GlassEffect effect = {.style = cases[i].style};
+		const int width = cases[i].width;
+		root.appearance = cases[i].dark ? APPEARANCE_DARK : APPEARANCE_LIGHT;
+		glass.background = background_glass(&effect);
+		glass.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 0.01f, .opacity = 0.001f}; // 不画自带的阴影
+		SDL_Surface *image = view_cache_display(&root, r, 2);
+		assert(image);
+		const float left = get_pixel(image, 39, 80).r * 255, right = get_pixel(image, 160, 80).r * 255, top = get_pixel(image, 100, 39).r * 255, bottom = get_pixel(image, 100, 120).r * 255;
+		assert(is_close(left, cases[i].side, 2.5f) && is_close(right, left, 1.5f) && is_close(top, cases[i].top, 2.5f) && is_close(bottom, top, 1.5f));
+		assert(pixel_is(image, 39 - width, 80, 128, 128, 128, 255) && pixel_is(image, 100, 39 - width, 128, 128, 128, 255)); // 再往外没有
+		SDL_DestroySurface(image);
 	}
 	view_destroy(&root);
 	destroy_offscreen(r);

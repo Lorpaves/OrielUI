@@ -25,6 +25,14 @@ float glass_get_press_scale(float width, float height) {
 	return growth / longest;
 }
 
+// 参数与系统的 glassBackground 滤镜的 inputKeyFillHighlight 系列相同，angle 为 inputKeyFillHighlightSpreadSDR，shade 为 ColorBias 的相反数。
+static void set_rim(GlassValues *values, float width, float angle, float amount, float shade) {
+	values->rim_width = width;
+	values->rim_threshold = SDL_cosf(angle);
+	values->rim_curve = 1 / amount - 2;
+	values->rim_shade = shade;
+}
+
 GlassValues glass_get_values(const GlassEffect *effect, float width, float height, bool active) {
 	float half = SDL_min(width, height) / 2, frosted = SDL_clamp(glass_resolve(*effect).tint_amount, 0.0f, 1.0f);
 	bool clear = effect->style == GLASS_STYLE_CLEAR, dark = effect->dark;
@@ -37,8 +45,7 @@ GlassValues glass_get_values(const GlassEffect *effect, float width, float heigh
 		values.lift = 0.1471f;
 		values.contrast = 0.9118f;
 		values.chroma = 1.1765f;
-		values.shadow_opacity = 0.15f; // 系统为边缘上 10% 的一圈
-		values.shadow_radius = 4.5f;
+		set_rim(&values, 1, 2.0944f, 0.5f, 0.3f);
 		return values;
 	}
 	if (clear) {
@@ -54,6 +61,7 @@ GlassValues glass_get_values(const GlassEffect *effect, float width, float heigh
 		values.lift = 0.2f;
 		values.contrast = 1.2667f;
 		values.chroma = 1.3334f;
+		set_rim(&values, 0.5f, 1.309f, 0.4f, 0.25f);
 		return values;
 	}
 	// 边长一半在 32 到 80 之间时逐渐变厚。
@@ -80,6 +88,8 @@ GlassValues glass_get_values(const GlassEffect *effect, float width, float heigh
 	values.shadow_opacity = active ? mix(0.04f, dark ? 0.6f : 0.4f, thick) * 0.3f : 0;
 	values.shadow_radius = 4 + 20 * thick;
 	values.shadow_offset = 8;
+	if (active) set_rim(&values, 0.5f, dark ? 1.309f : 1.85f, 0.4f, 0.25f);
+	else set_rim(&values, 0.5f, 2.0944f, 0.5f, 0.1875f);
 	return values;
 }
 

@@ -36,6 +36,7 @@
 #include "test_buttons.h"
 #include "test_fields.h"
 #include "test_ownership.h"
+#include "test_containers.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -197,6 +198,7 @@ void test(){
 	test_capture_table();
 	test_capture_effects();
 	test_capture_glass();
+	test_capture_glass_rim();
 	test_window_backdrop();
 	test_window_backdrop_pixels();
 	test_drag_local();
@@ -297,4 +299,15 @@ void test(){
 	test_perform_on_main_thread();
 	test_setters_mark_changes();
 	test_color_capacity();
+	test_box();
+	test_disclosure();
+	test_split_view_sizes();
+	test_split_view_drag();
+	test_split_view_collapse();
+	test_tab_view();
+	test_tab_view_layout();
+	test_split_view_draw();
+	test_container_pixels();
+	test_container_focus();
+	test_container_accessibility();
 }

@@ -408,6 +408,7 @@ static void test_glass_values(void) {
 	assert(v.frost == 1 && v.fill_opacity == 0.5f);
 	v = glass_get_values(&effect, 320, 200, false); // 窗口没有激活
 	assert(v.highlight == 0 && v.shadow_opacity == 0 && v.white == 0.96f);
+	assert(v.rim_width == 0.5f && is_close(v.rim_threshold, -0.5f, 1e-3f) && v.rim_curve == 0 && v.rim_shade == 0.1875f); // 暗边连成一圈
 	effect = (GlassEffect){.style = GLASS_STYLE_CLEAR};
 	v = glass_get_values(&effect, 160, 44, true);
 	assert(is_close(v.refraction, 28.6f, 0.01f) && v.black == 0.125f && v.white == 1.08f && v.saturation == 1.06f && v.shadow_opacity == 0);
@@ -767,7 +768,7 @@ static void test_glass_effect_view(void) {
 	bool ok = view_prepare_draw(&root, &r);
 	const GlassItem *items = r.list.glasses;
 	assert(ok && r.list.glass_count == 2 && items[0].is_liquid && items[0].liquid.count == 1 && items[1].liquid.count == 2);
-	assert(items[1].liquid.rects[1][0] == glasses[1].base.x && items[1].liquid.radii[0][0] == 20 && items[1].bounds.w == 86);
+	assert(items[1].liquid.rects[1][0] == glasses[1].base.x && items[1].liquid.radii[0][0] == 20 && items[1].bounds.w == 88);
 	assert(items[0].region.w > items[0].bounds.w && items[0].liquid.refraction == 20);
 	// 合并的几块玻璃，阴影都在整块玻璃的下面。
 	Uint32 last_shadow = 0, last_glass = 0;
@@ -779,7 +780,7 @@ static void test_glass_effect_view(void) {
 	// 间距越大，连接的范围也越大，需要画的范围随之扩大。
 	glass_effect_container_view_set_spacing(&container, 12);
 	ok = view_prepare_draw(&root, &r);
-	assert(ok && r.list.glasses[1].liquid.smoothness == 12 && r.list.glasses[1].bounds.w > 86);
+	assert(ok && r.list.glasses[1].liquid.smoothness == 12 && r.list.glasses[1].bounds.w > 88);
 	// 旋转过的单独画。
 	glasses[1].base.transform.rotation = 10;
 	ok = view_prepare_draw(&root, &r);

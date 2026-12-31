@@ -458,6 +458,7 @@ struct LiquidUniform {
 	float prepared;                            // 清楚的画面是否已经换到 P3
 	float pressed;                             // 大于 0 时有按下的玻璃
 	float thickness, damping;                  // 大块的玻璃为 1，小块为 0；亮的地方再压暗多少
+	float rim_width, rim_threshold, rim_curve, rim_shade; // 外面一圈暗边：宽度，朝向左右多少时才有，过渡的快慢，压暗多少
 	float _pad;
 };
 
@@ -521,8 +522,9 @@ fragment float4 fs_liquid(
 	float outside = edge_distance.z, sharpness = length(edge_distance.xy) * liquid.pixels; // 单独一块时为 1
 	// 细颈处的距离变化得慢，换算之后边缘才和别处一样清楚。
 	float border = liquid.count > 1.0 ? outside / clamp(sharpness, 0.3, 1.0) : outside;
-	float coverage = saturate(0.5 - border * liquid.pixels) * liquid.opacity * clip_coverage(in.pos.xy, frame, masks);
-	if (coverage <= 0.0) discard_fragment();
+	float coverage = saturate(0.5 - border * liquid.pixels), visible = liquid.opacity * clip_coverage(in.pos.xy, frame, masks);
+	float outer = (1.0 - coverage) * saturate((liquid.rim_width - border) * liquid.pixels + 0.5);
+	if (max(coverage, outer) * visible <= 0.0) discard_fragment();
 	// 指向外面。细颈处两边的方向互相抵消，长度小于 1，所以几乎没有折射和高光，与系统相同。
 	float2 normal = edge_distance.xy / max(length(edge_distance.xy), 0.0001) * (liquid.count > 1.0 ? min(sharpness, 1.0) : 1.0);
 	float depth = max(-outside, 0.0);
@@ -570,7 +572,21 @@ fragment float4 fs_liquid(
 	float gray = dot(color, float3(0.2126, 0.7152, 0.0722));
 	float3 bright = gray * liquid.contrast + (color - gray) * liquid.chroma + liquid.lift;
 	color = saturate(color + (bright - color) * rim * angle * liquid.highlight);
-	return float4(p3_to_srgb(color, frame.wide), coverage);
+	if (outer <= 0.0) return float4(p3_to_srgb(color, frame.wide), coverage * visible);
+
+	// 外面一圈暗边，算法与系统的 KeyFillHighlight 相同：左右两侧的光各算一次再相加，后面越亮压暗得越少。
+	float2 sides = outer * saturate((float2(normal.x, -normal.x) - liquid.rim_threshold) / (1.0 - liquid.rim_threshold));
+	sides /= 1.0 + liquid.rim_curve * (1.0 - sides);
+	float darkness = liquid.rim_shade * saturate(sides.x + sides.y);
+	float4 beneath = image.sample(linear, uv, metal::level(0.0));
+	float3 behind = beneath.rgb / max(beneath.a, 0.0001);
+	if (liquid.prepared <= 0.0) behind = srgb_to_p3(behind);
+	float3 mixed = mix(behind, color, coverage);
+	float3 dark = mixed * (1.0 - darkness * (3.0 - 2.0 * mixed));
+	// 只盖住压暗的部分，下面已经画好的阴影仍然能看到。
+	float rest = (1.0 - coverage) * (1.0 - darkness * (3.0 - 2.0 * min(mixed.r, min(mixed.g, mixed.b))));
+	float3 added = max(p3_to_srgb(dark, frame.wide) - p3_to_srgb(behind, frame.wide) * rest, 0.0);
+	return float4(added / max(1.0 - rest, 0.0001), (1.0 - rest) * visible);
 }
 
 // 内阴影，使用 ViewIn：border_color 依次为横向、纵向的偏移和模糊的距离，画在边框以内。

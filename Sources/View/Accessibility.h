@@ -19,7 +19,10 @@ typedef enum AccessibilityRole {
 	ACCESSIBILITY_ROLE_TEXT_FIELD, // 输入框，label 为提示，text 为内容
 	ACCESSIBILITY_ROLE_SEARCH_FIELD,
 	ACCESSIBILITY_ROLE_SECURE_TEXT_FIELD, // 不提供内容
-	ACCESSIBILITY_ROLE_COMBO_BOX
+	ACCESSIBILITY_ROLE_COMBO_BOX,
+	ACCESSIBILITY_ROLE_TAB_GROUP,          // 标签页，label 和 value 为选中的一页
+	ACCESSIBILITY_ROLE_DISCLOSURE_TRIANGLE, // 折叠的箭头，展开时 value 为 1
+	ACCESSIBILITY_ROLE_SPLIT_GROUP
 } AccessibilityRole;
 
 typedef struct AccessibilityElement {
