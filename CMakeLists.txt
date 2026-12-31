@@ -62,6 +62,7 @@ add_library(
 	Sources/Controls/AttributedLabel.c
 	Sources/Controls/Button.c
 	Sources/Controls/ButtonMark.c
+	Sources/Controls/ComboBox.c
 	Sources/Controls/Control.c
 	Sources/Controls/ControlDraw.c
 	Sources/Controls/GlassEffectView.c
@@ -76,9 +77,12 @@ add_library(
 	Sources/Controls/Menu.c
 	Sources/Controls/MenuSource.c
 	Sources/Controls/ScrollView.c
+	Sources/Controls/SearchField.c
+	Sources/Controls/SecureTextField.c
 	Sources/Controls/SegmentedControl.c
 	Sources/Controls/Shape.c
 	Sources/Controls/Slider.c
+	Sources/Controls/Stepper.c
 	Sources/Controls/Switch.c
 	Sources/Controls/TableView.c
 	Sources/Controls/TextField.c
@@ -96,10 +100,10 @@ if(APPLE)
 	enable_language(OBJC)
 	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
 		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemDrag.m Sources/Platform/SystemMenu.m
-		Sources/Platform/SystemMouse.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
+		Sources/Platform/SystemMouse.m Sources/Platform/SystemPopup.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
 	target_sources(cview PRIVATE ${objc_sources})
 	set_source_files_properties(${objc_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-	target_link_libraries(cview PRIVATE "-framework AppKit" "-framework QuartzCore")
+	target_link_libraries(cview PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Carbon")
 
 	# 把 Metal 着色器编进程序。Vulkan 和 D3D12 的已经生成好，见 Sources/Graphics/Shaders/compile.sh
 	set(shaders "${CMAKE_CURRENT_SOURCE_DIR}/Sources/Graphics/Shaders")
@@ -117,7 +121,7 @@ if(APPLE)
 else()
 	target_sources(cview PRIVATE
 		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemApplication.c Sources/Platform/SystemFocus.c
-		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemDrag.c Sources/Platform/SystemMouse.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
+		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemDrag.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPopup.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
 		target_sources(cview PRIVATE Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
 		target_link_libraries(cview PRIVATE advapi32) # 读取主题色

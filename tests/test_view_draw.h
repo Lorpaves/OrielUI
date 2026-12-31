@@ -398,6 +398,7 @@ static void test_scroll_layout(void) {
 	init_box(&root, 200, 160);
 	root.axis = AXIS_VERTICAL;
 	scroll_view_init(&list);
+	list.bar_style = SCROLL_BAR_OVERLAY;
 	list.base.spacing = 2;
 	list.base.padding = (EdgeInset){.top = 4, .bottom = 4};
 	init_box(&footer, 200, 60);
@@ -439,6 +440,7 @@ static void test_scroll_layout(void) {
 	ScrollView small;
 	View item;
 	scroll_view_init(&small);
+	small.bar_style = SCROLL_BAR_OVERLAY;
 	small.horizontal = true;
 	small.base.sizing_rule_horizontal = small.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	small.base.width = small.base.height = 100;
@@ -763,6 +765,7 @@ static void test_scroll_bar(void) {
 	ScrollView scroll;
 	View item;
 	scroll_view_init(&scroll);
+	scroll.bar_style = SCROLL_BAR_OVERLAY;
 	scroll.base.sizing_rule_horizontal = scroll.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	scroll.base.width = 200;
 	scroll.base.height = 400;
@@ -804,16 +807,14 @@ static void test_scroll_bar(void) {
 	assert(ok && r.view_count == 2 && scroll.bar_alpha == 1);
 	const float *rect = r.views[1].rect;
 	assert(rect[0] == 200 - 3 - 6 && rect[2] == 6 && is_close(rect[3], 197, 0.5f));
-	if (!scroll_get_preferences().bars_always_visible) {
-		update_at(root, base + 400);
-		assert(scroll.bar_alpha == 1);
-		// 开始淡出之前可以一直休眠，淡出时逐帧更新，之后不再更新。
-		assert(next_update > SDL_MS_TO_NS(base + 495) && next_update < SDL_MS_TO_NS(base + 505));
-		update_at(root, base + 625);
-		assert(scroll.bar_alpha > 0.3f && scroll.bar_alpha < 0.7f && next_update == SDL_MS_TO_NS(base + 625));
-		assert(update_at(root, base + 900) && scroll.bar_alpha == 0 && !update_at(root, base + 950));
-		assert(next_update == VIEW_UPDATE_NEVER);
-	}
+	update_at(root, base + 400);
+	assert(scroll.bar_alpha == 1);
+	// 开始淡出之前可以一直休眠，淡出时逐帧更新，之后不再更新。
+	assert(next_update > SDL_MS_TO_NS(base + 495) && next_update < SDL_MS_TO_NS(base + 505));
+	update_at(root, base + 625);
+	assert(scroll.bar_alpha > 0.3f && scroll.bar_alpha < 0.7f && next_update == SDL_MS_TO_NS(base + 625));
+	assert(update_at(root, base + 900) && scroll.bar_alpha == 0 && !update_at(root, base + 950));
+	assert(next_update == VIEW_UPDATE_NEVER);
 
 	// 指针移到滚动条上变宽，移开后恢复。
 	send_gesture(root, SCROLL_PHASE_WHEEL, 10, 1, now);
@@ -842,8 +843,142 @@ static void test_scroll_bar(void) {
 	assert(scroll.y.position == 0);
 	send_mouse(root, SDL_EVENT_MOUSE_BUTTON_DOWN, 100, 300);
 	assert(!scroll.y.dragging && !scroll.y.animating && scroll.y.position == 0);
+	send_mouse(root, SDL_EVENT_MOUSE_BUTTON_UP, 100, 300);
 	renderer_deinit(&r);
 	view_destroy(root);
+	printf("PASS: %s\n", __func__);
+}
+
+static void init_legacy(ScrollView *scroll, float width, float height) {
+	scroll_view_init(scroll);
+	scroll->bar_style = SCROLL_BAR_LEGACY;
+	scroll->base.sizing_rule_horizontal = scroll->base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	scroll->base.width = width;
+	scroll->base.height = height;
+}
+
+// 高度等于宽度，如按比例缩放的图片。
+static Size SDLCALL fit_square(View *view, float width, float height) {
+	(void)view, (void)height;
+	return (Size){0, width == FLT_MAX ? 0 : width};
+}
+
+static int SDLCALL count_ten(TableView *table) {
+	(void)table;
+	return 10;
+}
+
+static View *SDLCALL make_tall_row(TableView *table, int row) {
+	(void)row;
+	View *view = table_view_dequeue(table, "row");
+	if (view) return view;
+	view = view_create();
+	init_box(view, 10, 60);
+	view->sizing_rule_horizontal = SIZING_RULE_GROW;
+	view->allocated = true;
+	return view;
+}
+
+// 始终显示的滚动条，期望的位置和颜色由 NSScrollerStyleLegacy 的 NSScrollView 得到。
+static void test_legacy_scroll_bar(void) {
+	ScrollView scroll;
+	View item;
+	Renderer r = {0};
+	init_legacy(&scroll, 280, 160);
+	init_box(&item, 0, 800);
+	item.sizing_rule_horizontal = SIZING_RULE_GROW;
+	view_add_subview(&scroll.base, &item);
+	view_layout(&scroll.base);
+	View *root = &scroll.base;
+
+	// 内容让出一列，不需要先滚动就能看到轨道和滑块。
+	assert(scroll.y.occupies && !scroll.x.occupies && item.width == 263 && scroll.y.viewport == 160);
+	bool ok = view_prepare_draw(root, &r);
+	assert(ok && r.view_count == 3);
+	const float *track = r.views[1].rect, *knob = r.views[2].rect;
+	assert(track[0] == 266 && track[1] == 3 && track[2] == 11 && track[3] == 154);
+	assert(knob[0] == 266 && knob[1] == 3 && knob[2] == 11 && is_close(knob[3], 30.5f, 0.5f));
+	assert(!view_layout_if_needed(root));
+
+	// 指针经过时不变宽，可以拖动，点按空白处翻一页。
+	send_mouse(root, SDL_EVENT_MOUSE_MOTION, 265, 10);
+	assert(scroll.y.hovered);
+	send_mouse(root, SDL_EVENT_MOUSE_MOTION, 262, 10);
+	assert(!scroll.y.hovered);
+	send_mouse(root, SDL_EVENT_MOUSE_BUTTON_DOWN, 270, 10);
+	send_mouse(root, SDL_EVENT_MOUSE_MOTION, 270, 9999);
+	assert(scroll.y.dragging && scroll.y.position == 640);
+	send_mouse(root, SDL_EVENT_MOUSE_BUTTON_UP, 270, 9999);
+	update_at(root, SDL_GetTicks() + 60000);
+	ok = view_prepare_draw(root, &r);
+	assert(ok && r.view_count == 3 && r.views[2].rect[2] == 11 && is_close(r.views[2].rect[1] + r.views[2].rect[3], 157, 0.5f));
+
+	// 小号的更窄。
+	scroll.bar_size = CONTROL_SIZE_SMALL;
+	view_layout(root);
+	assert(item.width == 267);
+	ok = view_prepare_draw(root, &r);
+	assert(ok && r.views[1].rect[0] == 270 && r.views[1].rect[2] == 7);
+	scroll.bar_size = CONTROL_SIZE_REGULAR;
+
+	// 放得下时不占位置，也不显示。刚好放得下，但是被另一个方向的滚动条占用之后就放不下了。
+	item.height = 160;
+	view_layout(root);
+	ok = view_prepare_draw(root, &r);
+	assert(ok && !scroll.y.occupies && item.width == 280 && r.view_count == 1);
+	scroll.horizontal = true;
+	item.sizing_rule_horizontal = SIZING_RULE_FIXED;
+	item.width = 600;
+	view_layout(root);
+	assert(scroll.x.occupies && scroll.y.occupies && scroll.x.viewport == 263 && scroll.y.viewport == 143);
+	float start, length;
+	scroll_view_get_bar(&scroll, true, &start, &length);
+	assert(start == 3 && is_close(length, 137 * 143 / 160.0f, 0.01f));
+	scroll_view_scroll_to(&scroll, 9999, 9999);
+	assert(scroll.x.position == 600 - 263 && scroll.y.position == 160 - 143);
+
+	// 系统的设置改变后重新排列。
+	scroll.bar_style = SCROLL_BAR_AUTOMATIC;
+	scroll.prefers_legacy_bars = !scroll_get_preferences().bars_always_visible;
+	view_layout(root);
+	assert(scroll.x.occupies == scroll.prefers_legacy_bars);
+	update_at(root, SDL_GetTicks() + 61000);
+	view_layout_if_needed(root);
+	assert(scroll.x.occupies == scroll_get_preferences().bars_always_visible && scroll.prefers_legacy_bars == scroll.x.occupies);
+	view_destroy(root);
+
+	// 占用一列之后内容反而放得下，不会来回改变。
+	static const ViewClass square_class = {.fitting_size = fit_square};
+	init_legacy(&scroll, 300, 290);
+	view_init(&item);
+	item.view_class = &square_class;
+	item.sizing_rule_horizontal = SIZING_RULE_GROW;
+	view_add_subview(root, &item);
+	for (int i = 0; i < 3; i++) {
+		view_layout(root);
+		assert(scroll.y.occupies && item.width == 283 && item.height == 283 && !view_layout_if_needed(root));
+	}
+	scroll.base.width = 280;
+	view_layout_if_needed(root);
+	assert(!scroll.y.occupies && item.width == 280 && item.height == 280);
+	view_destroy(root);
+
+	// 行高在绘制时才确定，之后才知道放不下。
+	TableView table;
+	table_view_init(&table);
+	table.scroll.bar_style = SCROLL_BAR_LEGACY;
+	table.base.sizing_rule_horizontal = table.base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	table.base.width = 200;
+	table.base.height = 500;
+	table.row_height = -1;
+	table.row_count = count_ten;
+	table.cell_for_row = make_tall_row;
+	view_layout(&table.base);
+	assert(!table.scroll.y.occupies);
+	ok = view_prepare_draw(&table.base, &r);
+	assert(ok && table.scroll.y.occupies && table.scroll.y.content == 600 && table_view_get_cell(&table, 0)->width == 183 && table_view_get_cell(&table, 7)->y == 420);
+	view_destroy(&table.base);
+	renderer_deinit(&r);
 	printf("PASS: %s\n", __func__);
 }
 
@@ -1034,6 +1169,7 @@ static void test_button_in_scroll(void) {
 	Button buttons[3];
 	init_box(&root, 300, 300);
 	scroll_view_init(&scroll);
+	scroll.bar_style = SCROLL_BAR_OVERLAY;
 	scroll.base.sizing_rule_horizontal = scroll.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	scroll.base.width = scroll.base.height = 100;
 	view_add_subview(&root, &scroll.base);

@@ -26,3 +26,15 @@ typedef struct ControlKnob {
 } ControlKnob;
 
 bool control_draw_knob(const ControlKnob *knob, ViewDrawContext *ctx);
+
+// 控件上的小图标，如箭头和放大镜，写成 static 变量，由同一种控件共用。
+typedef struct ControlSymbol {
+	const char *data; // SVG 的路径
+	Size size;        // 路径所在的范围，从 (0, 0) 开始
+	float stroke;     // 线条的粗细，0 表示填充
+	struct Path *path; // 第一次使用时创建，一直保留
+} ControlSymbol;
+
+// 等比例放大到 rect 并居中。cache 由每个控件各自保存，开始时为 NULL，用 control_clear_symbol 释放。
+bool control_draw_symbol(ControlSymbol *symbol, SDL_FRect rect, SDL_Color color, struct PathCache **cache, ViewDrawContext *ctx);
+void control_clear_symbol(struct PathCache **cache);

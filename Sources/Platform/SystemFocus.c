@@ -39,3 +39,7 @@ FocusPreferences focus_get_preferences(bool dark) {
 		.selected_content_color = blend_color(accent, 0, 0.8f)
 	};
 }
+
+void focus_set_secure_input(bool secure) {
+	(void)secure;
+}

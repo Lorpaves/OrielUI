@@ -26,6 +26,7 @@ static void create_magnified(MagnifyFixture *fixture) {
 	root->width = 400;
 	root->height = 300;
 	scroll_view_init(&fixture->scroll);
+	fixture->scroll.bar_style = SCROLL_BAR_OVERLAY;
 	fixture->scroll.horizontal = fixture->scroll.allows_magnification = true;
 	fixture->scroll.magnification_changed = count_magnification;
 	View *views[] = {document, box};

@@ -225,10 +225,12 @@ static void shift_starts(GridView *grid, double dy) {
 	for (View *child = grid->base.first_child; child; child = child->next_sibling) animation_shift_start(child, (float)dy);
 }
 
+static Size get_container(const GridView *grid);
+
 static void update_content(GridView *grid) {
 	const EdgeInset *padding = &grid->base.padding;
 	double before = get_top(grid);
-	scroll_view_set_content(&grid->scroll, grid->base.width, (float)(grid->content_height + (double)(padding->top + padding->bottom)));
+	scroll_view_set_content(&grid->scroll, get_container(grid).width + padding->left + padding->right, (float)(grid->content_height + (double)(padding->top + padding->bottom)));
 	shift_starts(grid, get_top(grid) - before); // 内容变短后停在了新的末尾
 }
 
@@ -361,9 +363,8 @@ static void load(GridView *grid, Size container) {
 
 static Size get_container(const GridView *grid) {
 	const View *view = &grid->base;
-	return (Size){
-		maxf(0, view->width - view->padding.left - view->padding.right), maxf(0, view->height - view->padding.top - view->padding.bottom)
-	};
+	const EdgeInset insets = view_get_content_insets(view);
+	return (Size){maxf(0, view->width - insets.left - insets.right), maxf(0, view->height - insets.top - insets.bottom)};
 }
 
 // MARK: ---横向滚动---
@@ -439,6 +440,7 @@ static GridScroller *create_scroller(GridView *grid) {
 	view->transition = TRANSITION_NONE;
 	scroller->scroll.horizontal = true;
 	scroller->scroll.vertical = false;
+	scroller->scroll.bar_style = SCROLL_BAR_OVERLAY; // 高度正好放下每一项，滚动条占用一列时会盖住它们
 	scroller->grid = grid;
 	scroller->section = -1;
 	view_attach_subview(&grid->base, view);
@@ -937,6 +939,7 @@ static void SDLCALL prepare_draw(View *view) {
 		update_content(grid);
 	}
 	fill(grid, view_is_drawing_to_screen());
+	if (scroll_view_tile(&grid->scroll)) fill(grid, false); // 自动大小确定之后，滚动条可能出现或消失
 }
 
 // MARK: ---布局---
@@ -953,6 +956,7 @@ static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 		apply_sizes(grid);
 		update_content(grid);
 		if (place_views(grid)) sort_views(grid);
+		scroll_view_tile(&grid->scroll);
 		return true;
 	}
 	// 横向滚动的分区在外层统一处理。

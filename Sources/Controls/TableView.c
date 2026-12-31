@@ -262,9 +262,10 @@ static double get_top(const TableView *table) {
 
 static SDL_FRect get_row_rect(const TableView *table, int row) {
 	const View *view = &table->base;
+	const EdgeInset insets = view_get_content_insets(view);
 	return (SDL_FRect){
-		view->x + view->padding.left, (float)((double)(view->y + view->padding.top) + get_row_offset(table, row)),
-		SDL_max(0, view->width - view->padding.left - view->padding.right), get_row_height(table, row)
+		view->x + insets.left, (float)((double)(view->y + insets.top) + get_row_offset(table, row)),
+		SDL_max(0, view->width - insets.left - insets.right), get_row_height(table, row)
 	};
 }
 
@@ -283,7 +284,8 @@ static void shift_scroll(TableView *table, double dy) {
 static void update_content(TableView *table) {
 	const EdgeInset *padding = &table->base.padding;
 	double before = get_top(table);
-	scroll_view_set_content(&table->scroll, table->base.width, (float)(get_total_height(table) + (double)(padding->top + padding->bottom)));
+	const float width = table->base.width - view_get_content_insets(&table->base).right + padding->right;
+	scroll_view_set_content(&table->scroll, width, (float)(get_total_height(table) + (double)(padding->top + padding->bottom)));
 	shift_starts(table, get_top(table) - before); // 内容变短后停在了新的末尾
 }
 
@@ -544,6 +546,7 @@ static void SDLCALL prepare_draw(View *view) {
 		update_content(table);
 	}
 	fill(table, view_is_drawing_to_screen());
+	if (scroll_view_tile(&table->scroll)) fill(table, false); // 自动行高确定之后，滚动条可能出现或消失
 }
 
 // MARK: ---Layout---
@@ -576,6 +579,7 @@ static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 			cell->view->y = rect.y;
 		}
 	}
+	if (step == LAYOUT_POSITION) scroll_view_tile(&table->scroll);
 	return true;
 }
 
@@ -1257,7 +1261,7 @@ static bool SDLCALL draw_above(const View *view, ViewDrawContext *ctx) {
 		double offset = get_row_offset(table, drag->drop_row) - (drag->drop_row ? (double)view->spacing / 2 : 0) - (double)scroll_view_get_offset(&table->scroll).y;
 		const View line = {
 			.x = view->x + view->padding.left, .y = (float)((double)(view->y + view->padding.top) + offset) - DROP_LINE_WIDTH / 2,
-			.width = view->width - view->padding.left - view->padding.right, .height = DROP_LINE_WIDTH, .opacity = 1, .background = background_color(COLOR_SELECTED_CONTENT)
+			.width = view->width - view->padding.left - view_get_content_insets(view).right, .height = DROP_LINE_WIDTH, .opacity = 1, .background = background_color(COLOR_SELECTED_CONTENT)
 		};
 		if (!view_draw_background(&line, ctx)) return false;
 	}

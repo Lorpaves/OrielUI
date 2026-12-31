@@ -13,3 +13,7 @@ typedef struct FocusPreferences {
 
 // 每次都读取系统当前的设置，修改后立即生效。dark 为是否使用深色外观的颜色。
 FocusPreferences focus_get_preferences(bool dark);
+
+// 正在输入密码时打开，其他应用读不到按键，与 NSSecureTextField 相同。只有 macOS 有，可以重复调用。
+// 对整个系统有效，不再输入，或者应用不再激活时必须关闭。
+void focus_set_secure_input(bool secure);

@@ -21,6 +21,7 @@ static void test_edge_fade(void) {
 	View content;
 	Gradient masks[2];
 	scroll_view_init(&scroll);
+	scroll.bar_style = SCROLL_BAR_OVERLAY;
 	init_box(&content, 100, 300);
 	View *root = &scroll.base;
 	root->sizing_rule_horizontal = root->sizing_rule_vertical = SIZING_RULE_FIXED;

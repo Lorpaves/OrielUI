@@ -16,12 +16,7 @@
 #define DETENT_RANGE 0.05f        // 缩放经过 1 倍和 0.5 倍时，在 5% 以内变慢
 #define SMART_MAGNIFICATION 1.5f // 两指轻点两下放大多少
 #define MAGNIFY_ANIMATION ANIMATION_CURVE(0.25f, 0.25f, 0.1f, 0.25f, 1) // 系统动画默认的时间和曲线
-#define BAR_WIDTH 6.0f
-#define BAR_EXPANDED_WIDTH 11.0f
 #define BAR_INSET 3.0f
-#define BAR_MIN_LENGTH 26.0f
-#define BAR_LANE 17.0f           // 指针进入这个范围时滑块变宽
-#define BAR_CORNER 9.0f          // 两个方向都有滚动条时，让出的长度
 
 // 以下没有公开的数值，按观感选取。
 #define BAR_HOLD_TIME 0.5
@@ -33,6 +28,38 @@
 #define MOMENTUM_TIME 0.325f     // 按惯性会继续移动 velocity 的多少倍
 #define WHEEL_REST 0.12          // 滚轮停止多久后，停到指定的位置
 #define WHEEL_VELOCITY 1000.0f
+
+// 滚动条的尺寸，从 NSScrollerImp 的几种子类中读取。
+typedef struct BarMetrics {
+	float width, expanded_width, min_length; // 只在滚动时显示的
+	float legacy_width, legacy_min_length;   // 始终显示的
+} BarMetrics;
+
+static const BarMetrics *get_bar_metrics(const ScrollView *scroll) {
+	static const BarMetrics regular = {6, 11, 26, 11, 20}, small = {4, 9, 26, 7, 16};
+	return scroll->bar_size == CONTROL_SIZE_SMALL || scroll->bar_size == CONTROL_SIZE_MINI ? &small : &regular;
+}
+
+static bool has_legacy_bars(const ScrollView *scroll) {
+	return scroll->bar_style == SCROLL_BAR_LEGACY || (scroll->bar_style == SCROLL_BAR_AUTOMATIC && scroll->prefers_legacy_bars);
+}
+
+// 始终显示时占用的一列，也是指针可以按住滚动条的范围。
+static float get_bar_lane(const ScrollView *scroll) {
+	const BarMetrics *metrics = get_bar_metrics(scroll);
+	return (has_legacy_bars(scroll) ? metrics->legacy_width : metrics->expanded_width) + BAR_INSET * 2;
+}
+
+static EdgeInset SDLCALL get_occupied_edges(const View *view) {
+	const ScrollView *scroll = TO_VIEW(view, ScrollView);
+	return (EdgeInset){.right = scroll->y.occupies ? get_bar_lane(scroll) : 0, .bottom = scroll->x.occupies ? get_bar_lane(scroll) : 0};
+}
+
+// 显示内容的范围，不包括始终显示的滚动条。
+static Size get_visible_size(const ScrollView *scroll) {
+	const EdgeInset edges = get_occupied_edges(&scroll->base);
+	return (Size){SDL_max(0, scroll->base.width - edges.right), SDL_max(0, scroll->base.height - edges.bottom)};
+}
 
 // MARK: ---Axis---
 static double get_max(const ScrollAxis *axis) {
@@ -286,7 +313,12 @@ static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	float alpha = scroll->bar_alpha;
 	if (time > scroll->bar_hide_time)
 		alpha = SDL_max(0.0f, 1 - (float)((time - scroll->bar_hide_time) / BAR_FADE_TIME));
-	bool always_visible = scroll_get_preferences().bars_always_visible;
+	bool prefers_legacy_bars = scroll_get_preferences().bars_always_visible;
+	if (prefers_legacy_bars != scroll->prefers_legacy_bars) {
+		scroll->prefers_legacy_bars = prefers_legacy_bars;
+		if (scroll->bar_style == SCROLL_BAR_AUTOMATIC) view_set_needs_layout(view);
+	}
+	bool always_visible = has_legacy_bars(scroll);
 	if (always_visible) alpha = 1;
 	bool faded = alpha != scroll->bar_alpha;
 	scroll->bar_alpha = alpha;
@@ -308,7 +340,7 @@ void scroll_view_init(ScrollView *scroll) {
 	scroll_gesture_init();
 	*scroll = (ScrollView){
 		.vertical = true, .bounces = true, .shows_bars = true,
-		.bar_color = color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145}), .latency = 0.008, .line_scroll = 10,
+		.prefers_legacy_bars = scroll_get_preferences().bars_always_visible, .latency = 0.008, .line_scroll = 10,
 		.header_distance = FLT_MAX, .footer_distance = FLT_MAX, .min_magnification = 0.25f, .max_magnification = 4, .magnification = {.value = 1}
 	};
 	view_init(&scroll->base);
@@ -338,8 +370,9 @@ void scroll_view_set_content(ScrollView *scroll, float width, float height) {
 	scroll->magnification.content = (SDL_FPoint){width, height};
 	scroll->x.content = width * scale;
 	scroll->y.content = height * scale;
-	scroll->x.viewport = scroll->base.width;
-	scroll->y.viewport = scroll->base.height;
+	const Size visible = get_visible_size(scroll);
+	scroll->x.viewport = visible.width;
+	scroll->y.viewport = visible.height;
 	// 内容变短后不能停在末尾之外。
 	ScrollAxis *axes[] = {&scroll->x, &scroll->y};
 	for (int i = 0; i < 2; i++) {
@@ -347,6 +380,40 @@ void scroll_view_set_content(ScrollView *scroll, float width, float height) {
 		axes[i]->target = clamp_position(axes[i], axes[i]->target);
 	}
 	if (!scroll->tracking) reset_samples(scroll);
+}
+
+// 放大之后才放不下的方向不占用位置，否则放大的途中内容会重新排列。
+static bool needs_lane(const ScrollView *scroll, bool vertical) {
+	if (!scroll->shows_bars || !has_legacy_bars(scroll) || !(vertical ? scroll->vertical : scroll->horizontal)) return false;
+	const Size visible = get_visible_size(scroll);
+	return vertical ? scroll->magnification.content.y > visible.height : scroll->magnification.content.x > visible.width;
+}
+
+bool scroll_view_tile(ScrollView *scroll) {
+	View *view = &scroll->base;
+	const SDL_FPoint size = {view->width, view->height}, content = scroll->magnification.content;
+	bool occupies = scroll->x.occupies || scroll->y.occupies;
+	// 上次已经试过，去掉之后仍然放不下。
+	if (scroll->tiling || (occupies && has_legacy_bars(scroll) && content.x == scroll->tiled_content.x && content.y == scroll->tiled_content.y &&
+		size.x == scroll->tiled_size.x && size.y == scroll->tiled_size.y)) return false;
+	bool changed = false;
+	scroll->tiling = true;
+	// 占用一列之后，内容可能反而变短（如高度跟随宽度的图片），所以第一次之后只增加，不会来回改变。
+	for (int pass = 0; pass < 3; pass++) {
+		bool x = needs_lane(scroll, false) || (pass && scroll->x.occupies), y = needs_lane(scroll, true) || (pass && scroll->y.occupies);
+		if (x == scroll->x.occupies && y == scroll->y.occupies) break;
+		scroll->x.occupies = x;
+		scroll->y.occupies = y;
+		view->internal.layout.valid = false;
+		view_layout_in(view, (SDL_FRect){view->x, view->y, size.x, size.y});
+		changed = true;
+	}
+	scroll->tiling = false;
+	scroll->tiled_content = scroll->magnification.content;
+	scroll->tiled_size = size;
+	// 自己的大小跟随内容时，外层也要重新分配。
+	if (changed && (view->sizing_rule_horizontal == SIZING_RULE_FIT || view->sizing_rule_vertical == SIZING_RULE_FIT)) view_set_needs_layout(view->parent);
+	return changed;
 }
 
 void scroll_view_shift(ScrollView *scroll, double dy) {
@@ -420,9 +487,10 @@ static float clamp_magnification(const ScrollView *scroll, float value) {
 
 // 左上角显示的位置不超出内容，放得下时从开头显示。
 static SDL_FPoint clamp_origin(const ScrollView *scroll, float value, SDL_FPoint origin) {
-	SDL_FPoint content = scroll->magnification.content;
+	const SDL_FPoint content = scroll->magnification.content;
+	const Size visible = get_visible_size(scroll);
 	return (SDL_FPoint){
-		SDL_max(0, SDL_min(origin.x, content.x - scroll->base.width / value)), SDL_max(0, SDL_min(origin.y, content.y - scroll->base.height / value))
+		SDL_max(0, SDL_min(origin.x, content.x - visible.width / value)), SDL_max(0, SDL_min(origin.y, content.y - visible.height / value))
 	};
 }
 
@@ -508,9 +576,10 @@ void scroll_view_set_magnification(ScrollView *scroll, float value, SDL_FPoint p
 void scroll_view_magnify_to_fit(ScrollView *scroll, SDL_FRect rect, bool animated) {
 	const View *view = &scroll->base;
 	if (!can_magnify(scroll) || rect.w <= 0 || rect.h <= 0) return;
-	float value = clamp_magnification(scroll, SDL_min(view->width / rect.w, view->height / rect.h));
+	const Size visible = get_visible_size(scroll);
+	float value = clamp_magnification(scroll, SDL_min(visible.width / rect.w, visible.height / rect.h));
 	magnify_to(scroll, value, clamp_origin(scroll, value, (SDL_FPoint){
-		rect.x - view->x + (rect.w - view->width / value) / 2, rect.y - view->y + (rect.h - view->height / value) / 2
+		rect.x - view->x + (rect.w - visible.width / value) / 2, rect.y - view->y + (rect.h - visible.height / value) / 2
 	}), animated);
 }
 
@@ -751,19 +820,45 @@ static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
 static float get_track_length(const ScrollView *scroll, bool vertical) {
 	float length = (vertical ? scroll->y.viewport : scroll->x.viewport) - BAR_INSET * 2;
 	bool both = has_overflow(scroll, false) && has_overflow(scroll, true);
-	return both ? length - BAR_CORNER : length;
+	if (!both || (vertical ? scroll->x.occupies : scroll->y.occupies)) return length; // 另一个方向占用的一列已经不在 viewport 中
+	return length - (has_legacy_bars(scroll) ? get_bar_lane(scroll) : get_bar_metrics(scroll)->width + BAR_INSET);
 }
 
 void scroll_view_get_bar(const ScrollView *scroll, bool vertical, float *start, float *length) {
 	const ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
 	bool enabled = is_enabled(scroll, vertical);
 	float max = (float)get_max(axis), track = get_track_length(scroll, vertical);
+	float min_length = has_legacy_bars(scroll) ? get_bar_metrics(scroll)->legacy_min_length : get_bar_metrics(scroll)->min_length;
 	*start = *length = 0;
-	if (!enabled || max <= 0 || track < BAR_MIN_LENGTH) return;
+	if (!enabled || max <= 0 || track < min_length) return;
 	// 超出边缘时滑块随之变短。
 	float shown = vertical ? get_shown(scroll).y : get_shown(scroll).x, position = (float)clamp_position(axis, (double)shown);
-	*length = SDL_max(BAR_MIN_LENGTH, track * axis->viewport / ((float)axis->content + SDL_fabsf(shown - position)));
+	*length = SDL_max(min_length, track * axis->viewport / ((float)axis->content + SDL_fabsf(shown - position)));
 	*start = BAR_INSET + (track - *length) * position / max;
+}
+
+// 靠近边缘的一段圆角矩形，start 和 length 沿滚动的方向。
+static bool draw_capsule(const ScrollView *scroll, bool vertical, float start, float length, float width, SDL_Color color, float opacity, ViewDrawContext *ctx) {
+	const View *base = &scroll->base;
+	const float radius = width / 2;
+	const View capsule = {
+		.x = vertical ? base->x + base->width - BAR_INSET - width : base->x + start, .y = vertical ? base->y + start : base->y + base->height - BAR_INSET - width,
+		.width = vertical ? width : length, .height = vertical ? length : width,
+		.opacity = opacity, .background = background_color(color), .corner_radius = {radius, radius, radius, radius}
+	};
+	return view_draw_background(&capsule, ctx);
+}
+
+// 始终显示的滚动条，指针经过和按住时都不改变，与 NSScroller 相同。
+static bool draw_legacy_bar(const ScrollView *scroll, bool vertical, ViewDrawContext *ctx) {
+	const float width = get_bar_metrics(scroll)->legacy_width, track = get_track_length(scroll, vertical);
+	float start, length;
+	scroll_view_get_bar(scroll, vertical, &start, &length);
+	if (track <= 0 || (length <= 0 && !(vertical ? scroll->y.occupies : scroll->x.occupies))) return true;
+	const SDL_Color track_color = color_create_dynamic((SDL_Color){0, 0, 0, 12}, (SDL_Color){255, 255, 255, 12});
+	const SDL_Color color = scroll->bar_color.a ? scroll->bar_color : color_create_dynamic((SDL_Color){0, 0, 0, 127}, (SDL_Color){255, 255, 255, 140});
+	return draw_capsule(scroll, vertical, BAR_INSET, track, width, track_color, 1, ctx) &&
+		(length <= 0 || draw_capsule(scroll, vertical, start, length, width, color, 1, ctx));
 }
 
 static bool draw_bar(const ScrollView *scroll, bool vertical, ViewDrawContext *ctx) {
@@ -772,11 +867,12 @@ static bool draw_bar(const ScrollView *scroll, bool vertical, ViewDrawContext *c
 	if (length <= 0) return true;
 	const View *base = &scroll->base;
 	const ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
-	float width = BAR_WIDTH + (BAR_EXPANDED_WIDTH - BAR_WIDTH) * axis->expansion;
+	const BarMetrics *metrics = get_bar_metrics(scroll);
+	float width = metrics->width + (metrics->expanded_width - metrics->width) * axis->expansion;
 
 	if (axis->expansion > 0) {
 		// 变宽时露出轨道。
-		float box = BAR_EXPANDED_WIDTH + BAR_INSET;
+		float box = metrics->expanded_width + BAR_INSET;
 		View track = {.opacity = scroll->bar_alpha * axis->expansion, .background = background_color(color_create_dynamic((SDL_Color){250, 250, 250, 217}, (SDL_Color){44, 44, 44, 217}))};
 		track.x = vertical ? base->x + base->width - box : base->x;
 		track.y = vertical ? base->y : base->y + base->height - box;
@@ -784,21 +880,15 @@ static bool draw_bar(const ScrollView *scroll, bool vertical, ViewDrawContext *c
 		track.height = vertical ? base->height : box;
 		if (!view_draw_background(&track, ctx)) return false;
 	}
-	float radius = width / 2;
-	View bar = {
-		.opacity = scroll->bar_alpha, .background = background_color(scroll->bar_color),
-		.corner_radius = {radius, radius, radius, radius}
-	};
-	bar.x = vertical ? base->x + base->width - BAR_INSET - width : base->x + start;
-	bar.y = vertical ? base->y + start : base->y + base->height - BAR_INSET - width;
-	bar.width = vertical ? width : length;
-	bar.height = vertical ? length : width;
-	return view_draw_background(&bar, ctx);
+	const SDL_Color color = scroll->bar_color.a ? scroll->bar_color : color_create_dynamic((SDL_Color){33, 33, 33, 147}, (SDL_Color){255, 255, 255, 145});
+	return draw_capsule(scroll, vertical, start, length, width, color, scroll->bar_alpha, ctx);
 }
 
 static bool SDLCALL draw_bars(const View *view, ViewDrawContext *ctx) {
 	const ScrollView *scroll = TO_VIEW(view, ScrollView);
-	if (!scroll->shows_bars || scroll->bar_alpha <= 0) return true;
+	if (!scroll->shows_bars) return true;
+	if (has_legacy_bars(scroll)) return draw_legacy_bar(scroll, false, ctx) && draw_legacy_bar(scroll, true, ctx);
+	if (scroll->bar_alpha <= 0) return true;
 	return draw_bar(scroll, false, ctx) && draw_bar(scroll, true, ctx);
 }
 
@@ -813,14 +903,14 @@ static void drag_bar(ScrollView *scroll, bool vertical, float point) {
 
 static bool has_bar_at(const ScrollView *scroll, bool vertical, SDL_FPoint point) {
 	const View *view = &scroll->base;
-	if (!scroll->shows_bars || scroll->bar_alpha <= 0 || !view_contains(view, point)) return false;
+	if (!scroll->shows_bars || (scroll->bar_alpha <= 0 && !has_legacy_bars(scroll)) || !view_contains(view, point)) return false;
 	float distance = vertical ? view->x + view->width - point.x : view->y + view->height - point.y;
 	float start, length;
 	scroll_view_get_bar(scroll, vertical, &start, &length);
-	if (view_get_touch_type() == TOUCH_MOUSE) return length > 0 && distance <= BAR_LANE;
-	// 手指只能按住滑块，空白处由下面的内容响应。
 	float along = vertical ? point.y - view->y : point.x - view->x;
-	return length > 0 && distance <= BAR_LANE + DIRECT_BAR_LANE && along >= start && along <= start + length;
+	if (view_get_touch_type() == TOUCH_MOUSE) return length > 0 && distance <= get_bar_lane(scroll) && along <= (vertical ? scroll->y.viewport : scroll->x.viewport);
+	// 手指只能按住滑块，空白处由下面的内容响应。
+	return length > 0 && distance <= get_bar_lane(scroll) + DIRECT_BAR_LANE && along >= start && along <= start + length;
 }
 
 // 滚动条显示在子视图上面，由自己响应。
@@ -961,7 +1051,8 @@ static int SDLCALL get_content_masks(const View *view, Gradient masks[2]) {
 	int count = 0;
 	for (int vertical = 0; vertical < 2 && scroll->edge_fade > 0; vertical++) {
 		const ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
-		float size = vertical ? view->height : view->width, length = SDL_min(scroll->edge_fade, size / 2);
+		// 渐变按整个视图计算，始终显示的滚动条占用的一段不算在内。
+		float size = axis->viewport, whole = vertical ? view->height : view->width, length = SDL_min(scroll->edge_fade, size / 2);
 		if (!is_enabled(scroll, vertical) || length <= 0) continue;
 		double before = (double)(vertical ? get_shown(scroll).y : get_shown(scroll).x);
 		SDL_Color start = get_edge_color(before, vertical ? scroll->header_distance : FLT_MAX, length);
@@ -969,7 +1060,7 @@ static int SDLCALL get_content_masks(const View *view, Gradient masks[2]) {
 		if (start.a == 255 && end.a == 255) continue;
 		masks[count++] = (Gradient){
 			.end = {vertical ? 0 : 1, vertical ? 1 : 0}, .stop_count = 4,
-			.stops = {{start, 0}, {opaque, length / size}, {opaque, 1 - length / size}, {end, 1}}
+			.stops = {{start, 0}, {opaque, length / whole}, {opaque, (size - length) / whole}, {end, size / whole}}
 		};
 	}
 	return count;
@@ -988,7 +1079,10 @@ static float SDLCALL get_min_height(View *view) {
 static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
 	Size content = view_default_layout_subviews(view, step, scroll->horizontal, scroll->vertical);
-	if (step == LAYOUT_POSITION) scroll_view_set_content(scroll, content.width, content.height);
+	if (step == LAYOUT_POSITION) {
+		scroll_view_set_content(scroll, content.width, content.height);
+		scroll_view_tile(scroll);
+	}
 	return true;
 }
 
@@ -1003,6 +1097,6 @@ static void SDLCALL get_content_magnification(const View *view, ContentMagnifica
 }
 
 const ViewClass scroll_view_class = {
-	.get_min_width = get_min_width, .get_min_height = get_min_height, .layout_subviews = layout_subviews,
+	.get_min_width = get_min_width, .get_min_height = get_min_height, .layout_subviews = layout_subviews, .get_occupied_edges = get_occupied_edges,
 	.draw_above = draw_bars, .get_content_masks = get_content_masks, .get_drawn_bounds = view_draws_nearby, .update = update, .scroll_rect_to_visible = scroll_rect_to_visible, .get_content_magnification = get_content_magnification
 };

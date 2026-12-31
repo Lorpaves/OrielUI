@@ -442,6 +442,173 @@ static void create_segments(View *panel) {
 	}
 }
 
+// MARK: ---步进器---
+static const struct { char *title; ControlSize size; } all_sizes[] = {
+	{"特大", CONTROL_SIZE_EXTRA_LARGE}, {"大", CONTROL_SIZE_LARGE}, {"标准", CONTROL_SIZE_REGULAR}, {"小", CONTROL_SIZE_SMALL}, {"最小", CONTROL_SIZE_MINI}
+};
+
+static void SDLCALL show_number(Stepper *stepper) {
+	Label *label = stepper->userdata;
+	SDL_snprintf(label->text, 24, "%d", (int)stepper->value);
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "数值为 %d，一共改变 %d 次", (int)stepper->value, ++demo.changes);
+	view_set_needs_layout(&label->base);
+	update_info();
+}
+
+static void SDLCALL set_number(TextField *field) {
+	Stepper *stepper = field->userdata;
+	stepper_set_value(stepper, SDL_atoi(field->text));
+	char text[24];
+	SDL_snprintf(text, sizeof text, "%d", (int)stepper->value);
+	text_field_set_text(field, text);
+}
+
+static void SDLCALL show_minutes(Stepper *stepper) {
+	char text[24];
+	SDL_snprintf(text, sizeof text, "%d", (int)stepper->value);
+	text_field_set_text(stepper->userdata, text);
+	view_set_needs_display(&stepper->base);
+}
+
+static Stepper *add_stepper(View *row, ControlSize size) {
+	char *text = demo.values[demo.value_count++ % (int)SDL_arraysize(demo.values)];
+	Stepper *stepper = stepper_create();
+	stepper->userdata = add_value(row, text);
+	stepper->on_change = show_number;
+	stepper_set_control_size(stepper, size);
+	SDL_strlcpy(text, "0", 24);
+	view_add_subview(row, &stepper->base);
+	return stepper;
+}
+
+static void create_steppers(View *panel) {
+	panel->spacing = 14;
+	View *row = add_row(panel, "分钟", true);
+	TextField *field = text_field_create("12"); // 输入框和步进器互相更新
+	field->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
+	field->base.width = 44;
+	view_add_subview(row, &field->base);
+	Stepper *stepper = stepper_create();
+	stepper_set_value(stepper, 12);
+	stepper->userdata = field;
+	stepper->on_change = show_minutes;
+	field->userdata = stepper;
+	field->on_submit = set_number;
+	view_add_subview(row, &stepper->base);
+	stepper = add_stepper(add_row(panel, "不循环", true), CONTROL_SIZE_REGULAR);
+	stepper->max_value = 5;
+	stepper->value_wraps = false;
+	add_stepper(add_row(panel, "不连续", true), CONTROL_SIZE_REGULAR)->autorepeat = false;
+	add_stepper(add_row(panel, "不可用", false), CONTROL_SIZE_REGULAR)->enabled = false;
+	row = add_stack(panel, AXIS_HORIZONTAL, 16);
+	row->alignment_y = 0.5f;
+	for (size_t i = 0; i < SDL_arraysize(all_sizes); i++) {
+		stepper = stepper_create();
+		stepper_set_control_size(stepper, all_sizes[i].size);
+		view_add_subview(row, &stepper->base);
+	}
+}
+
+// MARK: ---搜索框---
+static void SDLCALL show_search(SearchField *search) {
+	if (search->field.length) SDL_snprintf(demo.info_text, sizeof demo.info_text, "搜索“%s”，一共 %d 次", search->field.text, ++demo.changes);
+	else SDL_strlcpy(demo.info_text, "已经清空", sizeof demo.info_text);
+	update_info();
+}
+
+static SearchField *add_search(View *panel, char *title, ControlSize size) {
+	SearchField *search = search_field_create();
+	search->on_search = show_search;
+	search_field_set_control_size(search, size);
+	view_add_subview(add_row(panel, title, true), &search->base);
+	return search;
+}
+
+static void create_searches(View *panel) {
+	static const char *const recents[] = {"山水", "江河", "日出"};
+	panel->spacing = 14;
+	add_search(panel, "普通", CONTROL_SIZE_REGULAR);
+	SearchField *search = add_search(panel, "有菜单", CONTROL_SIZE_REGULAR);
+	search_field_set_shows_recents(search, true);
+	search_field_set_recents(search, recents, 3);
+	add_search(panel, "立即", CONTROL_SIZE_REGULAR)->sends_search_string_immediately = true;
+	add_search(panel, "按回车", CONTROL_SIZE_REGULAR)->sends_whole_search_string = true;
+	search = add_search(panel, "不可用", CONTROL_SIZE_REGULAR);
+	text_field_set_text(&search->field, "山水");
+	search->field.enabled = false;
+	for (size_t i = 0; i < SDL_arraysize(all_sizes); i++) {
+		if (all_sizes[i].size == CONTROL_SIZE_REGULAR) continue;
+		search = add_search(panel, all_sizes[i].title, all_sizes[i].size);
+		text_field_set_text(&search->field, "山水");
+		search_field_set_shows_recents(search, true);
+	}
+}
+
+// MARK: ---组合框---
+static void SDLCALL show_combo(ComboBox *combo) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "选中了第 %d 项“%s”", combo->selected_index + 1, combo->field.text);
+	update_info();
+}
+
+static void SDLCALL show_typed(TextField *field) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "输入了“%s”", field->text);
+	update_info();
+}
+
+static ComboBox *add_combo(View *panel, char *title, ControlSize size, int count) {
+	static char *const names[] = {"Avenir", "Helvetica", "Menlo", "Palatino", "Times New Roman", "Zapfino", "苹方"};
+	ComboBox *combo = combo_box_create();
+	for (int i = 0; i < count; i++) combo_box_add_item(combo, names[i]);
+	combo_box_select_index(combo, 1);
+	combo_box_set_control_size(combo, size);
+	combo->on_select = show_combo;
+	combo->field.on_change = show_typed;
+	view_add_subview(add_row(panel, title, true), &combo->base);
+	return combo;
+}
+
+static void create_combos(View *panel) {
+	panel->spacing = 14;
+	add_combo(panel, "字体", CONTROL_SIZE_REGULAR, 7);
+	add_combo(panel, "三项", CONTROL_SIZE_REGULAR, 3);
+	ComboBox *combo = add_combo(panel, "补全", CONTROL_SIZE_REGULAR, 7);
+	combo->completes = true;
+	combo->field.placeholder = "输入 M 试试";
+	combo_box_select_index(combo, -1);
+	add_combo(panel, "不可用", CONTROL_SIZE_REGULAR, 3)->field.enabled = false;
+	for (size_t i = 0; i < SDL_arraysize(all_sizes); i++) {
+		if (all_sizes[i].size != CONTROL_SIZE_REGULAR) add_combo(panel, all_sizes[i].title, all_sizes[i].size, 7);
+	}
+}
+
+// MARK: ---密码框---
+static void SDLCALL count_password(TextField *field) {
+	int count = 0;
+	for (const char *text = field->text; *text; count++) SDL_StepUTF8(&text, NULL);
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "一共 %d 个字", count);
+	update_info();
+}
+
+static void create_passwords(View *panel) {
+	panel->spacing = 14;
+	SecureTextField *secure = secure_text_field_create();
+	secure->field.placeholder = "密码";
+	secure->field.on_change = count_password;
+	view_add_subview(add_row(panel, "密码", true), &secure->base);
+	TextField *field = text_field_create("普通输入框");
+	view_add_subview(add_row(panel, "对照", true), &field->base);
+	secure = secure_text_field_create();
+	text_field_set_text(&secure->field, "abc123");
+	secure->field.enabled = false;
+	view_add_subview(add_row(panel, "不可用", true), &secure->base);
+	for (size_t i = 0; i < SDL_arraysize(all_sizes); i++) {
+		secure = secure_text_field_create();
+		text_field_set_text(&secure->field, "abc123");
+		text_field_set_control_size(&secure->field, all_sizes[i].size);
+		view_add_subview(add_row(panel, all_sizes[i].title, true), &secure->base);
+	}
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -459,7 +626,15 @@ static const ControlPage pages[] = {
 	{"popup", "下拉选择", "操作：点一下，选择一项。再按住不放，滑到另一项上松开。“操作”也试一次。",
 		"应看到：选中的一项正好盖在按钮上，文字对齐，前面有对勾。“操作”的菜单在按钮下面。换选项时按钮的宽度不变。", create_pop_ups, false},
 	{"segmented", "分段选择", "操作：点每一段，再按住拖到别的段，也移到外面松开。第二行可以选几个。",
-		"应看到：按住的一段变深，松开才选中，移到外面松开不改变。第二行相邻的两段选中时连成一块。第三行点完恢复。", create_segments, false}
+		"应看到：按住的一段变深，松开才选中，移到外面松开不改变。第二行相邻的两段选中时连成一块。第三行点完恢复。", create_segments, false},
+	{"stepper", "步进器", "操作：点上下箭头，再按住不放，滑到另一半，再滑到外面。把“不循环”加到 5。在“分钟”里输入数字后按回车。",
+		"应看到：按住半秒后连续改变，滑到另一半马上反过来，滑到外面暂停。“不循环”到头的一半变浅。“不连续”松开才改变。", create_steppers, false},
+	{"search", "搜索框", "操作：输入几个字后停下，再点右边的叉或者按 Esc。在“有菜单”里按回车，再点放大镜。",
+		"应看到：停下后马上搜索，下面显示次数。清空后叉消失。按过回车的在菜单的最上面，选一条立即搜索。", create_searches, false},
+	{"combobox", "组合框", "操作：点箭头，选择一项。再按住箭头，滑到另一项上松开。点输入框，按下键打开，上下键移动，回车或 Esc。",
+		"应看到：列表可以超出窗口。指针经过时变成强调色。按 Esc 时文字不变。在“补全”里输入 M，自动补上 enlo。", create_combos, false},
+	{"secure", "密码框", "操作：输入密码，双击，再按拷贝的快捷键，粘贴到“对照”中。按住 Option（Ctrl）加左右键。",
+		"应看到：每个字是一个圆点。双击全选，不能拷贝，可以粘贴。按词移动时每次只移动一个字。", create_passwords, false}
 };
 
 static void SDLCALL toggle_slow(Button *button) {

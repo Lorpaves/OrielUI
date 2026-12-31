@@ -19,6 +19,7 @@ typedef struct View View;
 typedef struct ViewClass ViewClass;
 typedef struct ViewDrawContext ViewDrawContext;
 typedef struct AnimatableList AnimatableList;
+typedef struct EdgeInset EdgeInset;
 
 typedef struct Size {
 	float width, height;
@@ -50,6 +51,8 @@ struct ViewClass {
 	// 自己决定子视图的大小和位置，返回 true 时不再按 axis 排列。之前子视图已经算好了适合内容的大小。
 	// 只想在排列之后再做些什么时，调用 view_default_layout_subviews 再返回 true，相当于 [super layout]。
 	bool (SDLCALL *layout_subviews)(View *view, LayoutStep step);
+	// 自己占用的边，如始终显示的滚动条。子视图不会排列到那里，也不会画到那里，draw_above 不受影响。改变后需要 view_set_needs_layout。
+	EdgeInset (SDLCALL *get_occupied_edges)(const View *view);
 
 	// MARK: ---绘制---
 	// 每次绘制之前调用，可以增删子视图，但需要自己用 view_attach_subview 和 view_layout_in 完成布局。

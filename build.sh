@@ -12,7 +12,7 @@ cmake --build build --parallel
 
 
 # ./build/app 
-
+#
 # if ! [ -f CMakeLists.txt ]; then 
 # 	echo "CMakeLists not found."
 # 	exit 0

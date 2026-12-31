@@ -17,7 +17,7 @@ Window *window_find(SDL_Window *window) {
 }
 
 static Window *skip_closed(Window *window) {
-	while (window && window->closed) window = window->next;
+	while (window && (window->closed || window->parent)) window = window->next;
 	return window;
 }
 
@@ -67,7 +67,7 @@ static const Window *find_reference(const Window *created) {
 	const Window *found = window_find(SDL_GetKeyboardFocus());
 	if (found && !found->closed) return found;
 	for (found = windows; found; found = found->next) {
-		if (found != created && !found->closed && window_is_visible(found)) return found;
+		if (found != created && !found->closed && !found->parent && window_is_visible(found)) return found;
 	}
 	return NULL;
 }
@@ -88,23 +88,30 @@ static void destroy_window(Window *window) {
 	Window **link = &windows;
 	while (*link && *link != window) link = &(*link)->next;
 	if (*link) *link = window->next;
-	view_destroy(window->content_view);
+	view_destroy(window->content_view); // 里面的控件会关闭自己的小窗口
+	for (Window *popup = windows, *next; popup; popup = next) { // SDL 销毁窗口时会连同小窗口一起销毁，需要在它之前
+		next = popup->next;
+		if (popup->parent != window) continue;
+		destroy_window(popup);
+		next = windows;
+	}
 	renderer_destory(window->renderer);
 	if (window->handle) SDL_DestroyWindow(window->handle);
 	free(window);
 }
 
-Window *window_create(const char *title, float width, float height, WindowStyle style) {
-	SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-	if (style & WINDOW_STYLE_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
-	if (style & WINDOW_STYLE_UTILITY) flags |= SDL_WINDOW_UTILITY;
-	if (!(style & (WINDOW_STYLE_TITLED | WINDOW_STYLE_UTILITY))) flags |= SDL_WINDOW_BORDERLESS;
+// 准备 handle 的绘制和内容，之后由返回的 Window 持有。失败时连同 handle 一起销毁，返回 NULL。
+static Window *attach(SDL_Window *handle, Window *parent) {
 	Window *window = calloc(1, sizeof *window);
-	if (!window) return NULL;
+	if (!window) {
+		if (handle) SDL_DestroyWindow(handle);
+		return NULL;
+	}
 	window->released_when_closed = true;
+	window->parent = parent;
 	window->next = windows;
 	windows = window;
-	window->handle = SDL_CreateWindow(title, SDL_max(1, (int)width), SDL_max(1, (int)height), flags);
+	window->handle = handle;
 	window->renderer = window->handle ? renderer_create() : NULL;
 	View *content = window->renderer && renderer_init(window->renderer, window->handle) ? view_create() : NULL;
 	if (!content) {
@@ -112,15 +119,40 @@ Window *window_create(const char *title, float width, float height, WindowStyle 
 		return NULL;
 	}
 	SDL_SetPointerProperty(SDL_GetWindowProperties(window->handle), WINDOW_PROPERTY, window);
-	content->background = background_color(COLOR_WINDOW_BACKGROUND);
-	window_set_content_size(window, width, height); // Windows 和 X11 的窗口大小以物理像素为单位
 	window_set_content_view(window, content);
+	return window;
+}
+
+Window *window_create(const char *title, float width, float height, WindowStyle style) {
+	SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	if (style & WINDOW_STYLE_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
+	if (style & WINDOW_STYLE_UTILITY) flags |= SDL_WINDOW_UTILITY;
+	if (!(style & (WINDOW_STYLE_TITLED | WINDOW_STYLE_UTILITY))) flags |= SDL_WINDOW_BORDERLESS;
+	Window *window = attach(SDL_CreateWindow(title, SDL_max(1, (int)width), SDL_max(1, (int)height), flags), NULL);
+	if (!window) return NULL;
+	window->content_view->background = background_color(COLOR_WINDOW_BACKGROUND);
+	window_set_content_size(window, width, height); // Windows 和 X11 的窗口大小以物理像素为单位
+	view_fit_window(window->content_view, window->handle);
 	const Window *reference = find_reference(window);
 	if (reference) cascade(window, reference);
 	else window_center(window);
 	static bool watching;
 	if (!watching) watching = SDL_AddEventWatch(draw_while_resizing, NULL);
 	return window;
+}
+
+Window *window_create_popup(Window *parent, SDL_FRect frame) {
+	float unit = view_get_window_unit(parent->handle);
+	return attach(SDL_CreatePopupWindow(parent->handle, (int)SDL_lroundf(frame.x * unit), (int)SDL_lroundf(frame.y * unit),
+		SDL_max(1, (int)SDL_ceilf(frame.w * unit)), SDL_max(1, (int)SDL_ceilf(frame.h * unit)),
+		SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY), parent);
+}
+
+SDL_FPoint window_get_popup_origin(const Window *popup) {
+	int x = 0, y = 0;
+	SDL_GetWindowPosition(popup->handle, &x, &y); // 小窗口的位置相对于 parent
+	float unit = view_get_window_unit(popup->handle);
+	return (SDL_FPoint){(float)x / unit, (float)y / unit};
 }
 
 void window_close(Window *window) {
@@ -130,7 +162,7 @@ void window_close(Window *window) {
 	window->closing = false;
 	window->closed = window->released_when_closed;
 	SDL_HideWindow(window->handle);
-	any_closed = true;
+	if (!window->parent) any_closed = true;
 }
 
 bool window_take_closed(void) {
@@ -160,7 +192,7 @@ static void show(Window *window, bool activates) {
 	// 先准备好内容，出现时就是完整的。
 	view_fit_window(window->content_view, window->handle);
 	view_layout_if_needed(window->content_view);
-	if (!view_get_first_responder(window->content_view)) view_focus_next(window->content_view, false); // 与 NSWindow 相同，可以直接打字
+	if (!window->parent && !view_get_first_responder(window->content_view)) view_focus_next(window->content_view, false); // 与 NSWindow 相同，可以直接打字
 	SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, activates ? "1" : "0");
 	SDL_ShowWindow(window->handle);
 	SDL_ResetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN);
@@ -310,4 +342,8 @@ void window_update(Window *window, Uint64 now, Uint64 *next) {
 	view_request_update(next, wanted);
 	if (window->renderer->animating) view_request_update(next, now); // 刚开始的动画，view_update 还不知道
 	window->renderer->animating = false;
+	for (Window *popup = windows, *following; popup; popup = following) {
+		following = popup->next;
+		if (popup->parent == window) window_update(popup, now, next);
+	}
 }

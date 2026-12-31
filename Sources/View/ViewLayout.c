@@ -17,13 +17,22 @@ static View *next_shown(const View *view) {
 	return skip_hidden(view->next_sibling);
 }
 
+EdgeInset view_get_content_insets(const View *view) {
+	EdgeInset insets = view->padding;
+	const ViewClass *view_class = view_get_class(view);
+	if (!view_class->get_occupied_edges) return insets;
+	const EdgeInset occupied = view_class->get_occupied_edges(view);
+	return (EdgeInset){insets.top + occupied.top, insets.bottom + occupied.bottom, insets.left + occupied.left, insets.right + occupied.right};
+}
+
 // MARK: ---按 axis 排列---
 static void arrange_widths(View *view, bool overflows) {
+	const EdgeInset insets = view_get_content_insets(view);
 	switch (view->axis) {
 		case AXIS_HORIZONTAL:
 			{
 				// 1. get current view's available width 
-				float available_width = view->width - view->padding.left - view->padding.right;
+				float available_width = view->width - insets.left - insets.right;
 
 				View *subview = first_shown(view);
 				int subviews_count = 0;
@@ -137,7 +146,7 @@ static void arrange_widths(View *view, bool overflows) {
 			{
 				// 1. get avaliable width.
 
-				float available_width = view->width - view->padding.left - view->padding.right;
+				float available_width = view->width - insets.left - insets.right;
 				available_width = maxf(0, available_width);
 				View* subv = first_shown(view);
 
@@ -160,13 +169,14 @@ static void arrange_widths(View *view, bool overflows) {
 }
 
 static void arrange_heights(View *view, bool overflows) {
+	const EdgeInset insets = view_get_content_insets(view);
 	switch (view->axis) {
 		case AXIS_HORIZONTAL:
 			{
 				View *subv = first_shown(view);
 				if (subv == NULL) { return; }
 				// ::GROW::
-				float available_height = maxf(0, view->height - view->padding.top - view->padding.bottom);
+				float available_height = maxf(0, view->height - insets.top - insets.bottom);
 
 				while (subv) {
 					if (subv->sizing_rule_vertical == SIZING_RULE_GROW) {
@@ -201,7 +211,7 @@ static void arrange_heights(View *view, bool overflows) {
 				if (subv == NULL) {
 					return;
 				}
-				float available_height = maxf(0, view->height - view->padding.top - view->padding.bottom);
+				float available_height = maxf(0, view->height - insets.top - insets.bottom);
 				// ::GROW::
 				int subv_count = 0;
 				while (subv) {
@@ -304,19 +314,18 @@ static float get_free_space(float available, float used, bool overflows) {
 }
 
 static Size arrange_positions(View *view, bool overflows_x, bool overflows_y) {
-	float total_width = view->padding.left + view->padding.right;
+	const EdgeInset insets = view_get_content_insets(view);
+	float total_width = view->padding.left + view->padding.right; // 不包括自己占用的边，它不能滚动
 	float total_height = view->padding.top + view->padding.bottom;
 	if (first_shown(view)) {
-		float padding_left = view->padding.left;
-		float padding_top = view->padding.top;
-		float x = view->x + padding_left;
-		float y = view->y + padding_top;
+		float x = view->x + insets.left;
+		float y = view->y + insets.top;
 		switch (view->axis) {
 			case AXIS_HORIZONTAL:
 				{
 					View *subv = first_shown(view);
-					float content_width = view->width - view->padding.left - view->padding.right;
-					float content_height = view->height - view->padding.top - view->padding.bottom;
+					float content_width = view->width - insets.left - insets.right;
+					float content_height = view->height - insets.top - insets.bottom;
 					float subvs_width = 0;
 					float subv_x = 0;
 					int child_count = 0;
@@ -347,8 +356,8 @@ static Size arrange_positions(View *view, bool overflows_x, bool overflows_y) {
 			case AXIS_VERTICAL:
 				{
 					View *subv = first_shown(view);
-					float content_height = view->height - view->padding.top - view->padding.bottom;
-					float content_width = view->width - view->padding.left - view->padding.right;
+					float content_height = view->height - insets.top - insets.bottom;
+					float content_width = view->width - insets.left - insets.right;
 					float subvs_height = 0;
 					float subv_y = 0;
 					int child_count = 0;
@@ -480,7 +489,8 @@ void view_fit_width(View *view) {
 		float own = view_class->get_min_width(view);
 		if (own >= 0) content_min_width = own;
 	}
-	float padding_horizontal = view->padding.left + view->padding.right;
+	const EdgeInset insets = view_get_content_insets(view);
+	float padding_horizontal = insets.left + insets.right;
 	content_width += padding_horizontal;
 	content_min_width += padding_horizontal;
 	view->actual_min_width = maxf(view->min_width, content_min_width);
@@ -534,8 +544,9 @@ static void measure_height(View *view) {
 	float content_height = 0;
 	float content_min_height = 0;
 	const ViewClass *view_class = view_get_class(view);
+	const EdgeInset insets = view_get_content_insets(view);
 	Size fitting_size = {-1, -1};
-	if (view_class->fitting_size) fitting_size = view_class->fitting_size(view, maxf(0, view->width - view->padding.left - view->padding.right), FLT_MAX);
+	if (view_class->fitting_size) fitting_size = view_class->fitting_size(view, maxf(0, view->width - insets.left - insets.right), FLT_MAX);
 	if (fitting_size.height >= 0) {
 			content_height = fitting_size.height;
 			content_min_height = fitting_size.height;
@@ -576,8 +587,8 @@ static void measure_height(View *view) {
 		float own = view_class->get_min_height(view);
 		if (own >= 0) content_min_height = own;
 	}
-	content_height += (view->padding.top + view->padding.bottom);
-	content_min_height += (view->padding.top + view->padding.bottom);
+	content_height += insets.top + insets.bottom;
+	content_min_height += insets.top + insets.bottom;
 
 	view->actual_min_height= maxf(content_min_height, view->min_height);
 	view->height = maxf(content_height, view->actual_min_height);

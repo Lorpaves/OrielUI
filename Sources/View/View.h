@@ -253,6 +253,8 @@ View *view_find_stale_layout(View *root);
 // 没有设置 layout_subviews 时的做法，相当于 [super layout]：按 axis 依次排列子视图。返回内容的大小，包括 padding，只在 LAYOUT_POSITION 时有效。
 // overflows_x 和 overflows_y 为 true 时，这个方向上不压缩子视图，内容可以比自己大，用于滚动。
 Size view_default_layout_subviews(View *view, LayoutStep step, bool overflows_x, bool overflows_y);
+// 子视图与四边的距离：padding 加上自己占用的边（见 get_occupied_edges）。自己排列子视图时用它代替 padding。
+EdgeInset view_get_content_insets(const View *view);
 // 按指定的位置和大小布局 view 和它的子视图，不影响父视图。高度小于 0 时使用适合内容的高度。
 void view_layout_in(View *view, SDL_FRect frame);
 // 与 view_add_subview 和 view_remove_subview 相同，但不标记布局，也没有动画，由调用者自己布局。
@@ -337,6 +339,10 @@ bool view_update(View *root, Uint64 now, Uint64 *next);
 static inline void view_request_update(Uint64 *next, Uint64 time) {
 	if (time < *next) *next = time;
 }
+
+// 在 update 中调用：遍历全部视图之后再执行 method，里面可以增删视图，也可以销毁 view 自己。之前 view 已经销毁时不执行。
+// update 途中不能改变视图的父子关系，所以由时间触发的回调都要这样调用，如按住步进器时连续改变数值。
+void view_perform_after_update(View *view, void (SDLCALL *method)(View *view));
 
 // MARK: ---存成图片---
 // 把 view 连同子视图重新画成一张图片，与 NSView 的 cacheDisplayInRect:toBitmapImageRep: 相同。不需要正在显示，也不影响窗口中的画面。

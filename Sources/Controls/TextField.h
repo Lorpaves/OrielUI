@@ -1,8 +1,17 @@
 #pragma once
+#include "Control.h"
 #include "Label.h"
 #include "View/View.h"
 
 typedef struct TextField TextField;
+
+// 在输入框的基础上实现新的控件时重写的方法，由 SearchField、ComboBox 和 SecureTextField 使用，都可以省略。
+// 里面可以销毁输入框。应用使用下面的 on_change 和 on_submit。
+typedef struct TextFieldBehavior {
+	bool hides_text; // 每个字显示为一个圆点，不能拷贝和剪切，也不能按词选择和移动
+	void (SDLCALL *text_did_change)(TextField *field); // 用户改变内容之后，在 on_change 之前调用
+	bool (SDLCALL *did_submit)(TextField *field);      // 按下回车，在 on_submit 之前调用。返回 true 时不再触发默认按钮
+} TextFieldBehavior;
 
 // 单行输入框。默认外观、光标和键盘操作与 macOS 的输入框一致，支持输入法、复制粘贴和撤销。
 // 大小、背景、圆角直接修改 base，默认占满可用的宽度。字体和文字颜色修改 label，它只用来绘制，text 由输入框管理。
@@ -16,6 +25,7 @@ typedef struct TextField {
 	SDL_Color placeholder_color, border_color; // 边框画在边缘之外，宽 1
 	SDL_Color caret_color, selection_color;    // 默认透明，表示跟随系统的强调色
 	bool enabled;      // 默认开启
+	ControlSize control_size; // 用 text_field_set_control_size 修改
 
 	// 以下回调里可以增删视图，也可以释放输入框自己。
 	void (SDLCALL *on_change)(TextField *field); // 用户改变了内容，输入法确定之后才调用
@@ -43,6 +53,7 @@ typedef struct TextField {
 	float caret_alpha;
 	SDL_WindowID window;   // 最近一次绘制所在的窗口
 	struct TextHistory *history; // 撤销记录
+	const TextFieldBehavior *behavior; // 普通的输入框为 NULL
 } TextField;
 
 // text 为初始内容，会复制一份，可以为 NULL。
@@ -52,5 +63,16 @@ void text_field_deinit(TextField *field);
 
 // 替换全部内容，光标移到末尾，清空撤销记录。不会调用 on_change。
 bool text_field_set_text(TextField *field, const char *text);
+// 与 NSTextField 相同，CONTROL_SIZE_LARGE 和 CONTROL_SIZE_EXTRA_LARGE 只有圆角更大。同时改变字号、最小高度和圆角。
+void text_field_set_control_size(TextField *field, ControlSize size);
 // 选中 [start, end)，光标位于 end。以字节为单位，超出范围时停在末尾。
 void text_field_select(TextField *field, size_t start, size_t end);
+
+// MARK: ---实现新的控件---
+// 第一个成员为 TextField，复制以下两项再替换其中的方法，见 view_class_inherit，并设置 behavior。
+extern const ViewClass text_field_class;
+extern const ViewResponder text_field_responder;
+// 调用 method，里面可能销毁 field。返回它是否仍然存在，method 可以为 NULL。
+bool text_field_perform(TextField *field, void (SDLCALL *method)(TextField *field));
+// 把 suffix 接在末尾并选中，继续输入时会替换它，用于自动补全。与之前的输入算作一步，不会调用 on_change。
+bool text_field_append_completion(TextField *field, const char *suffix);

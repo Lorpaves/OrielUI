@@ -205,6 +205,7 @@ static void test_draw_culling(void) {
 	View column, rows[200], cells[200];
 	view_init(&column);
 	scroll_view_init(&scroll);
+	scroll.bar_style = SCROLL_BAR_OVERLAY;
 	scroll.base.sizing_rule_horizontal = scroll.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	scroll.base.width = 100;
 	scroll.base.height = 95;

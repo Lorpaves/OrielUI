@@ -7,7 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
-./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -66,20 +66,24 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Button` | 按钮、复选框和单选按钮，用法与 `NSButton` 相同，其中有一个 `Label`，可以有图标 |
 | `PopUpButton` | 下拉选择和执行操作的菜单按钮，用法与 `NSPopUpButton` 相同，菜单为 `Menu` |
 | `SegmentedControl` | 分段选择，用法与 `NSSegmentedControl` 相同，每一段可以是文字或图标 |
+| `Stepper` | 步进器，用法与 `NSStepper` 相同，只有上下两个箭头，按住时连续改变 |
 | `ButtonMark` | 复选框的方框和单选按钮的圆圈，由 `Button` 使用 |
 | `Switch` | 开关，用法与 `NSSwitch` 相同，按住时滑块变成液态玻璃 |
 | `Slider` | 滑块，用法与 `NSSlider` 相同，可以有刻度，也可以竖着 |
 | `ProgressIndicator` | 进度条、圆环和转圈，用法与 `NSProgressIndicator` 相同 |
 | `Control` | 几种控件共用的大小、状态和底色 |
-| `ControlDraw` | 按钮类控件共用的尺寸，以及开关和滑块共用的白色滑钮，按住时变成液态玻璃 |
+| `ControlDraw` | 按钮类控件共用的尺寸，箭头等小图标，以及开关和滑块共用的白色滑钮，按住时变成液态玻璃 |
 | `Menu` | 右键菜单和弹出菜单。macOS 和 Windows 上显示为系统的菜单，Linux 上自己画，放不下时用其中的 `ScrollView` 滚动 |
 | `MenuSource` | 把 `Menu` 交给系统显示，由 `Menu` 和 `MainMenu` 使用 |
 | `MainMenu` | 主菜单，快捷键随时有效，显示在菜单栏中：macOS 在屏幕顶部，Windows 在窗口顶部。标准的应用菜单、“编辑”和“窗口”菜单，以及退出、最小化等动作 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
+| `SecureTextField` | 密码框，用法与 `NSSecureTextField` 相同，在 `TextField` 的基础上实现 |
+| `SearchField` | 搜索框，用法与 `NSSearchField` 相同，停止输入后自动搜索，可以有最近的搜索，在 `TextField` 的基础上实现，菜单为 `Menu` |
+| `ComboBox` | 组合框，用法与 `NSComboBox` 相同，可以输入，也可以从列表中选择，在 `TextField` 的基础上实现，列表为 `TableView`，可以超出窗口 |
 | `Image` | 图片、动图、图片着色 |
 | `Shape` | 显示 `Graphics/Path` 的矢量图形 |
-| `ScrollView` | 滚动，可以用双指放大内容，内容可以在边缘淡出 |
+| `ScrollView` | 滚动，可以用双指放大内容，内容可以在边缘淡出。滚动条跟随系统设置，只在滚动时显示，或者始终显示并占用一列 |
 | `TableView` | 重复使用行的列表，可以拖动排序，在 `ScrollView` 的基础上实现 |
 | `Reorder` | 拖动排序时，显示的位置与数据的位置之间的换算，由 `TableView` 和 `GridView` 共用。只有计算 |
 | `GridView` | 重复使用项的网格，用法与 `UICollectionView` 相同，在 `ScrollView` 的基础上实现 |
@@ -90,7 +94,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | 文件 | 用途 |
 | --- | --- |
 | `Application` | 主循环、应用的状态，用法与 `NSApplication` 相同 |
-| `Window` | 窗口，用法与 `NSWindow` 相同，可以同时打开任意多个 |
+| `Window` | 窗口，用法与 `NSWindow` 相同，可以同时打开任意多个，以及依附于它的小窗口，如组合框的列表 |
 | `View` | 视图的属性、父子关系 |
 | `ViewTransform` | 旋转、缩放、平移和透视，以及视图之间的坐标换算 |
 | `ViewClass.h` | 一种视图怎样计算大小、排列子视图、绘制和更新，由同一种控件共用一份 |
@@ -154,12 +158,13 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- | --- | --- | --- |
 | `SystemText` | 系统字体、分词 | `_mac.c` | `_linux.c`、`_icu.c` | `_windows.c`、`_icu.c` |
 | `SystemImage` | HEIC、RAW、HDR 和 P3 等图片 | `.c` | `.c` | `.c` |
-| `SystemFocus` | 键盘导航的设置 | `.m` | `.c` | `.c` |
+| `SystemFocus` | 键盘导航的设置，输入密码时不让其他应用读到按键 | `.m` | `.c`，读不到按键的部分没有 | `.c`，读不到按键的部分没有 |
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |
 | `SystemBackdrop` | 透出窗口后面的桌面 | `.m` | 不支持 | 不支持 |
 | `SystemDrag` | 与其他应用之间的拖放 | `.m` | 只能拖进来，由 SDL 处理 | 只能拖进来，由 SDL 处理 |
 | `SystemMenu` | 系统的菜单和菜单栏，用键盘打开右键菜单的键 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
 | `SystemMouse` | 窗口没有激活时的第一次点击，双击的时间 | `.m` | `.c` | `.c` |
+| `SystemPopup` | 小窗口的圆角和阴影 | `.m` | `.c`，只有直角 | `.c`，需要 Windows 11 |
 | `SystemApplication` | 点击程序坞中的图标 | `.m` | 没有 | 没有 |
 | `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |
 | `TouchpadGesture` | 触控板双指缩放、旋转和轻点两下 | `.m` | 只有缩放，需要 Wayland | 不支持 |

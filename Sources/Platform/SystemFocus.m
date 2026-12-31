@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #include "SystemFocus.h"
 
 static Uint8 to_byte(CGFloat value) {
@@ -24,4 +25,11 @@ FocusPreferences focus_get_preferences(bool dark) {
 		}];
 		return result;
 	}
+}
+
+// 系统按次数记录，打开和关闭需要成对。
+void focus_set_secure_input(bool secure) {
+	static bool enabled;
+	if (secure == enabled) return;
+	if ((secure ? EnableSecureEventInput() : DisableSecureEventInput()) == noErr) enabled = secure;
 }

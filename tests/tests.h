@@ -34,6 +34,7 @@
 #include "test_toggles.h"
 #include "test_slider.h"
 #include "test_buttons.h"
+#include "test_fields.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -65,6 +66,7 @@ void test(){
 	test_scroll_nested();
 	test_scroll_transform();
 	test_scroll_bar();
+	test_legacy_scroll_bar();
 	test_button_click();
 	test_table_reuse();
 	test_table_matches_scroll_view();
@@ -265,5 +267,17 @@ void test(){
 	test_segmented_control();
 	test_segmented_draw();
 	test_button_accessibility();
+	test_stepper();
+	test_stepper_destroy();
+	test_stepper_draw();
+	test_field_symbols();
+	test_text_field_sizes();
+	test_secure_text_field();
+	test_search_field();
+	test_search_recents();
+	test_combo_box();
+	test_combo_box_list();
+	test_combo_box_typing();
+	test_combo_box_window();
 	test_color_capacity();
 }

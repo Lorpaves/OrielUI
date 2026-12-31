@@ -52,6 +52,7 @@ struct Window {
 	bool needs_redraw; // 内容没有变化，但是需要再画一次，如窗口重新出现
 	bool failed;       // 上一次没有画出来，稍后再试
 	GestureRecognizer *blank_click; // content_view 上的手势，见 window_set_ends_editing_on_click
+	Window *parent;    // 依附于哪个窗口，只有 window_create_popup 创建的才有
 	struct Window *next;
 };
 
@@ -83,9 +84,16 @@ void window_display(Window *window); // 立即布局和绘制，不等下一次�
 
 // SDL 的窗口对应的 Window，不是 window_create 创建的返回 NULL。由视图查找：window_find(view_get_window(view))
 Window *window_find(SDL_Window *window);
-// 全部窗口，从新到旧，用 next 遍历。包括隐藏的，不包括已经关闭的。
+// 全部窗口，从新到旧。包括隐藏的，不包括已经关闭的，也不包括 window_create_popup 创建的。
 Window *window_get_first(void);
 Window *window_get_next(const Window *window);
+
+// 依附于 parent 的小窗口，没有标题栏，可以超出 parent，用于组合框的列表等弹出的内容，与 NSPopover 的窗口相同。
+// 不接收键盘，按键仍然发送给 parent。随 parent 一起移动、更新和销毁，用 window_order_front 显示，用 window_close 关闭。
+// frame 相对于 parent 的左上角，逻辑单位。超出屏幕时由系统移进来，用 window_get_popup_origin 读取实际的位置。
+// 失败时返回 NULL，如系统不支持，这时改为画在 parent 里面。
+Window *window_create_popup(Window *parent, SDL_FRect frame);
+SDL_FPoint window_get_popup_origin(const Window *popup);
 
 // MARK: ---由 Application.c 调用---
 // 自己写主循环时使用 application_send_event 和 application_update_windows，不需要直接调用。

@@ -144,6 +144,7 @@ void view_forget_events(View *view) {
 	view_forget_tool_tip(view);
 	view_forget_fingers(view);
 	view_forget_window(view);
+	view_forget_performs(view);
 	while (view->gestures) view_remove_gesture(view, view->gestures);
 }
 

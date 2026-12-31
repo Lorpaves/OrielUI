@@ -271,6 +271,7 @@ typedef struct Renderer {
 	// 正在输入文字的位置，绘制时由有焦点的输入框填写，绘制后据此打开或关闭系统输入法。
 	struct {
 		bool wanted, started;
+		bool hidden, started_hidden; // 输入的是密码
 		SDL_FRect area; // 窗口中的逻辑坐标，候选窗口显示在它下方
 	} text_input;
 

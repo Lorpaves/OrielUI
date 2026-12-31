@@ -136,6 +136,8 @@ void view_handle_drop(View *root, const SDL_DropEvent *event, SDL_FPoint locatio
 bool view_update_dragging(const View *root, Uint64 now, Uint64 *next);
 bool view_draw_dragging(const View *root, ViewDrawContext *ctx); // 预览图，画在最上面
 
+void view_forget_performs(const View *view); // view 即将销毁，见 view_perform_after_update
+
 // MARK: ---状态---
 void view_note_removed(View *view);          // 刚刚离开父视图，可能马上又添加回来
 bool view_needs_state_update(View *root);    // 是否有需要告诉视图的变化

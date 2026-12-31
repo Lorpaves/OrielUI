@@ -1,5 +1,7 @@
 #include "ControlDraw.h"
 #include "Graphics/Renderer.h"
+#include "View/ImageDraw.h"
+#include "View/PathDraw.h"
 #include <math.h>
 
 // 以下从 macOS 27 的 NSButton、NSPopUpButton 和 NSSegmentedControl 的图层读取。
@@ -65,4 +67,22 @@ bool control_draw_knob(const ControlKnob *knob, ViewDrawContext *ctx) {
 	ViewDrawContext above = *ctx;
 	above.opacity *= lift; // 不用视图的 opacity，否则玻璃会先画到离屏纹理，看不到后面的轨道
 	return view_draw_tree(&shape, &above);
+}
+
+bool control_draw_symbol(ControlSymbol *symbol, SDL_FRect rect, SDL_Color color, struct PathCache **cache, ViewDrawContext *ctx) {
+	if (!symbol->path) symbol->path = path_create_svg(symbol->data);
+	if (!*cache) *cache = SDL_calloc(1, sizeof **cache);
+	if (!symbol->path || !*cache) return false;
+	const StrokeStyle style = {.width = symbol->stroke, .cap = LINE_CAP_ROUND, .join = LINE_JOIN_ROUND, .trim_end = 1};
+	const View area = {.x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h};
+	const SDL_FRect view_box = {0, 0, symbol->size.width, symbol->size.height};
+	SDL_FRect shown;
+	if (!path_cache_update(*cache, symbol->path, &area, view_box, symbol->stroke > 0 ? &style : NULL, false, ctx, &shown)) return false;
+	return !(*cache)->mask.surface || image_draw_mask(ctx, (*cache)->mask.surface, shown, color);
+}
+
+void control_clear_symbol(struct PathCache **cache) {
+	if (*cache) path_cache_clear(*cache);
+	SDL_free(*cache);
+	*cache = NULL;
 }

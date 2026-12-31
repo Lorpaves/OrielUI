@@ -1,4 +1,5 @@
 #pragma once
+#include "Control.h"
 #include "Platform/ScrollGesture.h"
 #include "View/View.h"
 
@@ -28,7 +29,15 @@ typedef struct ScrollAxis {
 	bool hovered, dragging;
 	float grab;      // 按下的位置到滑块起点的距离
 	float expansion; // 指针悬停时变宽，0–1
+	bool occupies;   // 滚动条占用一列，内容让出它的位置
 } ScrollAxis;
+
+// 与 NSScroller.Style 相同。
+typedef enum ScrollBarStyle {
+	SCROLL_BAR_AUTOMATIC, // 跟随系统设置，接上鼠标时系统一般会始终显示
+	SCROLL_BAR_OVERLAY,   // 盖在内容上面，只在滚动时显示
+	SCROLL_BAR_LEGACY     // 内容放不下时始终显示，占用一列，不盖住内容
+} ScrollBarStyle;
 
 // 放大的状态。
 typedef struct ScrollMagnification {
@@ -53,7 +62,9 @@ struct ScrollView {
 	bool horizontal, vertical; // 允许滚动的方向，默认只有纵向
 	bool bounces;              // 到头后可以继续拉动并回弹，默认开启
 	bool shows_bars;           // 默认开启
-	SDL_Color bar_color;       // 默认随外观变化。外观为浅色但背景很深时，可以换成浅色
+	SDL_Color bar_color;       // a 为 0 时使用系统的颜色，随外观变化。外观为浅色但背景很深时，可以换成浅色
+	ScrollBarStyle bar_style;  // 与 scrollerStyle 相同，改变后需要 view_set_needs_layout。Linux 和 Windows 上默认为 SCROLL_BAR_OVERLAY
+	ControlSize bar_size;      // 与 NSScroller 的 controlSize 相同，小号和最小的更窄
 	// 那一边还有内容时，靠近边缘的这段距离逐渐变得透明，滚到头时逐渐恢复。默认为 0，不淡出。
 	// 只影响内容，不包括自己的背景和滚动条。停住的标题下面不淡出。
 	float edge_fade;
@@ -82,6 +93,9 @@ struct ScrollView {
 	struct { double time; SDL_FPoint offset; } samples[SCROLL_SAMPLE_COUNT];
 	int sample_count;
 	double latency;   // 显示的时刻比现在早多少秒，自动调整到刚好够用
+	bool prefers_legacy_bars; // 系统设置为始终显示滚动条
+	bool tiling;              // 正在 scroll_view_tile 中
+	SDL_FPoint tiled_content, tiled_size; // 上一次 scroll_view_tile 时内容和自己的大小
 	float bar_alpha;
 	double bar_hide_time;   // 此后开始淡出
 	double wheel_time;      // 滚轮最近一次转动的时间，之后需要停到 target_offset。没有时为 0
@@ -113,6 +127,9 @@ void scroll_view_magnify_to_fit(ScrollView *scroll, SDL_FRect rect, bool animate
 
 // 设置内容的大小。自己排列子视图时（如 TableView）在 LAYOUT_POSITION 中调用，其他时候由 ScrollView 自己调用。
 void scroll_view_set_content(ScrollView *scroll, float width, float height);
+// 与 NSScrollView 的 tile 相同，内容的大小改变之后，决定始终显示的滚动条是否占用一列，改变时重新排列自己。返回是否改变。
+// 自己排列子视图时，在 LAYOUT_POSITION 的最后调用。在 prepare_draw 中改变了内容的大小时也要调用。
+bool scroll_view_tile(ScrollView *scroll);
 // 内容在可见区域上方增加或减少了 dy，同步移动位置，让看到的内容不动。不会打断正在进行的滚动，之后需要重新设置内容的大小。
 void scroll_view_shift(ScrollView *scroll, double dy);
 SDL_FPoint scroll_view_get_offset(const ScrollView *scroll); // 当前显示的位置，包含回弹，保存在 base.bounds_origin 中

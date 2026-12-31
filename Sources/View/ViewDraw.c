@@ -749,9 +749,18 @@ static bool draw_body(const View *view, ViewDrawContext ctx) {
 		if (SDL_RectEmpty(&ctx.clip)) return true;
 	}
 	const ViewClass *view_class = view_get_class(view);
+	ViewDrawContext content = ctx;
+	if (view_class->get_occupied_edges) {
+		const EdgeInset edges = view_class->get_occupied_edges(view);
+		const View area = {
+			.x = view->x + edges.left, .y = view->y + edges.top, .width = view->width - edges.left - edges.right, .height = view->height - edges.top - edges.bottom
+		};
+		bool occupied = edges.left > 0 || edges.right > 0 || edges.top > 0 || edges.bottom > 0;
+		if (occupied && !view_clip_to_bounds(&area, &content)) return false;
+	}
 	Gradient masks[2];
 	int count = view_class->get_content_masks ? view_class->get_content_masks(view, masks) : 0;
-	if (!(count ? draw_faded_content(view, &ctx, masks, count) : draw_content(view, ctx))) return false;
+	if (!(count ? draw_faded_content(view, &content, masks, count) : draw_content(view, content))) return false;
 	return !view_class->draw_above || view_class->draw_above(view, &ctx); // 固定不动，不随子视图滚动
 }
 
@@ -1079,6 +1088,39 @@ bool view_draw_tree(const View *view, ViewDrawContext *ctx) {
 	return ok;
 }
 
+// 等待遍历结束之后执行的回调，按安排的顺序。
+typedef struct Perform {
+	View *view; // 已经销毁时为 NULL
+	void (SDLCALL *method)(View *view);
+	struct Perform *next;
+} Perform;
+static Perform *performs;
+
+void view_perform_after_update(View *view, void (SDLCALL *method)(View *view)) {
+	Perform *perform = SDL_malloc(sizeof *perform), **last = &performs;
+	if (!perform) return;
+	*perform = (Perform){view, method, NULL};
+	while (*last) last = &(*last)->next;
+	*last = perform;
+}
+
+void view_forget_performs(const View *view) {
+	for (Perform *perform = performs; perform; perform = perform->next) {
+		if (perform->view == view) perform->view = NULL;
+	}
+}
+
+static bool run_performs(void) {
+	bool any = performs;
+	while (performs) {
+		Perform perform = *performs;
+		SDL_free(performs);
+		performs = perform.next;
+		if (perform.view) perform.method(perform.view);
+	}
+	return any;
+}
+
 static bool update_tree(View *view, bool hidden, Uint64 now, Uint64 *next) {
 	hidden |= view->hidden; // 动图等看不见时不需要更新，动画仍要走完
 	const ViewClass *view_class = view_get_class(view);
@@ -1097,7 +1139,8 @@ bool view_update(View *root, Uint64 now, Uint64 *next) {
 	RootGuard guard;
 	view_guard_root(&guard, root);
 	bool changed = view_update_states(root) && view_update_momentum(root, now, next) && update_tree(root, false, now, next);
-	if (animation_run_completions()) view_set_needs_display(NULL); // 可能改变了其他窗口
+	bool performed = run_performs(), completed = animation_run_completions();
+	if (performed || completed) view_set_needs_display(NULL); // 可能改变了其他窗口
 	if (view_root_is_alive()) view_update_gestures(root, now, next);
 	if (view_root_is_alive()) view_update_fingers(root, now, next);
 	if (view_root_is_alive()) changed |= view_update_dragging(root, now, next);
@@ -1121,10 +1164,20 @@ static void update_text_input(Renderer *renderer) {
 		};
 		SDL_SetTextInputArea(renderer->window, &rect, 0);
 	}
-	if (wanted == renderer->text_input.started) return;
+	bool changes_kind = wanted && renderer->text_input.started && renderer->text_input.hidden != renderer->text_input.started_hidden;
+	if (wanted == renderer->text_input.started && !changes_kind) return;
+	if (!wanted || changes_kind) SDL_StopTextInput(renderer->window);
 	renderer->text_input.started = wanted;
-	if (wanted) SDL_StartTextInput(renderer->window);
-	else SDL_StopTextInput(renderer->window);
+	renderer->text_input.started_hidden = renderer->text_input.hidden;
+	if (!wanted) return;
+	if (!renderer->text_input.hidden) {
+		SDL_StartTextInput(renderer->window);
+		return;
+	}
+	SDL_PropertiesID properties = SDL_CreateProperties(); // 输入法不提供候选，也不记录
+	SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN);
+	SDL_StartTextInputWithProperties(renderer->window, properties);
+	SDL_DestroyProperties(properties);
 }
 
 // 返回是否有视图使用了动画。
@@ -1161,7 +1214,7 @@ bool view_build_list(View *view, Renderer *renderer, SDL_FPoint origin, bool dar
 bool view_prepare_draw(View *root, Renderer *renderer) {
 	if (!root || !renderer) return SDL_SetError("Missing root view or renderer");
 	renderer_reset_list(renderer);
-	renderer->text_input.wanted = false;
+	renderer->text_input.wanted = renderer->text_input.hidden = false;
 	bool animated = view_prepare_tree(root);
 	renderer->animating = animation_commit(root, animated);
 	animation_present(root, animated);
