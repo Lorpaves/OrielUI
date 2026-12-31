@@ -1,4 +1,5 @@
 #include "Button.h"
+#include "ButtonMark.h"
 #include "Foundation/utils.h"
 #include "Graphics/Renderer.h"
 
@@ -10,11 +11,43 @@
 #define CORNER_RADIUS 6.0f
 #define DISABLED_OPACITY 0.5f      // 关闭后整个按钮的透明度
 #define DISABLED_TEXT_OPACITY 0.6f // 文字更淡，与上面相乘
+#define DISABLED_TITLE_OPACITY 0.292f // 复选框和单选按钮的标题，与 disabledControlTextColor 相同
 #define FLASH_TIME SDL_MS_TO_NS(100) // 用按键触发时显示为按下的时间
 
 // MARK: ---Draw---
+static bool has_mark(const Button *button) {
+	return button->type != BUTTON_TYPE_PUSH;
+}
+
 static float SDLCALL get_opacity(const View *view) {
-	return TO_VIEW(view, Button)->enabled ? 1 : DISABLED_OPACITY;
+	const Button *button = TO_VIEW(view, Button);
+	return button->enabled || has_mark(button) ? 1 : DISABLED_OPACITY;
+}
+
+// 方框和圆圈的位置，padding 的左边留出了它们的空间。
+static SDL_FRect get_mark_bounds(const Button *button) {
+	const View *view = &button->base;
+	float length = button_mark_get_metrics(button->control_size)->length;
+	return (SDL_FRect){view->x, view->y + (view->height - length) / 2, length, length};
+}
+
+static bool draw_mark(const Button *button, ViewDrawContext *ctx) {
+	SDL_FRect bounds = get_mark_bounds(button);
+	const ButtonMark mark = {
+		.size = button->control_size, .state = button->state, .round = button->type == BUTTON_TYPE_RADIO,
+		.pressed = button->pressed || button->flash_end, .enabled = button->enabled
+	};
+	if (!button_mark_draw(&mark, (SDL_FPoint){bounds.x, bounds.y}, &((Button *)button)->check_cache, ctx)) return false;
+	if (!button->enabled) ctx->opacity *= DISABLED_TITLE_OPACITY; // 只影响子视图，也就是标题
+	return true;
+}
+
+static bool SDLCALL focus_ring_mask_bounds(const View *view, SDL_FRect *bounds, float *corner_radius) {
+	const Button *button = TO_VIEW(view, Button);
+	if (!has_mark(button)) return false;
+	*bounds = get_mark_bounds(button);
+	*corner_radius = button->type == BUTTON_TYPE_RADIO ? bounds->w / 2 : button_mark_get_metrics(button->control_size)->corner_radius;
+	return true;
 }
 
 static bool SDLCALL can_become_first_responder(const View *view) {
@@ -23,6 +56,7 @@ static bool SDLCALL can_become_first_responder(const View *view) {
 
 static bool SDLCALL button_draw(const View *view, ViewDrawContext *ctx) {
 	const Button *button = TO_VIEW(view, Button);
+	if (has_mark(button)) return draw_mark(button, ctx);
 	if (!button->enabled) {
 		ctx->opacity *= DISABLED_TEXT_OPACITY; // 背景已经画好，只影响子视图
 		return true;
@@ -72,6 +106,8 @@ static SDL_FPoint get_center(const View *view) {
 
 // MARK: ---响应---
 static void send_click(Button *button) {
+	if (button->type == BUTTON_TYPE_RADIO) button_set_state(button, CONTROL_STATE_ON);
+	else if (button->type == BUTTON_TYPE_SWITCH) button_set_state(button, button->state == CONTROL_STATE_ON ? CONTROL_STATE_OFF : CONTROL_STATE_ON);
 	if (button->on_click) button->on_click(button); // 里面可能释放 button
 }
 
@@ -156,7 +192,9 @@ static void SDLCALL deinit_view(View *view) {
 }
 
 void button_deinit(Button *button) {
-	if (button) label_deinit(&button->label);
+	if (!button) return;
+	label_deinit(&button->label);
+	button_mark_clear_cache(&button->check_cache);
 }
 
 void button_set_bezel_style(Button *button, BezelStyle style) {
@@ -172,10 +210,62 @@ void button_set_bezel_style(Button *button, BezelStyle style) {
 	update_glass(button);
 }
 
+static void SDLCALL get_accessibility(const View *view, AccessibilityElement *element) {
+	static const AccessibilityRole roles[] = {
+		[BUTTON_TYPE_PUSH] = ACCESSIBILITY_ROLE_BUTTON, [BUTTON_TYPE_SWITCH] = ACCESSIBILITY_ROLE_CHECK_BOX, [BUTTON_TYPE_RADIO] = ACCESSIBILITY_ROLE_RADIO_BUTTON
+	};
+	const Button *button = TO_VIEW(view, Button);
+	element->role = roles[button->type];
+	element->label = button->label.text;
+	element->value = button->state == CONTROL_STATE_MIXED ? 2 : (float)button->state;
+	element->enabled = button->enabled;
+}
+
 static const ViewClass button_class = {
 	.prepare_draw = prepare_draw, .draw_content = button_draw, .get_opacity = get_opacity, .get_drawn_bounds = view_draws_nearby,
-	.update = button_update, .animatable = animatable, .deinit = deinit_view
+	.focus_ring_mask_bounds = focus_ring_mask_bounds, .update = button_update, .animatable = animatable, .get_accessibility = get_accessibility, .deinit = deinit_view
 };
+
+// MARK: ---复选框和单选按钮---
+// 换成现在的类型的边距和字号。
+static void update_style(Button *button) {
+	View *base = &button->base;
+	const ButtonMarkMetrics *metrics = button_mark_get_metrics(button->control_size);
+	bool marked = has_mark(button), titled = button->label.text && *button->label.text;
+	base->padding = marked ? (EdgeInset){.left = metrics->length + (titled ? metrics->gap : 0)}
+		: (EdgeInset){.top = PADDING_Y, .bottom = PADDING_Y, .left = PADDING_X, .right = PADDING_X};
+	base->min_height = marked ? metrics->length : MIN_HEIGHT;
+	label_set_font(&button->label, marked ? metrics->font_size : FONT_SIZE, FONT_WEIGHT_REGULAR);
+	view_set_needs_layout(base);
+}
+
+void button_set_type(Button *button, ButtonType type) {
+	button->type = type;
+	button_set_bezel_style(button, BEZEL_STYLE_PUSH);
+	if (type != BUTTON_TYPE_PUSH) {
+		button->base.background = background_color((SDL_Color){0});
+		button->base.corner_radius = (CornerRadii){0};
+	}
+	update_style(button);
+}
+
+void button_set_control_size(Button *button, ControlSize size) {
+	button->control_size = size;
+	if (has_mark(button)) update_style(button);
+}
+
+void button_set_state(Button *button, ControlState state) {
+	// 与 NSButton 相同，同一个父视图中动作相同的单选按钮为一组。
+	bool exclusive = button->type == BUTTON_TYPE_RADIO && state == CONTROL_STATE_ON && button->on_click && button->base.parent;
+	for (View *view = exclusive ? button->base.parent->first_child : NULL; view; view = view->next_sibling) {
+		if (view == &button->base || !view_is_kind_of(view, &button_class)) continue;
+		Button *other = TO_VIEW(view, Button);
+		if (other->type == BUTTON_TYPE_RADIO && other->on_click == button->on_click) button_set_state(other, CONTROL_STATE_OFF);
+	}
+	if (state == button->state) return;
+	button->state = state;
+	view_set_needs_display(&button->base);
+}
 
 void button_init(Button *button, char *title) {
 	*button = (Button){.enabled = true, .pressed_color = COLOR_QUATERNARY_LABEL, .glass.tint_amount = GLASS_TINT_SYSTEM};
@@ -185,14 +275,11 @@ void button_init(Button *button, char *title) {
 	base->responder = &responder;
 	base->axis = AXIS_HORIZONTAL;
 	base->alignment_x = base->alignment_y = 0.5f;
-	base->padding = (EdgeInset){.top = PADDING_Y, .bottom = PADDING_Y, .left = PADDING_X, .right = PADDING_X};
-	base->min_height = MIN_HEIGHT;
 	base->focus_rule = FOCUS_SYSTEM;
 
 	label_init(&button->label, title);
-	label_set_font(&button->label, FONT_SIZE, FONT_WEIGHT_REGULAR);
 	button->label.max_lines = 1;
-	button_set_bezel_style(button, BEZEL_STYLE_PUSH);
+	button_set_type(button, BUTTON_TYPE_PUSH);
 	view_add_subview(base, &button->label.base);
 }
 
@@ -202,4 +289,18 @@ Button *button_create(char *title) {
 	button_init(button, title);
 	button->base.allocated = true;
 	return button;
+}
+
+static Button *create_marked(char *title, ButtonType type) {
+	Button *button = button_create(title);
+	if (button) button_set_type(button, type);
+	return button;
+}
+
+Button *button_create_checkbox(char *title) {
+	return create_marked(title, BUTTON_TYPE_SWITCH);
+}
+
+Button *button_create_radio(char *title) {
+	return create_marked(title, BUTTON_TYPE_RADIO);
 }

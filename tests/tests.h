@@ -31,6 +31,7 @@
 #include "test_tool_tip.h"
 #include "test_touch_screen.h"
 #include "test_windows.h"
+#include "test_toggles.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -238,5 +239,13 @@ void test(){
 	test_window_objects();
 	test_window_end_editing();
 	test_application_run();
+	test_control_colors();
+	test_check_box();
+	test_check_box_draw();
+	test_toggle_pixels();
+	test_radio_groups();
+	test_switch();
+	test_switch_draw();
+	test_control_accessibility();
 	test_color_capacity();
 }

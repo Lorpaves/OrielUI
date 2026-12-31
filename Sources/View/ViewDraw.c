@@ -444,7 +444,7 @@ static void get_window_corners(const ViewDrawContext *ctx, SDL_Rect region, SDL_
 	}
 }
 
-static bool is_window_active(const ViewDrawContext *ctx) {
+bool view_window_is_active(const ViewDrawContext *ctx) {
 	const Renderer *renderer = ctx->renderer;
 	SDL_Window *window = renderer->owner ? renderer->owner->window : renderer->window; // 存成图片时与窗口中的样子相同
 	return !window || SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS;
@@ -463,7 +463,7 @@ static SDL_FColor get_opaque(SDL_FColor color, SDL_FColor tint) {
 // 透出桌面，不能透出时画不透明的颜色。
 static bool append_desktop(const View *view, const ViewDrawContext *ctx, float opacity) {
 	const Material *material = material_resolve(view->background.material, ctx->dark);
-	bool active = is_window_active(ctx), punched = ctx->punched == view;
+	bool active = view_window_is_active(ctx), punched = ctx->punched == view;
 	SDL_FColor opaque = get_opaque(active ? material->opaque : material->inactive.color, material->tint);
 	View part = {
 		.x = view->x, .y = view->y, .width = view->width, .height = view->height, .corner_radius = view->corner_radius,
@@ -569,7 +569,7 @@ static bool add_liquid(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
 	}
 	SDL_Rect visible;
 	if (!SDL_GetRectIntersection(&item.bounds, &ctx->limit, &item.bounds) || !SDL_GetRectIntersection(&item.bounds, &ctx->clip, &visible)) return true;
-	GlassValues values = glass_get_values(effect, size, size, is_window_active(ctx));
+	GlassValues values = glass_get_values(effect, size, size, view_window_is_active(ctx));
 	glass_get_tint(effect->tint_color, effect->dark, &liquid->tint_low, &liquid->tint);
 	liquid->count = (float)group.count;
 	liquid->smoothness = spacing;
@@ -621,7 +621,7 @@ static bool capture_backdrop(const View *view, ViewDrawContext *ctx, Uint32 *gla
 static bool append_glass_shadow(const View *view, const ViewDrawContext *ctx) {
 	GlassEffect effect = glass_resolve(*get_glass(view));
 	effect.dark |= ctx->dark;
-	GlassValues values = glass_get_values(&effect, view->width, view->height, is_window_active(ctx));
+	GlassValues values = glass_get_values(&effect, view->width, view->height, view_window_is_active(ctx));
 	View part = *view;
 	SDL_FRect rect = get_glass_rect(view, view->x, view->y);
 	part.x = rect.x;
@@ -629,7 +629,7 @@ static bool append_glass_shadow(const View *view, const ViewDrawContext *ctx) {
 	part.width = rect.w;
 	part.height = rect.h;
 	// 系统使用正态分布的模糊，换算为相同宽度的 smoothstep。
-	part.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = values.shadow_radius * 1.12f, .offset_y = GLASS_SHADOW_OFFSET, .opacity = values.shadow_opacity};
+	part.shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = values.shadow_radius * 1.12f, .offset_y = values.shadow_offset, .opacity = values.shadow_opacity};
 	return values.shadow_opacity <= 0 || append_shadow(&part, ctx, ctx->opacity);
 }
 

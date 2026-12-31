@@ -311,6 +311,8 @@ SDL_FColor view_resolve_color(const ViewDrawContext *ctx, SDL_Color color);
 // glass 为背景使用的 GlassEffect，需要在 animatable 中用 animatable_add_glass 登记。
 // point 为手指的位置，与 view 的 x、y 使用同一坐标。shade 为按住时整体变亮多少。
 void view_press_glass(View *view, GlassEffect *glass, bool pressed, SDL_FPoint point, float shade);
+// 所在的窗口是否激活，在 draw_content 中使用。没有激活时，控件用灰色代替强调色。改变之后会自动重新绘制。
+bool view_window_is_active(const ViewDrawContext *ctx);
 // 物理像素范围 bounds 是否与可见区域相交，用来跳过看不见的内容。
 bool view_is_visible(const ViewDrawContext *ctx, SDL_FRect bounds);
 bool view_clip_to_bounds(const View *view, ViewDrawContext *ctx);

@@ -9,6 +9,7 @@
 // 视图
 #include "View/View.h"
 #include "View/ViewClass.h"
+#include "View/Accessibility.h"
 #include "View/Animation.h"
 #include "View/Cursor.h"
 #include "View/EventMonitor.h"
@@ -27,6 +28,7 @@
 #include "Controls/Menu.h"
 #include "Controls/ScrollView.h"
 #include "Controls/Shape.h"
+#include "Controls/Switch.h"
 #include "Controls/TableView.h"
 #include "Controls/TextField.h"
 

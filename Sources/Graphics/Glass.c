@@ -1,5 +1,6 @@
 #include "Glass.h"
 #include "Platform/SystemGlass.h"
+#include "SystemColor.h"
 
 static float mix(float a, float b, float amount) {
 	return a + (b - a) * amount;
@@ -10,15 +11,10 @@ GlassEffect glass_resolve(GlassEffect effect) {
 	return effect;
 }
 
-static float to_linear(Uint8 value) {
-	float c = value / 255.0f;
-	return c <= 0.04045f ? c / 12.92f : SDL_powf((c + 0.055f) / 1.055f, 2.4f);
-}
-
 SDL_Color glass_get_content_color(const GlassEffect *effect) {
 	SDL_Color tint = effect->tint_color;
 	Uint8 level = effect->dark ? 255 : 0;
-	if (tint.a) level = 0.2126f * to_linear(tint.r) + 0.7152f * to_linear(tint.g) + 0.0722f * to_linear(tint.b) > 0.5f ? 0 : 255;
+	if (tint.a) level = color_get_luminance(tint) > 0.5f ? 0 : 255;
 	return (SDL_Color){level, level, level, tint.a ? 239 : 255};
 }
 
@@ -33,6 +29,18 @@ GlassValues glass_get_values(const GlassEffect *effect, float width, float heigh
 	float half = SDL_min(width, height) / 2, frosted = SDL_clamp(glass_resolve(*effect).tint_amount, 0.0f, 1.0f);
 	bool clear = effect->style == GLASS_STYLE_CLEAR, dark = effect->dark;
 	GlassValues values = {.depth = SDL_max(half, 1), .frosted = frosted, .highlight = active ? 1.5f : 0};
+	if (effect->style == GLASS_STYLE_LENS) {
+		values.refraction = -half / 2; // 往外取，后面的画面看起来变小
+		values.height = half * 2;
+		values.dark = -1;
+		values.white = values.saturation = 1;
+		values.lift = 0.1471f;
+		values.contrast = 0.9118f;
+		values.chroma = 1.1765f;
+		values.shadow_opacity = 0.15f; // 系统为边缘上 10% 的一圈
+		values.shadow_radius = 4.5f;
+		return values;
+	}
 	if (clear) {
 		values.refraction = SDL_min(half * 1.3f, 60);
 		values.height = SDL_min(half * 0.72f, 20);
@@ -71,6 +79,7 @@ GlassValues glass_get_values(const GlassEffect *effect, float width, float heigh
 	values.chroma = 1.1765f;
 	values.shadow_opacity = active ? mix(0.04f, dark ? 0.6f : 0.4f, thick) * 0.3f : 0;
 	values.shadow_radius = 4 + 20 * thick;
+	values.shadow_offset = 8;
 	return values;
 }
 

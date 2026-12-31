@@ -61,6 +61,8 @@ add_library(
 	Sources/View/Window.c
 	Sources/Controls/AttributedLabel.c
 	Sources/Controls/Button.c
+	Sources/Controls/ButtonMark.c
+	Sources/Controls/Control.c
 	Sources/Controls/GlassEffectView.c
 	Sources/Controls/GridLayout.c
 	Sources/Controls/GridView.c
@@ -72,6 +74,7 @@ add_library(
 	Sources/Controls/MenuSource.c
 	Sources/Controls/ScrollView.c
 	Sources/Controls/Shape.c
+	Sources/Controls/Switch.c
 	Sources/Controls/TableView.c
 	Sources/Controls/TextField.c
 )
@@ -127,7 +130,7 @@ endif()
 
 # MARK: ---演示和测试---
 # 不带参数时运行全部测试，带参数时运行演示，如 ./build/app --table
-add_executable(app Examples/main.c Examples/render_demo.c Examples/review_demo.c Examples/window_demo.c)
+add_executable(app Examples/main.c Examples/control_demo.c Examples/render_demo.c Examples/review_demo.c Examples/window_demo.c)
 target_link_libraries(app PRIVATE cview)
 if(WIN32)
 	# 把 SDL 的 DLL 放到程序旁边，可以直接运行

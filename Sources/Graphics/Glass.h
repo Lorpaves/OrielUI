@@ -5,7 +5,8 @@
 
 typedef enum GlassStyle {
 	GLASS_STYLE_REGULAR, // 文字看得更清楚，适合工具栏、按钮和面板
-	GLASS_STYLE_CLEAR    // 更透明，适合放在照片和视频上面
+	GLASS_STYLE_CLEAR,   // 更透明，适合放在照片和视频上面
+	GLASS_STYLE_LENS     // 像放大镜，只有折射、高光和边缘很窄的阴影，不改变颜色。用于按住的滑块，系统没有公开这一种
 } GlassStyle;
 
 #define GLASS_TINT_SYSTEM -1.0f
@@ -36,12 +37,11 @@ typedef struct GlassValues {
 	float fill, fill_opacity, frosted, highlight;
 	float lift, contrast, chroma;
 	float thickness, damping; // 大块的玻璃为 1，小块为 0；亮的地方再压暗多少
-	float shadow_opacity, shadow_radius; // 外面的阴影，向下偏移 GLASS_SHADOW_OFFSET
+	float shadow_opacity, shadow_radius, shadow_offset; // 外面的阴影，向下偏移多少
 } GlassValues;
 
 #define GLASS_BLUR 10.0f        // 略微模糊的画面，标准差，逻辑单位。系统的参数为 5 和 8，实测的标准差约为 2 倍
 #define GLASS_FROST_BLUR 17.0f  // 磨砂的画面
-#define GLASS_SHADOW_OFFSET 8.0f
 
 // 同一种样式，大的比小的更厚重：折射、模糊和阴影都随大小改变。active 为窗口是否激活，没有激活时没有高光和阴影。
 GlassValues glass_get_values(const GlassEffect *effect, float width, float height, bool active);

@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include "control_demo.h"
 #include "render_demo.h"
 #include "window_demo.h"
 #include "../tests/tests.h"
@@ -19,6 +20,7 @@ int main(int argc, char **argv) {
 	if (argc > 1 && SDL_strcmp(argv[1], "--effect") == 0) return render_demo(DEMO_EFFECT, NULL);
 	if (argc > 1 && SDL_strcmp(argv[1], "--glass") == 0) return render_demo(DEMO_GLASS, NULL);
 	if (argc > 1 && SDL_strcmp(argv[1], "--review") == 0) return render_demo(DEMO_REVIEW, argc > 2 ? argv[2] : NULL);
+	if (argc > 1 && SDL_strcmp(argv[1], "--controls") == 0) return control_demo_run(argc > 2 ? argv[2] : NULL);
 	if (argc > 1 && SDL_strcmp(argv[1], "--windows") == 0) return window_demo_run();
 	test();
 	// root_view = init_root_view();

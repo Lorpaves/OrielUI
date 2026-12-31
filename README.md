@@ -7,6 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -62,7 +63,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- |
 | `Label` | 一种样式的文字 |
 | `AttributedLabel` | 富文本，可以有链接、图片和视图 |
-| `Button` | 按钮，其中有一个 `Label` |
+| `Button` | 按钮、复选框和单选按钮，用法与 `NSButton` 相同，其中有一个 `Label` |
+| `ButtonMark` | 复选框的方框和单选按钮的圆圈，由 `Button` 使用 |
+| `Switch` | 开关，用法与 `NSSwitch` 相同，按住时滑块变成液态玻璃 |
+| `Control` | 几种控件共用的大小、状态和底色 |
 | `Menu` | 右键菜单和弹出菜单。macOS 和 Windows 上显示为系统的菜单，Linux 上自己画，放不下时用其中的 `ScrollView` 滚动 |
 | `MenuSource` | 把 `Menu` 交给系统显示，由 `Menu` 和 `MainMenu` 使用 |
 | `MainMenu` | 主菜单，快捷键随时有效，显示在菜单栏中：macOS 在屏幕顶部，Windows 在窗口顶部。标准的应用菜单、“编辑”和“窗口”菜单，以及退出、最小化等动作 |
@@ -85,6 +89,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `View` | 视图的属性、父子关系 |
 | `ViewTransform` | 旋转、缩放、平移和透视，以及视图之间的坐标换算 |
 | `ViewClass.h` | 一种视图怎样计算大小、排列子视图、绘制和更新，由同一种控件共用一份 |
+| `Accessibility.h` | 控件的种类、名称和数值，供 VoiceOver 等使用，与 `NSAccessibility` 相同。现在只有控件提供，还没有交给系统 |
 | `ViewLayout` | 计算大小和位置 |
 | `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。鼠标的各个键、第一响应者、按下和松开按键、修饰键、文字、拷贝等命令和 Tab 切换 |
 | `Dragging` | 拖放，用法与 `NSDraggingSource`、`NSDraggingDestination` 相同 |

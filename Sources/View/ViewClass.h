@@ -1,4 +1,5 @@
 #pragma once
+#include "Accessibility.h"
 #include "Graphics/Gradient.h"
 #include <SDL3/SDL.h>
 
@@ -61,6 +62,9 @@ struct ViewClass {
 	// 填写 masks 并返回个数，两个时先后都起作用。现在不需要时返回 0，不会增加开销。
 	int (SDLCALL *get_content_masks)(const View *view, Gradient masks[2]);
 
+	// 焦点框围绕的范围和圆角，与 focusRingMaskBounds 相同，如复选框只围绕方框，不包括标题。省略或者返回 false 时为整个视图。
+	bool (SDLCALL *focus_ring_mask_bounds)(const View *view, SDL_FRect *bounds, float *corner_radius);
+
 	// 以下两项只影响速度，不确定时省略。
 	// draw_content 画出的内容互相不重叠，半透明时不必先合成。
 	bool draws_single_layer;
@@ -88,6 +92,9 @@ struct ViewClass {
 	// 窗口开始或不再接收键盘，与 NSWindowDelegate 的 windowDidBecomeKey: 和 windowDidResignKey: 相同。添加到这样的窗口中，或者从中移除时也会调用。
 	void (SDLCALL *window_did_become_key)(View *view);
 	void (SDLCALL *window_did_resign_key)(View *view);
+
+	// 是哪一种控件，以及名称和数值，与 NSAccessibility 的 accessibilityRole 等相同。element 已经清零，省略时读屏软件会跳过。
+	void (SDLCALL *get_accessibility)(const View *view, AccessibilityElement *element);
 
 	// MARK: ---滚动---
 	// 移动自己的 bounds_origin，让子视图中的 rect 显示出来，返回滚动结束后的 bounds_origin。

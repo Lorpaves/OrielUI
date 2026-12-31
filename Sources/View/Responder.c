@@ -263,13 +263,17 @@ bool view_draw_focus_ring(const View *view, ViewDrawContext *ctx) {
 	if (window && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) return true;
 	FocusPreferences preferences = focus_get_preferences(ctx->dark);
 	if (!can_become(view, preferences.keyboard_navigation)) return true;
-	const CornerRadii *radii = &view->corner_radius;
+	CornerRadii radii = view->corner_radius;
+	SDL_FRect bounds = {view->x, view->y, view->width, view->height};
+	const ViewClass *view_class = view_get_class(view);
+	float radius = 0;
+	if (view_class->focus_ring_mask_bounds && view_class->focus_ring_mask_bounds(view, &bounds, &radius)) radii = (CornerRadii){radius, radius, radius, radius};
 	View ring = {
-		.x = view->x - RING_OUTSET, .y = view->y - RING_OUTSET,
-		.width = view->width + RING_OUTSET * 2, .height = view->height + RING_OUTSET * 2,
+		.x = bounds.x - RING_OUTSET, .y = bounds.y - RING_OUTSET,
+		.width = bounds.w + RING_OUTSET * 2, .height = bounds.h + RING_OUTSET * 2,
 		.corner_radius = {
-			radii->top_left + RING_OUTSET, radii->top_right + RING_OUTSET,
-			radii->bottom_left + RING_OUTSET, radii->bottom_right + RING_OUTSET
+			radii.top_left + RING_OUTSET, radii.top_right + RING_OUTSET,
+			radii.bottom_left + RING_OUTSET, radii.bottom_right + RING_OUTSET
 		},
 		.border = {.width = RING_WIDTH, .color = preferences.ring_color},
 		.opacity = 1

@@ -86,6 +86,11 @@ static float from_linear(float value) {
 	return SDL_copysignf(c <= 0.0031308f ? c * 12.92f : 1.055f * SDL_powf(c, 1 / 2.4f) - 0.055f, value);
 }
 
+float color_get_luminance(SDL_Color color) {
+	SDL_FColor c = to_components(color);
+	return 0.2126f * to_linear(c.r) + 0.7152f * to_linear(c.g) + 0.0722f * to_linear(c.b);
+}
+
 SDL_FColor color_to_p3(SDL_FColor color) {
 	float r = to_linear(color.r), g = to_linear(color.g), b = to_linear(color.b);
 	return (SDL_FColor){

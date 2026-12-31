@@ -58,6 +58,7 @@ SDL_FColor color_get_components(SDL_Color color, bool dark);
 // 固定为浅色或深色时的样子，不再随外观变化，仍然可以超出 sRGB。
 SDL_Color color_get_fixed(SDL_Color color, bool dark);
 bool color_is_wide(SDL_FColor components); // 超出 sRGB
+float color_get_luminance(SDL_Color color);  // 看起来有多亮，0–1，用来决定上面的文字用黑色还是白色。先用 color_resolve 换算动态颜色
 // 在 color_get_components 的数值和 Display P3 的数值之间换算。毛玻璃、液态玻璃和广色域的渐变在 P3 中计算。
 SDL_FColor color_to_p3(SDL_FColor components);
 SDL_FColor color_from_p3(SDL_FColor p3);
