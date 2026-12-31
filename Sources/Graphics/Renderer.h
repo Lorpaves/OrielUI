@@ -198,6 +198,7 @@ typedef struct RenderList {
 	Uint32 current_group; // 正在构建的组，编号从 1 开始
 	Uint32 merge_start;   // 此前的命令属于已结束的组，不能再合并
 	bool has_deep_color;  // 含有 HDR、16 位图片，或者广色域的颜色和图片
+	bool follows_window_state; // 有的内容随窗口是否激活变化，由 view_window_is_active 设置
 	DrawCommand *commands;
 	Uint32 view_count, shadow_count, command_count;
 	Uint32 view_capacity, shadow_capacity, command_capacity;

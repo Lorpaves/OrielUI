@@ -32,6 +32,7 @@
 #include "test_touch_screen.h"
 #include "test_windows.h"
 #include "test_toggles.h"
+#include "test_slider.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -247,5 +248,12 @@ void test(){
 	test_switch();
 	test_switch_draw();
 	test_control_accessibility();
+	test_window_state_redraw();
+	test_slider_drag();
+	test_slider_values();
+	test_slider_draw();
+	test_progress_bar();
+	test_progress_circle();
+	test_range_accessibility();
 	test_color_capacity();
 }

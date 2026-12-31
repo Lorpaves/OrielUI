@@ -15,6 +15,10 @@ static struct {
 	Label *info;  // 说明刚才的操作
 	char info_text[96];
 	int changes;
+	char values[8][24]; // 滑块旁边显示的数值
+	int value_count;
+	ProgressIndicator *indicators[2][4]; // 浅色和深色面板中显示同一个进度的几个
+	int panel_count;
 	bool slow;
 	Uint64 real_time, shown_time;
 } demo;
@@ -145,14 +149,153 @@ static void create_switches(View *panel) {
 	add_switch(panel, "不可用，已经关闭", CONTROL_SIZE_REGULAR, CONTROL_STATE_OFF, false);
 }
 
+// MARK: ---滑块---
+static const char *get_value_text(const Slider *slider, char text[24]) {
+	static const char *const names[] = {"最小", "较小", "标准", "较大", "最大"};
+	double value = slider->value;
+	if (slider->allows_tick_mark_values_only) SDL_strlcpy(text, names[SDL_lround(value * 4)], 24);
+	else if (slider->min_value < 0) SDL_snprintf(text, 24, value == 0 ? "居中" : "%s %d", value < 0 ? "左" : "右", (int)SDL_lround(SDL_fabs(value)));
+	else SDL_snprintf(text, 24, "%d%%", (int)SDL_lround(value * 100));
+	return text;
+}
+
+static void SDLCALL show_value(Slider *slider) {
+	Label *label = slider->userdata;
+	get_value_text(slider, label->text);
+	view_set_needs_layout(&label->base);
+}
+
+// 名称、内容和数值排成一行，名称和数值的宽度固定。
+static View *add_row(View *parent, char *title, bool enabled) {
+	View *row = add_stack(parent, AXIS_HORIZONTAL, 10);
+	row->alignment_y = 0.5f;
+	row->sizing_rule_horizontal = SIZING_RULE_GROW;
+	Label *label = add_text(row, title, 13, FONT_WEIGHT_REGULAR, enabled ? COLOR_LABEL : COLOR_TERTIARY_LABEL);
+	label->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
+	label->base.width = 54;
+	return row;
+}
+
+static Label *add_value(View *row, char *text) {
+	Label *label = add_text(row, text, 13, FONT_WEIGHT_REGULAR, COLOR_SECONDARY_LABEL);
+	label->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
+	label->base.width = 36;
+	return label;
+}
+
+static Slider *add_slider(View *parent, char *title, double value, bool enabled) {
+	View *row = add_row(parent, title, enabled);
+	Slider *slider = slider_create();
+	slider->enabled = enabled;
+	slider_set_value(slider, value);
+	view_add_subview(row, &slider->base);
+	return slider;
+}
+
+static void show_slider_value(Slider *slider) {
+	char *text = demo.values[demo.value_count++ % (int)SDL_arraysize(demo.values)];
+	slider->userdata = add_value(slider->base.parent, text);
+	slider->on_change = show_value;
+	show_value(slider);
+}
+
+static void create_sliders(View *panel) {
+	View *group = add_stack(panel, AXIS_VERTICAL, 12);
+	group->sizing_rule_horizontal = SIZING_RULE_GROW;
+	show_slider_value(add_slider(group, "音量", 0.6, true));
+	Slider *slider = add_slider(group, "大小", 0.5, true);
+	slider->tick_mark_count = 5;
+	slider->allows_tick_mark_values_only = true;
+	show_slider_value(slider);
+	slider = add_slider(group, "平衡", 0, true);
+	slider->min_value = -50;
+	slider->max_value = 50;
+	slider->neutral_value = 0;
+	slider_set_value(slider, 20);
+	show_slider_value(slider);
+	show_slider_value(add_slider(group, "不可用", 0.4, false));
+
+	group = add_stack(panel, AXIS_VERTICAL, 10);
+	group->sizing_rule_horizontal = SIZING_RULE_GROW;
+	for (size_t i = 0; i < SDL_arraysize(sizes); i++) {
+		slider = add_slider(group, sizes[i].title, 0.5, true);
+		slider_set_control_size(slider, sizes[i].size);
+		Slider *ticked = slider_create();
+		slider_set_control_size(ticked, sizes[i].size);
+		slider_set_value(ticked, 0.5);
+		ticked->tick_mark_count = 5;
+		view_add_subview(slider->base.parent, &ticked->base);
+	}
+	View *row = add_stack(panel, AXIS_HORIZONTAL, 24);
+	for (int i = 0; i < 4; i++) {
+		slider = slider_create();
+		slider_set_vertical(slider, true);
+		slider_set_value(slider, 0.3 + i * 0.2);
+		slider->base.sizing_rule_vertical = SIZING_RULE_FIXED;
+		slider->base.height = 90;
+		if (i == 3) slider->tick_mark_count = 5;
+		view_add_subview(row, &slider->base);
+	}
+}
+
+// MARK: ---进度条---
+static void SDLCALL advance(Button *button) {
+	(void)button;
+	double value = demo.indicators[0][0]->value;
+	value = value >= 100 ? 0 : value + 10;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "%d%%", (int)value);
+	for (int i = 0; i < 2; i++) {
+		for (int k = 0; k < 4; k++) progress_indicator_set_value(demo.indicators[i][k], value);
+	}
+	update_info();
+}
+
+static void SDLCALL toggle_spinners(Button *button) {
+	for (View *view = button->base.next_sibling; view; view = view->next_sibling) {
+		ProgressIndicator *indicator = TO_VIEW(view, ProgressIndicator);
+		if (button->state == CONTROL_STATE_ON) progress_indicator_start_animation(indicator);
+		else progress_indicator_stop_animation(indicator);
+	}
+}
+
+static ProgressIndicator *add_indicator(View *parent, ProgressIndicatorStyle style, ControlSize size, bool indeterminate) {
+	ProgressIndicator *indicator = progress_indicator_create(style);
+	progress_indicator_set_control_size(indicator, size);
+	progress_indicator_set_indeterminate(indicator, indeterminate);
+	if (indeterminate) progress_indicator_start_animation(indicator);
+	else progress_indicator_set_value(indicator, 40);
+	view_add_subview(parent, &indicator->base);
+	return indicator;
+}
+
+static void create_indicators(View *panel) {
+	ProgressIndicator **shown = demo.indicators[demo.panel_count++ % 2];
+	for (int i = 0; i < 2; i++) shown[i] = add_indicator(add_row(panel, i ? "小" : "进度条", true), PROGRESS_INDICATOR_STYLE_BAR, i ? CONTROL_SIZE_SMALL : CONTROL_SIZE_REGULAR, false);
+	for (int i = 0; i < 2; i++) add_indicator(add_row(panel, i ? "小" : "不确定", true), PROGRESS_INDICATOR_STYLE_BAR, i ? CONTROL_SIZE_SMALL : CONTROL_SIZE_REGULAR, true);
+	View *row = add_row(panel, "圆环", true);
+	for (int i = 0; i < 2; i++) shown[i + 2] = add_indicator(row, PROGRESS_INDICATOR_STYLE_SPINNING, i ? CONTROL_SIZE_SMALL : CONTROL_SIZE_REGULAR, false);
+	row = add_stack(panel, AXIS_HORIZONTAL, 16);
+	row->alignment_y = 0.5f;
+	add_check_box(row, "转圈", CONTROL_STATE_ON)->on_click = toggle_spinners;
+	static const ControlSize spinners[] = {CONTROL_SIZE_REGULAR, CONTROL_SIZE_SMALL, CONTROL_SIZE_MINI, CONTROL_SIZE_REGULAR};
+	for (int i = 0; i < 4; i++) add_indicator(row, PROGRESS_INDICATOR_STYLE_SPINNING, spinners[i], true)->displayed_when_stopped = i < 3;
+	Button *button = button_create("加 10%");
+	button->on_click = advance;
+	view_add_subview(panel, &button->base);
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
-		"应看到：只选一部分时第一项为横线。立即切换，没有动画。移到外面松开不改变。切换到别的应用后变成灰色。", create_check_boxes},
+		"应看到：只选一部分时第一项为横线。立即切换，没有动画。移到外面松开不改变。切换到别的应用后变成灰色。", create_check_boxes, false},
 	{"radio", "单选按钮", "操作：在每一组里点不同的选项，再点已经选中的一项。",
-		"应看到：每一组始终只有一个选中，另一组不受影响。再点已经选中的不会取消。", create_radios},
+		"应看到：每一组始终只有一个选中，另一组不受影响。再点已经选中的不会取消。", create_radios, false},
 	{"switch", "开关", "操作：点一下，再按住不放。按住向另一边拖，再拖回来。看不清时打开“慢放”。",
-		"应看到：按住时滑块变大并变成玻璃，透出下面的轨道。拖过一半时弹到另一边，拖回来再弹回，松开后变回白色。", create_switches, .animates = true}
+		"应看到：按住时滑块变大并变成玻璃，透出下面的轨道。拖过一半时弹到另一边，拖回来再弹回，松开后变回白色。", create_switches, true},
+	{"slider", "滑块", "操作：拖动滑钮，再点轨道的别处，也可以点住接着拖。“大小”只能停在刻度上。竖着的上下拖。",
+		"应看到：点轨道时滑钮滑过去，数值立即改变。按住时变成玻璃。按在滑钮的边上时不会跳动。“平衡”从中间开始填充。", create_sliders, true},
+	{"progress", "进度条", "操作：连续点“加 10%”。取消“转圈”再打开。再切换到别的应用。",
+		"应看到：进度平滑地变长。不确定的来回移动，前端清楚，后面渐淡。取消后停下，最右边的一个消失。没有激活时变成灰色。", create_indicators, true}
 };
 
 static void SDLCALL toggle_slow(Button *button) {
@@ -162,7 +305,7 @@ static void SDLCALL toggle_slow(Button *button) {
 static void show_page(const ControlPage *page) {
 	View *detail = demo.detail;
 	while (detail->first_child) view_destroy(detail->first_child);
-	demo.changes = 0;
+	demo.changes = demo.panel_count = demo.value_count = 0;
 	add_text(detail, page->title, 20, FONT_WEIGHT_BOLD, COLOR_LABEL);
 	const SDL_Color green = color_create_dynamic((SDL_Color){0, 110, 60, 255}, (SDL_Color){100, 215, 150, 255});
 	add_text(detail, page->action, 13, FONT_WEIGHT_REGULAR, COLOR_LABEL)->base.sizing_rule_horizontal = SIZING_RULE_GROW;
@@ -211,9 +354,9 @@ static void SDLCALL select_row(TableView *table, int row) {
 }
 
 static bool open_window(const char *name) {
-	Window *window = window_create("组件", 680, 600, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
+	Window *window = window_create("组件", 720, 640, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
 	if (!window) return false;
-	window_set_content_min_size(window, 620, 560);
+	window_set_content_min_size(window, 680, 640);
 	View *content = window->content_view;
 	content->axis = AXIS_HORIZONTAL;
 	TableView *list = demo.list = table_view_create();

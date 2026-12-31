@@ -965,12 +965,6 @@ static bool monitor_motion(View *root, SDL_MouseButtonFlags held, Uint64 time) {
 	});
 }
 
-static bool follows_window_state(const View *view) {
-	bool found = view->background.type == BACKGROUND_GLASS || view->background.type == BACKGROUND_MATERIAL_BEHIND_WINDOW;
-	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = follows_window_state(child);
-	return found;
-}
-
 // 事件发生的时间，不是处理它的时间。连续处理几个移动时，才能算出正确的速度。
 static Uint64 get_event_time(Uint64 timestamp) {
 	return timestamp ? timestamp : SDL_GetTicksNS();
@@ -1142,9 +1136,9 @@ static bool handle_event(View *root, const SDL_Event *event) {
 			}
 			if (event->type == SDL_EVENT_WINDOW_RESIZED) break;
 			// fallthrough
-		case SDL_EVENT_WINDOW_FOCUS_GAINED: { // 焦点框、液态玻璃的高光和透出的桌面随窗口激活显示，文字输入也在绘制时打开和关闭
+		case SDL_EVENT_WINDOW_FOCUS_GAINED: { // 焦点框、控件的强调色和液态玻璃的高光随窗口激活显示，文字输入也在绘制时打开和关闭
 			const Renderer *renderer = renderer_find(window);
-			return view_get_first_responder(root) != NULL || follows_window_state(root) || (renderer && renderer->text_input.started);
+			return view_get_first_responder(root) != NULL || root->internal.follows_window_state || (renderer && renderer->text_input.started);
 		}
 		case SDL_EVENT_DROP_POSITION:
 		case SDL_EVENT_DROP_FILE:

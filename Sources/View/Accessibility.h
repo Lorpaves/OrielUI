@@ -7,12 +7,16 @@ typedef enum AccessibilityRole {
 	ACCESSIBILITY_ROLE_BUTTON,
 	ACCESSIBILITY_ROLE_CHECK_BOX,
 	ACCESSIBILITY_ROLE_RADIO_BUTTON,
-	ACCESSIBILITY_ROLE_SWITCH
+	ACCESSIBILITY_ROLE_SWITCH,
+	ACCESSIBILITY_ROLE_SLIDER,
+	ACCESSIBILITY_ROLE_PROGRESS_INDICATOR,
+	ACCESSIBILITY_ROLE_BUSY_INDICATOR // 转圈，不知道进度
 } AccessibilityRole;
 
 typedef struct AccessibilityElement {
 	AccessibilityRole role;
 	const char *label; // 名称，可能为 NULL，由视图持有
-	float value;       // 复选框、单选按钮和开关为 0 或 1，半选为 2
+	double value;      // 复选框、单选按钮和开关为 0 或 1，半选为 2
+	double min_value, max_value; // 滑块和进度条的范围
 	bool enabled;
 } AccessibilityElement;

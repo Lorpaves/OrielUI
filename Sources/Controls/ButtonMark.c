@@ -1,4 +1,5 @@
 #include "ButtonMark.h"
+#include "ControlDraw.h"
 #include "View/ImageDraw.h"
 #include "View/PathDraw.h"
 
@@ -32,14 +33,6 @@ const ButtonMarkMetrics *button_mark_get_metrics(ControlSize size) {
 	return &metrics[size];
 }
 
-static bool draw_shape(SDL_FRect rect, float radius, SDL_Color color, ViewDrawContext *ctx) {
-	View part = {
-		.x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h, .corner_radius = {radius, radius, radius, radius},
-		.background = background_color(color), .opacity = 1
-	};
-	return view_draw_background(&part, ctx);
-}
-
 static bool draw_check(ControlSize size, SDL_FPoint origin, SDL_Color color, struct PathCache **cache, ViewDrawContext *ctx) {
 	static Path *paths[CONTROL_SIZE_COUNT]; // 所有按钮共用，一直保留
 	const Glyph *glyph = &glyphs[size];
@@ -61,12 +54,12 @@ bool button_mark_draw(const ButtonMark *mark, SDL_FPoint origin, struct PathCach
 		.on = mark->state != CONTROL_STATE_OFF, .pressed = mark->pressed, .enabled = mark->enabled, .accented = mark->enabled && view_window_is_active(ctx)
 	};
 	SDL_FRect box = {origin.x, origin.y, length, length};
-	if (!draw_shape(box, mark->round ? length / 2 : metrics[mark->size].corner_radius, control_get_fill_color(fill, ctx->dark), ctx)) return false;
+	if (!control_draw_shape(box, mark->round ? length / 2 : metrics[mark->size].corner_radius, control_get_fill_color(fill, ctx->dark), ctx)) return false;
 	if (mark->state == CONTROL_STATE_OFF) return true;
 	SDL_Color color = control_get_mark_color(fill, ctx->dark);
 	if (mark->state == CONTROL_STATE_ON && !mark->round) return draw_check(mark->size, origin, color, cache, ctx);
 	float width = mark->state == CONTROL_STATE_MIXED ? glyph->dash : glyph->dot, height = mark->state == CONTROL_STATE_MIXED ? DASH_HEIGHT : glyph->dot;
-	return draw_shape((SDL_FRect){origin.x + (length - width) / 2, origin.y + (length - height) / 2, width, height}, height / 2, color, ctx);
+	return control_draw_shape((SDL_FRect){origin.x + (length - width) / 2, origin.y + (length - height) / 2, width, height}, height / 2, color, ctx);
 }
 
 void button_mark_clear_cache(struct PathCache **cache) {

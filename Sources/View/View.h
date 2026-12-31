@@ -105,6 +105,7 @@ typedef struct ViewInternal {
 	bool hover_pending;           // 见 ViewEvent.c
 	Uint8 state;                  // 已经告诉过视图的状态，见 ViewState.c
 	bool needs_display;           // 只用于最外层的视图，所在的窗口需要重新绘制，见 ViewEvent.c
+	bool follows_window_state;    // 只用于最外层的视图，窗口激活或者不再激活时需要重新绘制，见 view_window_is_active
 	SDL_WindowID window;          // 只用于最外层的视图，属于哪个窗口，没有时为 0
 	struct View *next_removed;
 } ViewInternal;

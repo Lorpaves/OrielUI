@@ -26,6 +26,7 @@ typedef struct ControlFill {
 	float on, pressed; // 打开和按下的程度，0–1，动画途中在两者之间
 	bool accented;     // 打开时为强调色，否则为灰色，如窗口没有激活时
 	bool enabled;
+	SDL_Color tint_color; // 代替强调色，a 为 0 时使用强调色
 } ControlFill;
 
 // 方框、圆圈和轨道的底色，系统用几层半透明的颜色叠加，这里合成一个，结果相同。

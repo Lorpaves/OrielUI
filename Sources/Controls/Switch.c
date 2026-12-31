@@ -1,6 +1,6 @@
 #include "Switch.h"
+#include "ControlDraw.h"
 #include "Foundation/utils.h"
-#include "Graphics/Renderer.h"
 #include <stdlib.h>
 
 // 以下从 macOS 27 的 NSSwitch 的图层读取。
@@ -17,11 +17,6 @@ static const Metrics metrics[CONTROL_SIZE_COUNT] = {
 };
 
 #define LIFT_ANIMATION ANIMATION_EASE_IN_OUT(0.2f)
-// 系统的阴影为正态分布，标准差为 12 和 2，换算为相同宽度的 smoothstep。
-static const Shadow knob_shadows[] = {
-	{.color = {0, 0, 0, 255}, .radius = 12 * 2.236f, .offset_y = 3, .opacity = 0.1f},
-	{.color = {0, 0, 0, 255}, .radius = 2 * 2.236f, .offset_y = 1, .opacity = 0.1f}
-};
 
 static float get_travel(const Switch *control) {
 	const Metrics *m = &metrics[control->control_size];
@@ -51,47 +46,16 @@ static float SDLCALL get_min_height(View *view) {
 	return metrics[TO_VIEW(view, Switch)->control_size].height;
 }
 
-static View create_capsule(SDL_FRect rect, Background background) {
-	View part;
-	view_init(&part);
-	part.x = rect.x;
-	part.y = rect.y;
-	part.width = rect.w;
-	part.height = rect.h;
-	part.background = background;
-	part.corner_radius = (CornerRadii){rect.h / 2, rect.h / 2, rect.h / 2, rect.h / 2};
-	return part;
-}
-
 static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	const Switch *control = TO_VIEW(view, Switch);
 	const Metrics *m = &metrics[control->control_size];
 	SDL_FRect track = get_track(control);
-	float lift = SDL_clamp(control->lift, 0.0f, 1.0f); // 弹簧会超出
-	ControlFill fill = {.on = control->position, .pressed = lift, .accented = view_window_is_active(ctx), .enabled = control->enabled};
-	View part = create_capsule(track, background_color(control_get_fill_color(fill, ctx->dark)));
-	if (!view_draw_background(&part, ctx)) return false;
-
-	// 白色的滑块和玻璃叠在一起，同时变大，一个淡出，另一个淡入。
-	if (!renderer_supports_liquid(ctx->renderer)) lift = 0;
-	float width = m->knob_width + (m->lifted_width - m->knob_width) * lift, height = m->knob_height + (m->lifted_height - m->knob_height) * lift;
-	SDL_FPoint center = {track.x + m->inset + control->position * get_travel(control) + m->knob_width / 2, track.y + track.h / 2};
-	SDL_FRect knob = {center.x - width / 2, center.y - height / 2, width, height};
-	if (lift < 1) {
-		part = create_capsule(knob, background_color((SDL_Color){255, 255, 255, 255}));
-		part.opacity = 1 - lift;
-		for (size_t i = 0; i < SDL_arraysize(knob_shadows); i++) {
-			part.shadow = knob_shadows[i];
-			if (!view_draw_shadow(&part, ctx)) return false;
-		}
-		if (!view_draw_background(&part, ctx)) return false;
-	}
-	if (lift <= 0) return true;
-	static const GlassEffect glass = {.style = GLASS_STYLE_LENS};
-	part = create_capsule(knob, background_glass(&glass));
-	ViewDrawContext above = *ctx;
-	above.opacity *= lift; // 不用 opacity，否则玻璃会先画到离屏纹理，看不到后面的轨道
-	return view_draw_tree(&part, &above);
+	ControlFill fill = {.on = control->position, .pressed = control->lift, .accented = view_window_is_active(ctx), .enabled = control->enabled};
+	if (!control_draw_shape(track, track.h / 2, control_get_fill_color(fill, ctx->dark), ctx)) return false;
+	return control_draw_knob(&(ControlKnob){
+		.center = {track.x + m->inset + control->position * get_travel(control) + m->knob_width / 2, track.y + track.h / 2},
+		.size = {m->knob_width, m->knob_height}, .lifted_size = {m->lifted_width, m->lifted_height}, .lift = control->lift
+	}, ctx);
 }
 
 static bool SDLCALL focus_ring_mask_bounds(const View *view, SDL_FRect *bounds, float *corner_radius) {

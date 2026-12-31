@@ -52,6 +52,7 @@ static void test_window_backdrop(void) {
 		assert(redraws);
 	}
 	panel.background = background_color((SDL_Color){255, 255, 255, 255});
+	build_desktop(&root, r, true);
 	bool redraws = view_handle_event(&root, &events[0]);
 	assert(!redraws);
 	panel.background = background_material_behind_window(material_get_dynamic(MATERIAL_SIDEBAR));

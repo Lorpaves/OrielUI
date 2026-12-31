@@ -1318,7 +1318,7 @@ void renderer_reset_list(Renderer *r) {
 	list->glass_count = list->filter_count = list->window_backdrop_count = 0;
 	r->desktop.checked = false;
 	list->clip_count = list->group_count = list->current_group = list->merge_start = 0;
-	list->has_deep_color = false;
+	list->has_deep_color = list->follows_window_state = false;
 	clear_text_lines(list);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "Controls/Button.h"
+#include "Controls/Slider.h"
 #include "Controls/Switch.h"
 #include "test_capture.h"
 #include "test_view_draw.h"
@@ -410,5 +411,47 @@ static void test_control_accessibility(void) {
 	control.base.view_class->get_accessibility(&control.base, &element);
 	assert(element.role == ACCESSIBILITY_ROLE_SWITCH && element.value == 1 && element.enabled && !element.label);
 	button_deinit(&button);
+	printf("PASS: %s\n", __func__);
+}
+
+// 窗口激活或者不再激活时，画面用到激活状态的才需要重新绘制，包括自己写的视图。
+static bool SDLCALL draw_active_state(const View *view, ViewDrawContext *ctx) {
+	(void)view;
+	view_window_is_active(ctx);
+	return true;
+}
+
+static void test_window_state_redraw(void) {
+	static const ViewClass own_class = {.draw_content = draw_active_state};
+	Renderer r = {0};
+	View root, own;
+	Button button;
+	Switch control;
+	Slider slider;
+	init_box(&root, 200, 200);
+	init_box(&own, 20, 20);
+	own.view_class = &own_class;
+	button_init(&button, NULL);
+	switch_init(&control);
+	slider_init(&slider);
+	View *views[] = {&button.base, &button.base, &control.base, &slider.base, &own};
+	const SDL_Event events[] = {{.type = SDL_EVENT_WINDOW_FOCUS_GAINED}, {.type = SDL_EVENT_WINDOW_FOCUS_LOST}};
+	slider_set_value(&slider, 0.5);
+	for (size_t i = 0; i < SDL_arraysize(views); i++) {
+		if (i == 1) button_set_type(&button, BUTTON_TYPE_SWITCH);
+		view_add_subview(&root, views[i]);
+		view_layout(&root);
+		bool ok = view_prepare_draw(&root, &r);
+		assert(ok);
+		drain_display(&root);
+		for (int k = 0; k < 2; k++) {
+			bool redraws = view_handle_event(&root, &events[k]);
+			assert(redraws == (i > 0)); // 普通按钮不变
+		}
+		view_remove_subview(&root, views[i]);
+	}
+	button_deinit(&button);
+	renderer_deinit(&r);
+	view_destroy(&root);
 	printf("PASS: %s\n", __func__);
 }

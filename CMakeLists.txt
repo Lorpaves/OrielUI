@@ -63,10 +63,12 @@ add_library(
 	Sources/Controls/Button.c
 	Sources/Controls/ButtonMark.c
 	Sources/Controls/Control.c
+	Sources/Controls/ControlDraw.c
 	Sources/Controls/GlassEffectView.c
 	Sources/Controls/GridLayout.c
 	Sources/Controls/GridView.c
 	Sources/Controls/Image.c
+	Sources/Controls/ProgressIndicator.c
 	Sources/Controls/Reorder.c
 	Sources/Controls/Label.c
 	Sources/Controls/MainMenu.c
@@ -74,6 +76,7 @@ add_library(
 	Sources/Controls/MenuSource.c
 	Sources/Controls/ScrollView.c
 	Sources/Controls/Shape.c
+	Sources/Controls/Slider.c
 	Sources/Controls/Switch.c
 	Sources/Controls/TableView.c
 	Sources/Controls/TextField.c

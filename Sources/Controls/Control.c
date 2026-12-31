@@ -24,7 +24,7 @@ static Layer add_layer(Layer below, SDL_FColor color, float opacity) {
 
 SDL_Color control_get_fill_color(ControlFill fill, bool dark) {
 	const float level = dark;
-	const SDL_FColor gray = {level, level, level, 1}, accent = color_get_components(COLOR_ACCENT, dark);
+	const SDL_FColor gray = {level, level, level, 1}, accent = color_get_components(fill.tint_color.a ? fill.tint_color : COLOR_ACCENT, dark);
 	float opacity = fill.enabled ? 1 : DISABLED_OPACITY;
 	Layer off = add_layer((Layer){0}, gray, FILL_OPACITY * opacity), on;
 	if (fill.accented) {

@@ -445,7 +445,8 @@ static void get_window_corners(const ViewDrawContext *ctx, SDL_Rect region, SDL_
 }
 
 bool view_window_is_active(const ViewDrawContext *ctx) {
-	const Renderer *renderer = ctx->renderer;
+	Renderer *renderer = ctx->renderer;
+	renderer->list.follows_window_state = true;
 	SDL_Window *window = renderer->owner ? renderer->owner->window : renderer->window; // 存成图片时与窗口中的样子相同
 	return !window || SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS;
 }
@@ -1141,7 +1142,9 @@ static ViewDrawContext create_context(Renderer *renderer, SDL_FPoint origin, boo
 bool view_build_list(View *view, Renderer *renderer, SDL_FPoint origin, bool dark) {
 	ViewDrawContext ctx = create_context(renderer, origin, dark);
 	measure_bounds(view);
-	return ctx.scale > 0 && view_draw_tree(view, &ctx);
+	bool ok = ctx.scale > 0 && view_draw_tree(view, &ctx);
+	if (view_is_drawing_to_screen()) view->internal.follows_window_state = renderer->list.follows_window_state;
+	return ok;
 }
 
 bool view_prepare_draw(View *root, Renderer *renderer) {
