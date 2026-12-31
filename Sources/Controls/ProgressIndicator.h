@@ -42,6 +42,7 @@ typedef struct ProgressIndicator {
 } ProgressIndicator;
 
 ProgressIndicator *progress_indicator_create(ProgressIndicatorStyle style);
+static inline View *progress_indicator_as_view(ProgressIndicator *control) { return control ? &control->base : NULL; }
 void progress_indicator_init(ProgressIndicator *indicator, ProgressIndicatorStyle style);
 void progress_indicator_deinit(ProgressIndicator *indicator); // 不释放 ProgressIndicator 本身
 

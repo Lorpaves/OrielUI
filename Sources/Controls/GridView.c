@@ -1,4 +1,5 @@
 #include "GridView.h"
+#include "View/SubviewInternal.h"
 #include "Foundation/math.h"
 #include "Menu.h"
 #include "Reorder.h"
@@ -434,7 +435,7 @@ static GridScroller *create_scroller(GridView *grid) {
 	if (!scroller) return NULL;
 	scroll_view_init(&scroller->scroll);
 	View *view = &scroller->base;
-	view->allocated = true;
+	view_manage_allocation(view);
 	view->clip_to_bounds = false; // 只由网格裁剪，上下的阴影和选中的边框才会完整
 	view->view_class = get_scroller_class();
 	view->transition = TRANSITION_NONE;
@@ -2041,6 +2042,6 @@ GridView *grid_view_create(void) {
 	GridView *grid = calloc(1, sizeof(GridView));
 	if (!grid) return NULL;
 	grid_view_init(grid);
-	grid->base.allocated = true;
+	view_manage_allocation(&grid->base);
 	return grid;
 }

@@ -41,6 +41,7 @@ struct Stepper {
 };
 
 Stepper *stepper_create(void);
+static inline View *stepper_as_view(Stepper *control) { return control ? &control->base : NULL; }
 void stepper_init(Stepper *stepper);
 void stepper_deinit(Stepper *stepper);
 // 超出范围时为最近的一端，不调用 on_change。

@@ -145,6 +145,7 @@ static void test_drag_local(void) {
 	send_mouse(root, SDL_EVENT_MOUSE_MOTION, 100, 100);
 	assert(drag_ended.count == 1 && SDL_strcmp(drop.calls, "EUXEXEUPD") == 0);
 
+	view_destroy(root);
 	// 种类不相符时由外层的接收。
 	drag_stage_init(&stage);
 	dragged_item = (DraggingItem){.file = "/tmp/a.png"};
@@ -153,6 +154,7 @@ static void test_drag_local(void) {
 	send_mouse(root, SDL_EVENT_MOUSE_BUTTON_UP, 20, 70);
 	assert(drag_ended.operation == DRAG_OPERATION_MOVE);
 
+	view_destroy(root);
 	// 只能是来源允许的操作。
 	drag_stage_init(&stage);
 	drop.answer = DRAG_OPERATION_LINK;
@@ -164,6 +166,7 @@ static void test_drag_local(void) {
 	view_update(root, SDL_NS_PER_SECOND + SDL_MS_TO_NS(200), &next);
 	assert(drag_ended.count == 1 && drag_ended.operation == DRAG_OPERATION_NONE);
 
+	view_destroy(root);
 	// 接收的一方没有完成。
 	drag_stage_init(&stage);
 	drop.accepts = false;
@@ -173,6 +176,7 @@ static void test_drag_local(void) {
 	view_update(root, SDL_NS_PER_SECOND + SDL_MS_TO_NS(200), &next);
 	assert(SDL_strcmp(drop.calls, "EUPD") == 0 && drag_ended.operation == DRAG_OPERATION_NONE);
 
+	view_destroy(root);
 	// 按住的键限制操作。
 	drag_stage_init(&stage);
 #ifdef SDL_PLATFORM_APPLE

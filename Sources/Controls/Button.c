@@ -130,16 +130,56 @@ static SDL_FPoint get_center(const View *view) {
 }
 
 // MARK: ---响应---
-static void send_click(Button *button) {
+static void release_action(ButtonAction action) {
+	if (action.removed) *action.removed = true; // 由正在调用的那一层释放
+	else if (action.destroy_context) action.destroy_context(action.context);
+}
+
+void button_set_action(Button *button, void (SDLCALL *action)(Button *, void *), void *context, void (SDLCALL *destroy_context)(void *)) {
+	if (button && !button->deinitializing) {
+		ButtonAction old = button->action;
+		button->action = action ? (ButtonAction){.invoke = action, .context = context, .destroy_context = destroy_context} : (ButtonAction){0};
+		release_action(old); // 里面也可以重新设置动作或释放按钮
+		if (action) return;
+	}
+	if (destroy_context) destroy_context(context);
+}
+
+void button_perform_click(Button *button) {
+	if (!button || !button->enabled || button->deinitializing) return;
 	if (button->type == BUTTON_TYPE_RADIO) button_set_state(button, CONTROL_STATE_ON);
 	else if (button->type != BUTTON_TYPE_PUSH) button_set_state(button, button->state == CONTROL_STATE_ON ? CONTROL_STATE_OFF : CONTROL_STATE_ON);
-	if (button->on_click) button->on_click(button); // 里面可能释放 button
+
+	ButtonAction action = button->action;
+	if (!action.invoke) return;
+	// 同一动作递归点击时共用最外层的标记。动作被移除后，按钮本身也可能已经释放。
+	bool removed = false;
+	if (!action.removed) button->action.removed = &removed;
+	action.invoke(button, action.context);
+	if (action.removed) return;
+	if (removed) release_action(action);
+	else button->action.removed = NULL;
 }
 
 static void set_pressed(Button *button, bool pressed, SDL_FPoint location) {
 	if (pressed != button->pressed) view_set_needs_display(&button->base);
 	button->pressed = pressed;
 	update_press(button, location);
+}
+
+bool button_is_enabled(const Button *button) {
+	return button && button->enabled;
+}
+
+void button_set_enabled(Button *button, bool enabled) {
+	if (!button || button->enabled == enabled) return;
+	button->enabled = enabled;
+	if (!enabled) {
+		button->tracking = false;
+		button->flash_end = 0;
+		set_pressed(button, false, get_center(&button->base));
+	}
+	view_set_needs_display(&button->base);
 }
 
 static bool SDLCALL touch_began(View *view, Touch *touch) {
@@ -166,7 +206,7 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 	touch_moved(view, touch);
 	bool clicked = button->pressed;
 	touch_cancelled(view, touch);
-	if (clicked) send_click(button);
+	if (clicked) button_perform_click(button);
 }
 
 static bool press(Button *button, const KeyPress *press) {
@@ -174,7 +214,7 @@ static bool press(Button *button, const KeyPress *press) {
 	button->flash_end = press->timestamp + FLASH_TIME;
 	update_press(button, get_center(&button->base));
 	view_set_needs_display(&button->base);
-	send_click(button);
+	button_perform_click(button);
 	return true;
 }
 
@@ -217,9 +257,13 @@ static void SDLCALL deinit_view(View *view) {
 }
 
 void button_deinit(Button *button) {
-	if (!button) return;
+	if (!button || button->deinitializing) return;
+	button->deinitializing = true;
 	label_deinit(&button->label);
 	button_mark_clear_cache(&button->check_cache);
+	ButtonAction action = button->action;
+	button->action = (ButtonAction){0};
+	release_action(action);
 }
 
 void button_set_bezel_style(Button *button, BezelStyle style) {
@@ -242,7 +286,7 @@ static void SDLCALL get_accessibility(const View *view, AccessibilityElement *el
 	};
 	const Button *button = TO_VIEW(view, Button);
 	element->role = roles[button->type];
-	element->label = button->label.text;
+	element->label = button_get_title(button);
 	element->value = button->state == CONTROL_STATE_MIXED ? 2 : (float)button->state;
 	element->enabled = button->enabled;
 }
@@ -253,13 +297,29 @@ static const ViewClass button_class = {
 };
 
 // MARK: ---样式---
+static float mark_padding(const Button *button, const ButtonMarkMetrics *mark) {
+	const char *title = button_get_title(button);
+	return mark->length + (title && *title ? mark->gap : 0);
+}
+
+bool button_set_title(Button *button, const char *title) {
+	if (!button || !label_set_text(&button->label, title)) return false;
+	// 只有方框或圆圈时不留间距。不要像切换样式那样重设字号和其他边距。
+	if (has_mark(button)) button->base.padding.left = mark_padding(button, button_mark_get_metrics(button->control_size));
+	return true;
+}
+
+const char *button_get_title(const Button *button) {
+	return button ? label_get_text(&button->label) : NULL;
+}
+
 // 换成现在的类型和大小的边距、字号和图标大小。
 static void update_style(Button *button) {
 	View *base = &button->base;
 	const ButtonMarkMetrics *mark = button_mark_get_metrics(button->control_size);
 	const ControlBezelMetrics *bezel = control_get_bezel_metrics(button->control_size);
-	bool marked = has_mark(button), titled = button->label.text && *button->label.text;
-	base->padding = marked ? (EdgeInset){.left = mark->length + (titled ? mark->gap : 0)} : !button->bordered ? (EdgeInset){0}
+	bool marked = has_mark(button);
+	base->padding = marked ? (EdgeInset){.left = mark_padding(button, mark)} : !button->bordered ? (EdgeInset){0}
 		: (EdgeInset){.top = bezel->vertical_padding, .bottom = bezel->vertical_padding, .left = bezel->padding, .right = bezel->padding};
 	base->min_height = marked ? mark->length : button->bordered ? bezel->height : 0;
 	label_set_font(&button->label, marked ? mark->font_size : bezel->font_size, FONT_WEIGHT_REGULAR);
@@ -302,20 +362,27 @@ void button_set_image(Button *button, View *image, ImagePosition position) {
 	control_set_icon_size(image, button->control_size);
 }
 
-void button_set_state(Button *button, ControlState state) {
-	// 与 NSButton 相同，同一个父视图中动作相同的单选按钮为一组。
-	bool exclusive = button->type == BUTTON_TYPE_RADIO && state == CONTROL_STATE_ON && button->on_click && button->base.parent;
-	for (View *view = exclusive ? button->base.parent->first_child : NULL; view; view = view->next_sibling) {
+void button_set_radio_group(Button *button, const void *group) {
+	if (button) button->radio_group = group;
+}
+
+static void deselect_others(Button *button) {
+	if (!button->base.parent || !button->radio_group) return;
+	for (View *view = button->base.parent->first_child; view; view = view->next_sibling) {
 		if (view == &button->base || !view_is_kind_of(view, &button_class)) continue;
 		Button *other = TO_VIEW(view, Button);
-		if (other->type == BUTTON_TYPE_RADIO && other->on_click == button->on_click) button_set_state(other, CONTROL_STATE_OFF);
+		if (other->type == BUTTON_TYPE_RADIO && other->radio_group == button->radio_group) button_set_state(other, CONTROL_STATE_OFF);
 	}
+}
+
+void button_set_state(Button *button, ControlState state) {
+	if (button->type == BUTTON_TYPE_RADIO && state == CONTROL_STATE_ON) deselect_others(button);
 	if (state == button->state) return;
 	button->state = state;
 	view_set_needs_display(&button->base);
 }
 
-void button_init(Button *button, char *title) {
+bool button_init(Button *button, const char *title) {
 	*button = (Button){.enabled = true, .bordered = true, .pressed_color = COLOR_QUATERNARY_LABEL, .glass.tint_amount = GLASS_TINT_SYSTEM};
 	View *base = &button->base;
 	view_init(base);
@@ -325,30 +392,34 @@ void button_init(Button *button, char *title) {
 	base->alignment_x = base->alignment_y = 0.5f;
 	base->focus_rule = FOCUS_SYSTEM;
 
-	label_init(&button->label, title);
+	if (!label_init(&button->label, title)) return false;
 	button->label.max_lines = 1;
 	button_set_type(button, BUTTON_TYPE_PUSH);
 	view_add_subview(base, &button->label.base);
+	return true;
 }
 
-Button *button_create(char *title) {
+Button *button_create(const char *title) {
 	Button *button = calloc(1, sizeof(Button));
 	if (!button) return NULL;
-	button_init(button, title);
-	button->base.allocated = true;
+	if (!button_init(button, title)) {
+		free(button);
+		return NULL;
+	}
+	view_manage_allocation(&button->base);
 	return button;
 }
 
-static Button *create_marked(char *title, ButtonType type) {
+static Button *create_marked(const char *title, ButtonType type) {
 	Button *button = button_create(title);
 	if (button) button_set_type(button, type);
 	return button;
 }
 
-Button *button_create_checkbox(char *title) {
+Button *button_create_checkbox(const char *title) {
 	return create_marked(title, BUTTON_TYPE_SWITCH);
 }
 
-Button *button_create_radio(char *title) {
+Button *button_create_radio(const char *title) {
 	return create_marked(title, BUTTON_TYPE_RADIO);
 }

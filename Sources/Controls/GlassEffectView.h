@@ -22,6 +22,7 @@ typedef struct GlassEffectView {
 } GlassEffectView;
 
 GlassEffectView *glass_effect_view_create(void);
+static inline View *glass_effect_view_as_view(GlassEffectView *control) { return control ? &control->base : NULL; }
 void glass_effect_view_init(GlassEffectView *glass);
 
 // 与 NSGlassEffectContainerView 相同：里面的几块玻璃画成一个整体，靠近时像水滴一样连在一起，绘制也更快。
@@ -31,6 +32,7 @@ typedef struct GlassEffectContainerView {
 } GlassEffectContainerView;
 
 GlassEffectContainerView *glass_effect_container_view_create(void);
+static inline View *glass_effect_container_view_as_view(GlassEffectContainerView *control) { return control ? &control->base : NULL; }
 void glass_effect_container_view_init(GlassEffectContainerView *container);
 // 与 NSGlassEffectContainerView 的 spacing 相同，默认为 0。两块玻璃的距离小于它时边缘互相凸起，
 // 小于一半时连上，重叠后成为一整块。为 0 时碰到才连上。

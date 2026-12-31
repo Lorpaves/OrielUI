@@ -105,6 +105,7 @@ struct ScrollView {
 };
 
 ScrollView *scroll_view_create(void);
+static inline View *scroll_view_as_view(ScrollView *control) { return control ? &control->base : NULL; }
 void scroll_view_init(ScrollView *scroll);
 
 // 在 ScrollView 的基础上实现新的控件时，复制它们再添加自己的方法，见 view_class_inherit。

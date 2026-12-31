@@ -31,6 +31,7 @@ typedef struct Shape {
 } Shape;
 
 Shape *shape_create(Path *path);
+static inline View *shape_as_view(Shape *control) { return control ? &control->base : NULL; }
 void shape_init(Shape *shape, Path *path);
 void shape_deinit(Shape *shape);
 

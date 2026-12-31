@@ -40,16 +40,17 @@ struct PopUpButton {
 };
 
 PopUpButton *pop_up_button_create(bool pulls_down);
+static inline View *pop_up_button_as_view(PopUpButton *control) { return control ? &control->base : NULL; }
 void pop_up_button_init(PopUpButton *button, bool pulls_down);
 void pop_up_button_deinit(PopUpButton *button); // 释放菜单，不释放 PopUpButton 本身
 
-// title 为借用的 UTF-8 字符串。需要快捷键、分隔线、子菜单或者关闭某一项时，修改返回的菜单项和 menu。
-MenuItem *pop_up_button_add_item(PopUpButton *button, char *title);
+// 复制 title 的 UTF-8 字符串。需要快捷键、分隔线、子菜单或者关闭某一项时，修改返回的菜单项和 menu。
+MenuItem *pop_up_button_add_item(PopUpButton *button, const char *title);
 void pop_up_button_remove_all_items(PopUpButton *button);
 // 不调用 on_change。为 -1 或 NULL 时不选中任何一项，标题为空。
 void pop_up_button_select_item(PopUpButton *button, MenuItem *item);
 void pop_up_button_select_index(PopUpButton *button, int index);
 int pop_up_button_get_selected_index(const PopUpButton *button); // 按菜单中的顺序，包括分隔线，没有时为 -1
-void pop_up_button_set_title(PopUpButton *button, char *title);  // 用于 pulls_down，借用的字符串
+void pop_up_button_set_title(PopUpButton *button, const char *title);  // 用于 pulls_down，复制字符串
 void pop_up_button_set_control_size(PopUpButton *button, ControlSize size);
 void pop_up_button_open(PopUpButton *button); // 弹出菜单，与 performClick: 相同

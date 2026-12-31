@@ -48,7 +48,7 @@ static void test_incremental_layout(void) {
 	assert(measure_count == 2); // 宽度和高度各一次
 
 	// 增删子视图和修改最外层的大小，不需要标记。
-	view_remove_subview(&root, &rows[0]);
+	view_remove_from_superview(&rows[0]);
 	changed = view_layout_if_needed(&root);
 	assert(changed && rows[1].y == 0 && cells[1][0].y == 0);
 	root.alignment_x = 0.5f;
@@ -113,6 +113,7 @@ static View *add_random_view(RandomTree *tree) {
 	if (target && pick(tree, 2)) view_insert_subview_left(parent, view, target);
 	else if (target && pick(tree, 2)) view_insert_subview_right(parent, view, target);
 	else view_add_subview(parent, view);
+	view_release(view);
 	return tree->views[tree->count++] = view;
 }
 
@@ -143,7 +144,7 @@ static void test_incremental_layout_random(void) {
 				} else if (is_label(view)) {
 					Label *label = TO_VIEW(view, Label);
 					if (kind < 6) label_set_font(label, 12 + (float)pick(&tree, 3) * 4, FONT_WEIGHT_REGULAR);
-					else label->text = random_texts[pick(&tree, SDL_arraysize(random_texts))];
+					else label_set_text(label, random_texts[pick(&tree, SDL_arraysize(random_texts))]);
 					if (kind >= 6) view_set_needs_layout(view);
 				} else if (view != &root) {
 					randomize_layout(&tree, view);

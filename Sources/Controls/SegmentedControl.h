@@ -42,11 +42,12 @@ struct SegmentedControl {
 };
 
 SegmentedControl *segmented_control_create(SegmentSwitchTracking tracking_mode);
+static inline View *segmented_control_as_view(SegmentedControl *control) { return control ? &control->base : NULL; }
 void segmented_control_init(SegmentedControl *control, SegmentSwitchTracking tracking_mode);
 
-// 在末尾添加一段，返回它的编号。label 为借用的 UTF-8 字符串，image 为图标，两者可以只有一个。
+// 在末尾添加一段，返回它的编号。复制 label 的 UTF-8 字符串，image 为图标，两者可以只有一个。
 // image 可以是 Shape 或 Image，由控件持有，大小改为图标的大小。颜色为 COLOR_LABEL 或 COLOR_TEXT 时，选中后与文字一起变成白色。
-int segmented_control_add_segment(SegmentedControl *control, char *label, View *image);
+int segmented_control_add_segment(SegmentedControl *control, const char *label, View *image);
 void segmented_control_remove_all_segments(SegmentedControl *control);
 // 不调用 on_change。只能选一个时，选中一段会取消其他的。
 void segmented_control_set_selected(SegmentedControl *control, int segment, bool selected);

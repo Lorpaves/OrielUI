@@ -15,17 +15,41 @@ cmake -S . -B build && cmake --build build --parallel
 ```c
 #include "CView.h"
 
-static void SDLCALL launch(void) {
+static void SDLCALL clicked(Button *button, void *context) {
+	(void)context;
+	button_set_title(button, "已点击");
+}
+
+static void SDLCALL launch(void *context) {
+	(void)context;
 	Window *window = window_create("你好", 300, 200, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
-	view_add_subview(window->content_view, &button_create("按钮")->base);
+	Button *button = button_create("按钮");
+	if (!window || !button) {
+		view_release(button_as_view(button));
+		application_terminate(NULL);
+		return;
+	}
+	button_set_action(button, clicked, NULL, NULL);
+	View *content = window_get_content_view(window);
+	view_set_padding(content, (EdgeInset){.top = 16, .left = 16});
+	view_add_subview(content, button_as_view(button));
+	view_release(button_as_view(button)); // 归还创建时的引用，content 仍持有按钮
 	window_make_key_and_order_front(window);
 }
 
-int main(int argc, char **argv) {
+int main(void) {
 	static const ApplicationDelegate delegate = {.did_finish_launching = launch};
 	return application_run(&delegate);
 }
 ```
+
+## 视图和控件的所有权
+
+- `view_create`、`button_create` 等返回一份强引用。`*_as_view` 只是类型转换，不增加引用。`view_add_subview`、插入和 `window_set_content_view` 会独立持有视图，**不再接管调用者的引用**。不再需要自己的引用时调用 `view_release`。这些操作都在 UI 线程执行。
+- `view_remove_from_superview` 释放父视图的引用，有退出动画时等到动画结束。换父视图直接调用 `view_add_subview` 即可。通过 `window_get_content_view` 或遍历拿到的是借用指针，要在窗口关闭或视图移除后继续使用，先调用 `view_retain`，之后用 `view_release` 配对。
+- 栈上和嵌入其他控件的 `*_init` 对象不参与引用计数，不能单独持有。它们的存储必须覆盖在树中和播放动画的时间，结束时用 `view_destroy` 清理。列表和网格的复用回调按各自头文件的约定转交行或单元格。
+- `label_set_text`、`button_set_title`、`text_field_set_placeholder` 和菜单、组合框、分段标题接口都会复制 UTF-8 文字。读取的字符串由控件持有，修改后应重新获取。影响布局或绘制的属性优先使用 `view_set_*`，不需要再手动标记。
+- 用 `button_set_action` 注册动作及其上下文；`button_set_radio_group` 单独指定同一父视图中的互斥组，未设置时不分组。`window_set_delegate` 复制代理方法表。传了上下文释放函数时，每次设置都交给控件一份所有权，替换、清除或销毁时归还。避免上下文再强持有控件自身。
 
 ## 目录
 

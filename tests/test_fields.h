@@ -123,13 +123,15 @@ static void test_stepper_destroy(void) {
 	View root;
 	Stepper unused;
 	init_stepper(&root, &unused);
-	view_remove_subview(&root, &unused.base);
+	view_remove_from_superview(&unused.base);
 	for (int repeats = 0; repeats < 2; repeats++) {
 		Stepper *stepper = stepper_create();
 		View *sibling = view_create();
 		stepper->on_change = note_step;
 		view_add_subview(&root, &stepper->base);
+		view_release(&stepper->base);
 		view_add_subview(&root, sibling);
+		view_release(sibling);
 		view_layout(&root);
 		stepped.count = 0;
 		stepped.destroys = !repeats;
@@ -186,6 +188,28 @@ static void test_stepper_draw(void) {
 }
 
 // 图标画在从 NSSearchField 和 NSComboBox 读取的位置，每个逻辑单位 2 个像素。
+static void test_owned_control_strings(void) {
+	char buffer[] = "临时标题";
+	ComboBox *combo = combo_box_create();
+	Menu *menu = menu_create();
+	MenuItem *item = menu_add_item(menu, buffer, NULL, 0);
+	bool added = combo_box_add_item(combo, buffer);
+	bool set = text_field_set_placeholder(&combo->field, buffer);
+	buffer[0] = 0;
+	assert(set && added && SDL_strcmp(text_field_get_placeholder(&combo->field), "临时标题") == 0);
+	assert(SDL_strcmp(menu_item_get_title(item), "临时标题") == 0);
+	combo_box_select_index(combo, 0);
+	combo_box_remove_all_items(combo);
+	assert(SDL_strcmp(combo->field.text, "临时标题") == 0);
+	menu_item_set_title(item, menu_item_get_title(item) + SDL_strlen("临时"));
+	assert(SDL_strcmp(menu_item_get_title(item), "标题") == 0);
+	text_field_set_placeholder(&combo->field, NULL);
+	assert(!text_field_get_placeholder(&combo->field));
+	menu_destroy(menu);
+	view_release(combo_box_as_view(combo));
+	printf("PASS: %s\n", __func__);
+}
+
 static void test_field_symbols(void) {
 	Renderer *r = create_offscreen();
 	if (!r) {
@@ -200,7 +224,9 @@ static void test_field_symbols(void) {
 	ComboBox *combo = combo_box_create();
 	text_field_set_text(&search->field, "a");
 	view_add_subview(&root, &search->base);
+	view_release(&search->base);
 	view_add_subview(&root, &combo->base);
+	view_release(&combo->base);
 	view_layout(&root);
 	assert(search->base.y == 0 && combo->base.y == 36);
 	SDL_Surface *surface = view_cache_display(&root, r, 2);
@@ -229,6 +255,7 @@ static void test_secure_text_field(void) {
 	TextField *field = &secure->field;
 	init_box(&root, 300, 100);
 	view_add_subview(&root, &secure->base);
+	view_release(&secure->base);
 	view_layout(&root);
 	assert(secure->base.height == 24 && secure->base.x == 0 && secure->base.width == 300);
 	view_become_first_responder(&secure->base);
@@ -323,6 +350,7 @@ static SearchField *add_search_field(View *root) {
 	search->on_search = note_search;
 	search->field.on_change = note_search_change;
 	view_add_subview(root, &search->base);
+	view_release(&search->base);
 	view_layout(root);
 	view_become_first_responder(&search->base);
 	SDL_zero(searched);
@@ -495,6 +523,7 @@ static ComboBox *add_combo_box(View *root) {
 	combo_box_select_index(combo, 1);
 	combo->on_select = note_combo;
 	view_add_subview(root, &combo->base);
+	view_release(&combo->base);
 	view_layout(root);
 	SDL_zero(combo_selected);
 	return combo;

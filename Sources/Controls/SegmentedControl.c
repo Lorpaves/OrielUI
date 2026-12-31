@@ -86,7 +86,8 @@ static const ViewClass segment_class = {.draw_content = draw_segment, .get_drawn
 
 static void update_segment(Segment *segment, ControlSize size) {
 	const ControlBezelMetrics *bezel = control_get_bezel_metrics(size);
-	const bool titled = segment->label.text && *segment->label.text;
+	const char *title = label_get_text(&segment->label);
+	const bool titled = title && *title;
 	const float padding = titled ? bezel->padding : bezel->icon_padding;
 	segment->base.padding = (EdgeInset){.left = padding, .right = padding};
 	segment->base.min_height = bezel->height;
@@ -126,7 +127,7 @@ static void SDLCALL get_accessibility(const View *view, AccessibilityElement *el
 	const SegmentedControl *control = TO_VIEW(view, SegmentedControl);
 	const Segment *segment = get_segment(control, control->selected_segment);
 	element->role = control->tracking_mode == SEGMENT_SWITCH_TRACKING_SELECT_ONE ? ACCESSIBILITY_ROLE_RADIO_GROUP : ACCESSIBILITY_ROLE_GROUP;
-	element->label = segment ? segment->label.text : NULL;
+	element->label = segment ? label_get_text(&segment->label) : NULL;
 	element->value = control->selected_segment;
 	element->enabled = control->enabled;
 }
@@ -224,24 +225,28 @@ static const ViewResponder responder = {
 };
 
 // MARK: ---内容---
-int segmented_control_add_segment(SegmentedControl *control, char *label, View *image) {
+int segmented_control_add_segment(SegmentedControl *control, const char *label, View *image) {
 	Segment *segment = calloc(1, sizeof *segment);
 	if (!segment) return -1;
 	View *base = &segment->base;
 	view_init(base);
-	base->allocated = true;
+	view_manage_allocation(base);
 	base->view_class = &segment_class;
 	base->axis = AXIS_HORIZONTAL;
 	base->alignment_x = base->alignment_y = 0.5f;
 	segment->enabled = true;
 	segment->image = image;
-	label_init(&segment->label, label);
+	if (!label_init(&segment->label, label)) {
+		free(segment);
+		return -1;
+	}
 	segment->label.text_color = COLOR_LABEL;
 	segment->label.max_lines = 1;
 	if (image) view_add_subview(base, image);
 	view_add_subview(base, &segment->label.base);
 	update_segment(segment, control->control_size);
 	view_add_subview(&control->base, base);
+	view_release(base);
 	return control->segment_count++;
 }
 
@@ -306,6 +311,6 @@ SegmentedControl *segmented_control_create(SegmentSwitchTracking tracking_mode) 
 	SegmentedControl *control = calloc(1, sizeof *control);
 	if (!control) return NULL;
 	segmented_control_init(control, tracking_mode);
-	control->base.allocated = true;
+	view_manage_allocation(&control->base);
 	return control;
 }

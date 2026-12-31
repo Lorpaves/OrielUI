@@ -19,7 +19,7 @@ static void debug_print_lines(const char *test_name, const Label *label) {
                label->lines[i].width,
                label->lines[i].length,
                (int)label->lines[i].length,
-               label->text + label->lines[i].start_index);
+               label_get_text(label) + label->lines[i].start_index);
     }
 }
 
@@ -39,15 +39,15 @@ void run_wrap_text_tests(void) {
         Label lbl = {
             .base = { .width = 500.0f },
             .font = font,
-            .text = "Hello Clay",
             .line_spacing = 4.0f, // 单行时 line_spacing 不应生效
         };
+        label_set_text(&lbl, "Hello Clay");
         label_wrap_lines(&lbl, lbl.base.width);
         debug_print_lines("Test 1: Single Line", &lbl);
 
         assert(lbl.line_nums == 1);
         assert(lbl.lines[0].start_index == 0);
-        assert(lbl.lines[0].length == SDL_strlen(lbl.text));
+        assert(lbl.lines[0].length == SDL_strlen(label_get_text(&lbl)));
         assert(lbl.lines[0].width > 0 && lbl.lines[0].width <= 500.0f);
         ASSERT_FLOAT_EQ(lbl.base.height, (float)line_skip);
 
@@ -61,9 +61,9 @@ void run_wrap_text_tests(void) {
         Label lbl = {
             .base = { .width = 100.0f },
             .font = font,
-            .text = "The quick brown fox jumps over the lazy dog",
             .line_spacing = 6.0f,
         };
+        label_set_text(&lbl, "The quick brown fox jumps over the lazy dog");
         label_wrap_lines(&lbl, lbl.base.width);
         debug_print_lines("Test 2: Multi Line", &lbl);
 
@@ -76,7 +76,7 @@ void run_wrap_text_tests(void) {
             assert(lbl.lines[i].width <= 100.0f);
             sum_len += lbl.lines[i].length;
         }
-        assert(sum_len == SDL_strlen(lbl.text));
+        assert(sum_len == SDL_strlen(label_get_text(&lbl)));
 
         // 验证总高度公式
         float expected_h = (float)(line_skip * lbl.line_nums)
@@ -93,15 +93,16 @@ void run_wrap_text_tests(void) {
         Label lbl = {
             .base = { .width = 200.0f },
             .font = font,
-            .text = "",
             .line_spacing = 5.0f,
         };
+        label_set_text(&lbl, "");
         label_wrap_lines(&lbl, lbl.base.width);
         debug_print_lines("Test 3: Empty String", &lbl);
 
         assert(lbl.line_nums == 0);
         assert(lbl.lines == NULL);
         ASSERT_FLOAT_EQ(lbl.base.height, 0.0f);
+        label_deinit(&lbl);
     }
 
     // =========================================================
@@ -111,9 +112,9 @@ void run_wrap_text_tests(void) {
         Label lbl = {
             .base = { .width = 1.0f },
             .font = font,
-            .text = "ABCD",
             .line_spacing = 0.0f,
         };
+        label_set_text(&lbl, "ABCD");
         label_wrap_lines(&lbl,  lbl.base.width);
         debug_print_lines("Test 4: Ultra Narrow", &lbl);
 
@@ -131,9 +132,9 @@ void run_wrap_text_tests(void) {
         Label lbl = {
             .base = { .width = 80.0f },
             .font = font,
-            .text = "Resize test for layout engine",
             .line_spacing = 2.0f,
         };
+        label_set_text(&lbl, "Resize test for layout engine");
 
         // 第一次：窄窗口
         label_wrap_lines(&lbl,  lbl.base.width);

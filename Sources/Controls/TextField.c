@@ -1,4 +1,5 @@
 #include "TextField.h"
+#include "ControlText.h"
 #include "Menu.h"
 #include "Text/LineBreak.h"
 #include "Graphics/Renderer.h"
@@ -112,7 +113,7 @@ static void destroy_history(TextField *field) {
 // MARK: ---Layout---
 // 没有内容时显示提示，此时返回 NULL。
 static TextLayout *get_layout(TextField *field) {
-	field->label.text = field->length ? (char *)field->text : field->placeholder;
+	if (!label_set_text(&field->label, field->length ? field->text : field->placeholder_storage)) return NULL;
 	label_wrap_lines(&field->label, 1e6f);
 	return field->length ? field->label.layout : NULL;
 }
@@ -970,6 +971,12 @@ void text_field_set_control_size(TextField *field, ControlSize size) {
 	view_set_needs_layout(&field->base);
 }
 
+bool text_field_set_placeholder(TextField *field, const char *text) {
+	if (!control_copy_text(&field->placeholder_storage, text)) return false;
+	view_set_needs_display(&field->base);
+	return true;
+}
+
 bool text_field_set_text(TextField *field, const char *text) {
 	finish_composition(field);
 	if (!replace_range(field, 0, field->length, text ? text : "")) return false;
@@ -989,6 +996,8 @@ void text_field_deinit(TextField *field) {
 		if (guard->field == field) guard->field = NULL;
 	}
 	label_deinit(&field->label);
+	SDL_free(field->placeholder_storage);
+	field->placeholder_storage = NULL;
 	destroy_history(field);
 	if (field->capacity) SDL_free((char *)field->text);
 	field->text = "";
@@ -1010,7 +1019,7 @@ const ViewResponder text_field_responder = {
 static void SDLCALL get_accessibility(const View *view, AccessibilityElement *element) {
 	const TextField *field = TO_VIEW(view, TextField);
 	element->role = ACCESSIBILITY_ROLE_TEXT_FIELD;
-	element->label = field->placeholder;
+	element->label = text_field_get_placeholder(field);
 	element->text = hides_text(field) ? NULL : field->text;
 	element->enabled = field->enabled;
 }
@@ -1050,6 +1059,6 @@ TextField *text_field_create(const char *text) {
 		free(field);
 		return NULL;
 	}
-	field->base.allocated = true;
+	view_manage_allocation(&field->base);
 	return field;
 }

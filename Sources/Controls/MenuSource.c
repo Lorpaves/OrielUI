@@ -27,7 +27,7 @@ static bool is_known(const void *target) {
 
 void menu_source_fill_item(SystemMenuItem *out, const MenuItem *item) {
 	*out = (SystemMenuItem){
-		.item = item, .title = item->title, .key_equivalent = item->key_equivalent, .modifiers = item->key_equivalent_modifiers,
+		.item = item, .title = menu_item_get_title(item), .key_equivalent = item->key_equivalent, .modifiers = item->key_equivalent_modifiers,
 		.state = item->state == MENU_ITEM_ON ? 1 : item->state == MENU_ITEM_MIXED ? -1 : 0, .enabled = item->enabled, .hidden = item->hidden,
 		.is_separator = item->is_separator, .submenu = item->submenu, .role = item->submenu ? item->submenu->role : MENU_ROLE_NONE
 	};

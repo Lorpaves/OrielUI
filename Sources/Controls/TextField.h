@@ -21,7 +21,7 @@ typedef struct TextField {
 	View base;
 	Label label;
 	const char *text;  // 当前内容，不会为 NULL，用 text_field_set_text 修改。正在组字时包括未确定的文字
-	char *placeholder; // 没有内容时显示的提示，借用的 UTF-8 字符串
+	char *placeholder_storage; // 由 text_field_set_placeholder 管理
 	SDL_Color placeholder_color, border_color; // 边框画在边缘之外，宽 1
 	SDL_Color caret_color, selection_color;    // 默认透明，表示跟随系统的强调色
 	bool enabled;      // 默认开启
@@ -58,11 +58,15 @@ typedef struct TextField {
 
 // text 为初始内容，会复制一份，可以为 NULL。
 TextField *text_field_create(const char *text);
+static inline View *text_field_as_view(TextField *control) { return control ? &control->base : NULL; }
 bool text_field_init(TextField *field, const char *text);
 void text_field_deinit(TextField *field);
 
 // 替换全部内容，光标移到末尾，清空撤销记录。不会调用 on_change。
 bool text_field_set_text(TextField *field, const char *text);
+// 复制没有内容时显示的提示。传 NULL 清空。
+bool text_field_set_placeholder(TextField *field, const char *text);
+static inline const char *text_field_get_placeholder(const TextField *field) { return field->placeholder_storage; }
 // 与 NSTextField 相同，CONTROL_SIZE_LARGE 和 CONTROL_SIZE_EXTRA_LARGE 只有圆角更大。同时改变字号、最小高度和圆角。
 void text_field_set_control_size(TextField *field, ControlSize size);
 // 选中 [start, end)，光标位于 end。以字节为单位，超出范围时停在末尾。

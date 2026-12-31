@@ -70,25 +70,39 @@ View *window_demo_create_chip(void) {
 }
 
 // MARK: ---窗口---
-static void SDLCALL count_click(Button *button) {
+typedef struct DemoWindow {
+	Label *counter;
+	bool asked;
+} DemoWindow;
+
+static void SDLCALL release_demo_window(void *context) { SDL_free(context); }
+
+static void SDLCALL count_click(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	SDL_snprintf(demo.text, sizeof demo.text, "全部窗口一共点了 %d 次", ++demo.clicks);
-	for (Window *window = window_get_first(); window; window = window_get_next(window)) view_set_needs_layout(window->content_view->first_child); // 第一个是文字
+	for (Window *window = window_get_first(); window; window = window_get_next(window)) {
+		DemoWindow *state = window_get_context(window);
+		if (state) label_set_text(state->counter, demo.text);
+	}
 	note_change();
 }
 
-static void SDLCALL open_another(Button *button) {
+static void SDLCALL open_another(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	window_demo_open();
 }
 
-static void SDLCALL close_this(Button *button) {
+static void SDLCALL close_this(Button *button, void *context) {
+	(void)context;
 	window_close(window_find(view_get_window(&button->base)));
 }
 
 static bool SDLCALL should_close(Window *window) {
-	if (!demo.asks || window->userdata) return true;
-	window->userdata = window; // 已经询问过
+	DemoWindow *state = window_get_context(window);
+	if (!demo.asks || state->asked) return true;
+	state->asked = true; // 已经询问过
 	window_set_title(window, "再点一次关闭");
 	return false;
 }
@@ -98,8 +112,9 @@ static void SDLCALL will_close(Window *window) {
 	note_change();
 }
 
+static const WindowDelegate demo_delegate = {.should_close = should_close, .will_close = will_close};
+
 Window *window_demo_open(void) {
-	static const WindowDelegate delegate = {.should_close = should_close, .will_close = will_close};
 	char title[32];
 	SDL_snprintf(title, sizeof title, "窗口 %d", ++demo.opened);
 	Window *window = window_create(title, 300, 230, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
@@ -107,7 +122,12 @@ Window *window_demo_open(void) {
 		SDL_Log("Open window: %s", SDL_GetError());
 		return NULL;
 	}
-	window->delegate = &delegate;
+	DemoWindow *state = SDL_calloc(1, sizeof *state);
+	if (!state) {
+		window_close(window);
+		return NULL;
+	}
+	window_set_delegate(window, &demo_delegate, state, release_demo_window);
 	window_set_content_min_size(window, 260, 230);
 	window_set_ends_editing_on_click(window, demo.ends_editing);
 	View *content = window->content_view, *row = view_create(), *box = window_demo_create_box();
@@ -117,20 +137,29 @@ Window *window_demo_open(void) {
 	row->axis = AXIS_HORIZONTAL;
 	row->spacing = 8;
 	static char *const titles[] = {"点一下", "新建窗口", "关闭"};
-	static void (SDLCALL *const actions[])(Button *button) = {count_click, open_another, close_this};
+	static void (SDLCALL *const actions[])(Button *, void *) = {count_click, open_another, close_this};
 	for (int i = 0; i < 3; i++) {
 		Button *button = button_create(titles[i]);
-		button->on_click = actions[i];
+		button_set_action(button, actions[i], NULL, NULL);
 		view_add_subview(row, &button->base);
+		view_release(&button->base);
 	}
 	TextField *field = text_field_create("每个窗口各自输入");
-	Label *label = label_create(demo.text);
+	Label *label = state->counter = label_create(demo.text);
 	label->text_color = COLOR_LABEL;
 	view_add_subview(content, &label->base);
+	view_release(&label->base);
 	view_add_subview(content, row);
+	view_release(row);
 	view_add_subview(content, &field->base);
+	view_release(&field->base);
 	view_add_subview(content, box);
-	for (int i = 0; i < 2; i++) view_add_subview(box, window_demo_create_chip());
+	view_release(box);
+	for (int i = 0; i < 2; i++) {
+		View *chip = window_demo_create_chip();
+		view_add_subview(box, chip);
+		view_release(chip);
+	}
 	window_make_key_and_order_front(window);
 	note_change();
 	return window;
@@ -165,7 +194,8 @@ static void SDLCALL choose_new(MenuItem *item) {
 	window_demo_open();
 }
 
-static void SDLCALL launch(void) {
+static void SDLCALL launch(void *context) {
+	(void)context;
 	Menu *menu = menu_create(), *file = menu_create();
 	menu_add_item(menu, "文件", NULL, 0)->submenu = file;
 	menu_add_item(file, "新建窗口", choose_new, SDLK_N);
@@ -175,12 +205,14 @@ static void SDLCALL launch(void) {
 	window_demo_open();
 }
 
-static bool SDLCALL reopen(bool has_visible_windows) {
+static bool SDLCALL reopen(bool has_visible_windows, void *context) {
+	(void)context;
 	if (!has_visible_windows) window_demo_open();
 	return has_visible_windows;
 }
 
-static void SDLCALL terminate(void) {
+static void SDLCALL terminate(void *context) {
+	(void)context;
 	menu_destroy(menu_get_main_menu());
 }
 

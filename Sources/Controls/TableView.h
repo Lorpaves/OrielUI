@@ -10,7 +10,7 @@
 //	static View *SDLCALL get_cell(TableView *table, int row) {
 //		Label *label = (Label *)table_view_dequeue(table, "cell"); // 优先使用滚出去的行
 //		if (!label) label = label_create(NULL);
-//		label->text = titles[row]; // 重复使用的行还留着之前的内容，每一项都要设置
+//		label_set_text(label, titles[row]); // 重复使用的行还留着之前的内容，每一项都要设置
 //		return &label->base;
 //	}
 //
@@ -123,6 +123,7 @@ typedef struct TableView {
 } TableView;
 
 TableView *table_view_create(void);
+static inline View *table_view_as_view(TableView *control) { return control ? &control->base : NULL; }
 void table_view_init(TableView *table);
 
 // 在 cell_for_row 中调用，返回一个可以重复使用的行，没有时返回 NULL，需要新建一个。

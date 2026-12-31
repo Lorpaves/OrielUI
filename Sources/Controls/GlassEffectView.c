@@ -53,7 +53,7 @@ GlassEffectView *glass_effect_view_create(void) {
 	GlassEffectView *glass = calloc(1, sizeof *glass);
 	if (!glass) return NULL;
 	glass_effect_view_init(glass);
-	glass->base.allocated = true;
+	view_manage_allocation(&glass->base);
 	return glass;
 }
 
@@ -67,7 +67,7 @@ GlassEffectContainerView *glass_effect_container_view_create(void) {
 	GlassEffectContainerView *container = calloc(1, sizeof *container);
 	if (!container) return NULL;
 	glass_effect_container_view_init(container);
-	container->base.allocated = true;
+	view_manage_allocation(&container->base);
 	return container;
 }
 

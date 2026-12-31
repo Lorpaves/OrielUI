@@ -150,23 +150,22 @@ static void add_info(ReviewDemo *review, float x, float y) {
 }
 
 static void update_info(ReviewDemo *review) {
-	view_set_needs_layout(&review->info->base);
+	label_set_text(review->info, review->info_text);
 	request_layout(review);
 }
 
-static void add_control(ReviewDemo *review, char *title, void (SDLCALL *on_click)(Button *button)) {
+static void add_control(ReviewDemo *review, char *title, void (SDLCALL *action)(Button *, void *)) {
 	SDL_assert(review->control_count < MAX_CONTROLS);
 	Button *button = &review->controls[review->control_count++];
-	button->label.text = title;
-	button->on_click = on_click;
-	button->base.hidden = false;
+	button_set_title(button, title);
+	button_set_action(button, action, review, NULL);
+	view_set_hidden(button_as_view(button), false);
 }
 
-static void SDLCALL toggle_slow(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL toggle_slow(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->slow = !review->slow;
-	button->label.text = review->slow ? "慢放：10 倍" : "慢放：关";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->slow ? "慢放：10 倍" : "慢放：关");
 	*review->layout_dirty = true;
 }
 
@@ -215,8 +214,9 @@ static void make_draggable(ReviewDemo *review, View *view) {
 }
 
 // MARK: ---1 按压---
-static void SDLCALL count_click(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL count_click(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	SDL_snprintf(review->info_text, sizeof review->info_text, "已点击 %d 次。按住后拖到外面再松开，不算点击", ++review->clicks);
 	update_info(review);
 }
@@ -230,14 +230,12 @@ static void create_press(ReviewDemo *review) {
 	};
 	for (size_t i = 0; i < SDL_arraysize(items); i++) {
 		Button *button = add_glass_button(review, items[i].frame, items[i].title, items[i].tint);
-		button->on_click = count_click;
-		button->userdata = review;
+		button_set_action(button, count_click, review, NULL);
 	}
 	add_glass(review, &review->stage, (SDL_FRect){120, 182, 200, 136}, 36, "玻璃面板，也能按")->effect_is_interactive = true;
 	Button *push = &review->buttons[review->button_count++];
 	button_init(push, "普通按钮，用来对比：不会放大");
-	push->on_click = count_click;
-	push->userdata = review;
+	button_set_action(push, count_click, review, NULL);
 	place(review, &review->stage, &push->base, 0, 346);
 	SDL_strlcpy(review->info_text, "已点击 0 次。按住后拖到外面再松开，不算点击", sizeof review->info_text);
 	add_info(review, 0, 384);
@@ -266,13 +264,12 @@ static void set_drop_icons(ReviewDemo *review, float opacity) {
 }
 
 // 依次为分开、连上、合成一整块。
-static void SDLCALL advance_merge(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL advance_merge(Button *button, void *context) {
+	ReviewDemo *review = context;
 	static char *const titles[] = {"靠近", "合成一块", "分开"};
 	const float distances[] = {144, 77, 0};
 	review->step = (review->step + 1) % 3;
-	button->label.text = titles[review->step];
-	view_set_needs_layout(&button->base);
+	button_set_title(button, titles[review->step]);
 	animation_begin(&review->stage, ANIMATION_BOUNCY);
 	for (int i = 0; i < 3; i++) {
 		*find_position(review, &review->glasses[i].base) = (SDL_FPoint){184 + (float)(i - 1) * distances[review->step], 170};
@@ -282,12 +279,11 @@ static void SDLCALL advance_merge(Button *button) {
 	animation_end();
 }
 
-static void SDLCALL cycle_spacing(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL cycle_spacing(Button *button, void *context) {
+	ReviewDemo *review = context;
 	static char *const titles[] = {"融合距离：0", "融合距离：24", "融合距离：48"};
 	review->spacing = review->spacing >= 48 ? 0 : review->spacing + 24;
-	button->label.text = titles[review->spacing / 24];
-	view_set_needs_layout(&button->base);
+	button_set_title(button, titles[review->spacing / 24]);
 	glass_effect_container_view_set_spacing(&review->container, (float)review->spacing);
 	update_gap(review);
 }
@@ -316,11 +312,10 @@ static void create_merge(ReviewDemo *review) {
 }
 
 // MARK: ---3 折射---
-static void SDLCALL resize_lenses(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL resize_lenses(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->changed = !review->changed;
-	button->label.text = review->changed ? "变大" : "变小";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->changed ? "变大" : "变小");
 	animation_begin(&review->stage, ANIMATION_BOUNCY);
 	for (int i = 0; i < 2; i++) {
 		View *lens = &review->glasses[i].base;
@@ -359,20 +354,18 @@ static void set_dyes(ReviewDemo *review) {
 	animation_end();
 }
 
-static void SDLCALL toggle_dark_dyes(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL toggle_dark_dyes(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->dark = !review->dark;
-	button->label.text = review->dark ? "外观：深色" : "外观：浅色";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->dark ? "外观：深色" : "外观：浅色");
 	set_dyes(review);
 	request_layout(review);
 }
 
-static void SDLCALL toggle_translucent(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL toggle_translucent(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->translucent = !review->translucent;
-	button->label.text = review->translucent ? "染色：半透明" : "染色：不透明";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->translucent ? "染色：半透明" : "染色：不透明");
 	set_dyes(review);
 	request_layout(review);
 }
@@ -403,11 +396,10 @@ static void set_tints(ReviewDemo *review) {
 	animation_end();
 }
 
-static void SDLCALL toggle_dark_tints(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL toggle_dark_tints(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->dark = !review->dark;
-	button->label.text = review->dark ? "外观：深色" : "外观：浅色";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->dark ? "外观：深色" : "外观：浅色");
 	set_tints(review);
 	request_layout(review);
 }
@@ -456,8 +448,9 @@ static void set_inner_shadows(ReviewDemo *review) {
 	for (int i = 0; i < (int)SDL_arraysize(shadows); i++) review->boxes[i].inner_shadow = shadows[i];
 }
 
-static void SDLCALL toggle_inner_shadows(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL toggle_inner_shadows(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	review->changed = !review->changed;
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.6f));
 	set_inner_shadows(review);
@@ -557,17 +550,17 @@ static void add_caption(ReviewDemo *review, char *text, float x, float y) {
 	place(review, &review->stage, &create_text(review, text, 13, current->info_color)->base, x, y);
 }
 
-static void SDLCALL switch_resizing(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL switch_resizing(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->translucent = !review->translucent;
-	button->label.text = review->translucent ? "花边：平铺" : "花边：拉伸";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->translucent ? "花边：平铺" : "花边：拉伸");
 	review->images[2].resizing_mode = review->translucent ? IMAGE_RESIZING_TILE : IMAGE_RESIZING_STRETCH;
 	request_layout(review);
 }
 
-static void SDLCALL resize_images(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL resize_images(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	review->changed = !review->changed;
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
 	for (int i = 1; i < 3; i++) set_size(&review->images[i].base, review->changed ? 100 : 165, review->changed ? 64 : 100);
@@ -576,14 +569,14 @@ static void SDLCALL resize_images(Button *button) {
 	animation_end();
 }
 
-static void SDLCALL change_message(Button *button) {
+static void SDLCALL change_message(Button *button, void *context) {
+	(void)button;
 	static char *const messages[] = {"你好", "你好，周末有空吗？", "你好，周末有空吗？天气不错，我们可以去公园走走，顺便试试那家新开的面馆。"};
-	ReviewDemo *review = button->userdata;
+	ReviewDemo *review = context;
 	animation_begin(&review->stage, ANIMATION_SNAPPY);
 	Label *message = TO_VIEW(review->images[3].base.first_child, Label);
 	review->clicks = (review->clicks + 1) % 3;
-	message->text = messages[review->clicks];
-	view_set_needs_layout(&message->base);
+	label_set_text(message, messages[review->clicks]);
 	request_layout(review);
 	animation_end();
 }
@@ -622,12 +615,11 @@ static void update_theme(ReviewDemo *review) {
 	update_info(review);
 }
 
-static void SDLCALL cycle_appearance(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL cycle_appearance(Button *button, void *context) {
+	ReviewDemo *review = context;
 	static char *const titles[] = {"外观：跟随系统", "外观：浅色", "外观：深色"};
 	Appearance next = (Appearance)((review->root->appearance + 1) % 3);
-	button->label.text = titles[next];
-	view_set_needs_layout(&button->base);
+	button_set_title(button, titles[next]);
 	animation_begin(review->root, ANIMATION_EASE_IN_OUT(0.35f));
 	review->root->appearance = next;
 	update_theme(review);
@@ -637,7 +629,7 @@ static void SDLCALL cycle_appearance(Button *button) {
 static void place_field(ReviewDemo *review, View *parent, int index, float x, float y, const char *text) {
 	TextField *field = &review->fields[index];
 	text_field_init(field, text);
-	field->placeholder = "提示文字";
+	text_field_set_placeholder(field, "提示文字");
 	field->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
 	field->base.width = 205;
 	place(review, parent, &field->base, x, y);
@@ -695,7 +687,7 @@ static void create_dark(ReviewDemo *review) {
 // MARK: ---11 右键菜单---
 static void SDLCALL show_choice(MenuItem *item) {
 	ReviewDemo *review = current;
-	SDL_snprintf(review->info_text, sizeof review->info_text, "选择了：%s", item->title);
+	SDL_snprintf(review->info_text, sizeof review->info_text, "选择了：%s", menu_item_get_title(item));
 	update_info(review);
 }
 
@@ -710,8 +702,8 @@ static Menu *add_menu(ReviewDemo *review) {
 	return menu;
 }
 
-static void SDLCALL pop_up_below(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL pop_up_below(Button *button, void *context) {
+	ReviewDemo *review = context;
 	View *base = &button->base;
 	menu_pop_up(review->menus[button == &review->buttons[1]], base, (SDL_FPoint){base->x, base->y + base->height + 4});
 }
@@ -726,6 +718,7 @@ static View *SDLCALL create_row(TableView *table, int row) {
 	Label *label = label_create(review->rows[row]);
 	cell->padding = (EdgeInset){.left = 10, .top = 6};
 	view_add_subview(cell, &label->base);
+	view_release(&label->base);
 	return cell;
 }
 
@@ -757,11 +750,10 @@ static void SDLCALL delete_row(MenuItem *item) {
 	show_choice(item);
 }
 
-static void SDLCALL cycle_menu_appearance(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL cycle_menu_appearance(Button *button, void *context) {
+	ReviewDemo *review = context;
 	bool dark = !view_is_dark(review->root);
-	button->label.text = dark ? "外观：深色" : "外观：浅色";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, dark ? "外观：深色" : "外观：浅色");
 	*review->layout_dirty = true;
 	animation_begin(review->root, ANIMATION_EASE_IN_OUT(0.3f));
 	review->root->appearance = dark ? APPEARANCE_DARK : APPEARANCE_LIGHT;
@@ -822,8 +814,7 @@ static void create_menus(ReviewDemo *review) {
 	for (int i = 0; i < 2; i++) {
 		Button *button = &review->buttons[review->button_count++];
 		button_init(button, pops[i]);
-		button->on_click = pop_up_below;
-		button->userdata = review;
+		button_set_action(button, pop_up_below, review, NULL);
 		place(review, &review->stage, &button->base, 230, 210 + (float)i * 40);
 	}
 	View *corner = add_box(review, (SDL_FRect){230, 300, 210, 76}, 14, COLOR_FILL);
@@ -926,9 +917,9 @@ typedef struct Tile {
 static Tile *create_tile(void) {
 	Tile *tile = SDL_calloc(1, sizeof *tile);
 	view_init(&tile->base);
-	tile->base.allocated = true;
+	view_manage_allocation(&tile->base);
 	tile->base.alignment_x = tile->base.alignment_y = 0.5f;
-	label_init(&tile->label, tile->text);
+	label_init(&tile->label, NULL);
 	tile->label.max_lines = 1;
 	view_add_subview(&tile->base, &tile->label.base);
 	return tile;
@@ -972,6 +963,7 @@ static View *SDLCALL create_grid_cell(GridView *grid, GridPath path) {
 	tile->base.background = background_color(tag ? COLOR_FILL : get_tile_color(index + path.section * 3));
 	if (tag) SDL_strlcpy(tile->text, tag_names[path.item], sizeof tile->text);
 	else SDL_snprintf(tile->text, sizeof tile->text, "%d", index + 1);
+	label_set_text(&tile->label, tile->text);
 	return &tile->base;
 }
 
@@ -985,7 +977,7 @@ static View *SDLCALL create_grid_header(GridView *grid, int section) {
 		label_set_font(&tile->label, 14, FONT_WEIGHT_BOLD);
 		tile->label.text_color = COLOR_LABEL;
 	}
-	tile->label.text = names[section];
+	label_set_text(&tile->label, names[section]);
 	tile->base.padding.left = section == GRID_MOSAIC ? 3 : 0; // 这个分区的边距少 3，由每一格自己留出
 	return &tile->base;
 }
@@ -1020,11 +1012,10 @@ static const GridSection *SDLCALL get_grid_layout(GridView *grid, int section, S
 	return &sections[section == GRID_ALL && ((ReviewDemo *)grid->userdata)->changed ? GRID_ALL + 1 : section];
 }
 
-static void SDLCALL switch_grid_layout(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL switch_grid_layout(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->changed = !review->changed;
-	button->label.text = review->changed ? "布局：一列" : "布局：五列";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->changed ? "布局：一列" : "布局：五列");
 	*review->layout_dirty = true;
 	animation_begin(&review->grid.base, ANIMATION_SMOOTH);
 	grid_view_invalidate_layout(&review->grid);
@@ -1037,8 +1028,9 @@ static int get_grid_position(const ReviewDemo *review) {
 	return path.section == GRID_ALL ? path.item : 0;
 }
 
-static void SDLCALL insert_grid_item(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL insert_grid_item(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	int item = get_grid_position(review);
 	if (review->color_count == MAX_GRID_ITEMS) return;
 	SDL_memmove(&review->colors[item + 1], &review->colors[item], (size_t)(review->color_count - item) * sizeof *review->colors);
@@ -1049,8 +1041,9 @@ static void SDLCALL insert_grid_item(Button *button) {
 	animation_end();
 }
 
-static void SDLCALL remove_grid_item(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL remove_grid_item(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	int item = get_grid_position(review);
 	if (item >= review->color_count) return;
 	SDL_memmove(&review->colors[item], &review->colors[item + 1], (size_t)(--review->color_count - item) * sizeof *review->colors);
@@ -1098,14 +1091,14 @@ static const Gradient *get_mask(int index, int step) {
 
 static void show_masks(ReviewDemo *review) {
 	static char *const titles[] = {"遮罩：没有", "遮罩：开", "遮罩：反向"};
-	review->controls[0].label.text = titles[review->step];
-	view_set_needs_layout(&review->controls[0].base);
+	button_set_title(&review->controls[0], titles[review->step]);
 	for (int i = 0; i < MASK_COUNT - 1; i++) review->boxes[i].mask_gradient = get_mask(i, review->step);
 	review->images[0].base.mask_gradient = get_mask(MASK_COUNT - 1, review->step);
 }
 
-static void SDLCALL cycle_masks(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL cycle_masks(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
 	review->step = (review->step + 1) % 3;
 	show_masks(review);
@@ -1113,14 +1106,13 @@ static void SDLCALL cycle_masks(Button *button) {
 	animation_end();
 }
 
-static void SDLCALL cycle_edge_fade(Button *button) {
+static void SDLCALL cycle_edge_fade(Button *button, void *context) {
 	static const float lengths[] = {32, 80, 0};
 	static char *const titles[] = {"边缘淡出：32", "边缘淡出：80", "边缘淡出：关"};
-	ReviewDemo *review = button->userdata;
+	ReviewDemo *review = context;
 	review->clicks = (review->clicks + 1) % 3;
 	review->table.scroll.edge_fade = review->scroll.edge_fade = lengths[review->clicks];
-	button->label.text = titles[review->clicks];
-	view_set_needs_layout(&button->base);
+	button_set_title(button, titles[review->clicks]);
 	*review->layout_dirty = true;
 }
 
@@ -1147,6 +1139,7 @@ static View *SDLCALL create_fade_row(TableView *table, int row) {
 		tile->label.text_color = COLOR_LABEL;
 	}
 	SDL_snprintf(tile->text, sizeof tile->text, header ? "标题 %d" : "第 %d 行", header ? (row - FADE_PLAIN_ROWS) / 10 + 1 : row + 1);
+	label_set_text(&tile->label, tile->text);
 	return &tile->base;
 }
 
@@ -1200,7 +1193,7 @@ static void create_mask(ReviewDemo *review) {
 	review->step = 1;
 	show_masks(review);
 	review->clicks = 2; // 从第一种长度开始
-	cycle_edge_fade(&review->controls[1]);
+	button_perform_click(&review->controls[1]);
 }
 
 // MARK: ---15 滤镜---
@@ -1216,21 +1209,22 @@ static void show_card_filter(ReviewDemo *review) {
 	const FilterList filters[] = {{NULL, 0}, {NULL, 0}, FILTERS(dimmed_filters), FILTERS(mixed_filters)};
 	review->boxes[0].content_filters = filters[review->step];
 	review->boxes[0].blur_radius = review->step == 1 ? 8 : 0;
-	review->controls[0].label.text = titles[review->step];
-	view_set_needs_layout(&review->controls[0].base);
+	button_set_title(&review->controls[0], titles[review->step]);
 	*review->layout_dirty = true;
 }
 
-static void SDLCALL cycle_card_filter(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL cycle_card_filter(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.6f));
 	review->step = (review->step + 1) % 4;
 	show_card_filter(review);
 	animation_end();
 }
 
-static void SDLCALL count_card_click(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL count_card_click(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	SDL_snprintf(review->info_text, sizeof review->info_text, "点击了 %d 次", ++review->clicks);
 	update_info(review);
 }
@@ -1249,8 +1243,7 @@ static void create_filter(ReviewDemo *review) {
 	fill_sample(review, card, "整张卡片一起处理 🌈", 26);
 	Button *button = &review->buttons[review->button_count++];
 	button_init(button, "模糊时也能点");
-	button->on_click = count_card_click;
-	button->userdata = review;
+	button_set_action(button, count_card_click, review, NULL);
 	view_add_subview(card, &button->base);
 
 	static char *const names[] = {"模糊", "亮度", "对比度", "饱和度", "变灰", "色相", "反色", "染色"};
@@ -1294,8 +1287,9 @@ static void SDLCALL tilt_card(GestureRecognizer *hover) {
 	animation_end();
 }
 
-static void SDLCALL turn_anchors(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL turn_anchors(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	review->step = !review->step;
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
 	for (int i = 0; i < 3; i++) review->boxes[ANCHOR_BOX + i].transform.rotation = review->step ? 30 : 0;
@@ -1304,16 +1298,15 @@ static void SDLCALL turn_anchors(Button *button) {
 	animation_end();
 }
 
-static void SDLCALL cycle_perspective(Button *button) {
+static void SDLCALL cycle_perspective(Button *button, void *context) {
 	static const float distances[] = {600, 250, 0};
 	static char *const titles[] = {"透视：600", "透视：250", "透视：没有"};
-	ReviewDemo *review = button->userdata;
+	ReviewDemo *review = context;
 	review->clicks = (review->clicks + 1) % 3;
 	animation_begin(&review->stage, ANIMATION_SMOOTH);
 	for (int i = FLIP_FRONT; i <= TILT_CARD; i++) review->boxes[i].transform.perspective = distances[review->clicks];
 	animation_end();
-	button->label.text = titles[review->clicks];
-	view_set_needs_layout(&button->base);
+	button_set_title(button, titles[review->clicks]);
 	*review->layout_dirty = true;
 }
 
@@ -1350,7 +1343,7 @@ static void create_transform(ReviewDemo *review) {
 	add_control(review, "", cycle_perspective);
 	add_control(review, "慢放：关", toggle_slow);
 	review->clicks = 2; // 从第一种距离开始
-	cycle_perspective(&review->controls[1]);
+	button_perform_click(&review->controls[1]);
 }
 
 // MARK: ---17 圆角---
@@ -1401,20 +1394,21 @@ static void show_corner(ReviewDemo *review) {
 		review->shapes[i].base.hidden = review->step == i + 1;
 	}
 	static char *const lines[] = {"曲线：都显示", "曲线：只看圆弧", "曲线：只看系统"};
-	review->controls[0].label.text = review->changed ? "半径：1500" : "半径：180";
-	review->controls[1].label.text = lines[review->step];
-	for (int i = 0; i < 2; i++) view_set_needs_layout(&review->controls[i].base);
+	button_set_title(&review->controls[0], review->changed ? "半径：1500" : "半径：180");
+	button_set_title(&review->controls[1], lines[review->step]);
 	request_layout(review);
 }
 
-static void SDLCALL zoom_corner(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL zoom_corner(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	review->changed = !review->changed;
 	show_corner(review);
 }
 
-static void SDLCALL cycle_corner_lines(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL cycle_corner_lines(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	review->step = (review->step + 1) % 3;
 	show_corner(review);
 }
@@ -1500,11 +1494,10 @@ static void show_headroom(ReviewDemo *review) {
 	update_info(review);
 }
 
-static void SDLCALL switch_gamut(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL switch_gamut(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->changed = !review->changed;
-	button->label.text = review->changed ? "底色：sRGB" : "底色：P3";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->changed ? "底色：sRGB" : "底色：P3");
 	*review->layout_dirty = true;
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
 	for (int i = 0; i < WIDE_COUNT; i++) review->boxes[i].background = background_color(get_pure_color(i, !review->changed));
@@ -1584,13 +1577,14 @@ static void take_photo(ReviewDemo *review) {
 	show_photo(review, 0, surface);
 }
 
-static void SDLCALL click_photo(Button *button) {
-	take_photo(button->userdata);
+static void SDLCALL click_photo(Button *button, void *context) {
+	take_photo(context);
 	view_set_needs_display(&button->base);
 }
 
-static void SDLCALL move_ball(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL move_ball(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	View *ball = &review->boxes[1];
 	review->changed = !review->changed;
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(1.5f));
@@ -1599,8 +1593,9 @@ static void SDLCALL move_ball(Button *button) {
 }
 
 // 放在程序旁边，也就是 build 目录中。
-static void SDLCALL save_photo(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL save_photo(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	View *card = &review->boxes[0];
 	const float margin = 24; // 包括阴影
 	SDL_FRect rect = {card->x - margin, card->y - margin, card->width + margin * 2, card->height + margin * 2};
@@ -1680,18 +1675,18 @@ static void show_desktop_state(ReviewDemo *review) {
 	update_info(review);
 }
 
-static void SDLCALL switch_desktop_appearance(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL switch_desktop_appearance(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->dark = !review->dark;
-	button->label.text = review->dark ? "外观：深色" : "外观：浅色";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->dark ? "外观：深色" : "外观：浅色");
 	*review->layout_dirty = true;
 	review->root->appearance = review->dark ? APPEARANCE_DARK : APPEARANCE_LIGHT;
 	show_desktop_state(review);
 }
 
-static void SDLCALL move_desktop_panel(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL move_desktop_panel(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	View *panel = &review->boxes[1];
 	review->changed = !review->changed;
 	animation_begin(&review->stage, ANIMATION_SPRING(0.6f, 0.2f));
@@ -1699,11 +1694,11 @@ static void SDLCALL move_desktop_panel(Button *button) {
 	animation_end();
 }
 
-static void SDLCALL fade_desktop_panel(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL fade_desktop_panel(Button *button, void *context) {
+	ReviewDemo *review = context;
 	View *panel = &review->boxes[1];
 	review->translucent = !review->translucent;
-	button->label.text = review->translucent ? "淡入" : "淡出";
+	button_set_title(button, review->translucent ? "淡入" : "淡出");
 	animation_begin(&review->stage, ANIMATION_EASE_IN_OUT(0.8f));
 	panel->opacity = review->translucent ? 0 : 1;
 	animation_end();
@@ -1822,7 +1817,7 @@ static void SDLCALL drop_row_exited(View *view, const DraggingInfo *info) {
 
 static bool SDLCALL drop_row_perform(View *view, const DraggingInfo *info) {
 	char place[32];
-	SDL_snprintf(place, sizeof place, "%s", TO_VIEW(view->first_child, Label)->text);
+	SDL_snprintf(place, sizeof place, "%s", label_get_text(TO_VIEW(view->first_child, Label)));
 	describe_drop(info, place);
 	return true;
 }
@@ -1916,7 +1911,7 @@ static View *SDLCALL get_task_cell(TableView *table, int row) {
 		label->base.alignment_y = 0.5f;
 		if (group) label->base.background = background_color(COLOR_WINDOW_BACKGROUND);
 	}
-	label->text = (char *)get_task_name(tasks[row]);
+	label_set_text(label, get_task_name(tasks[row]));
 	return &label->base;
 }
 
@@ -1964,7 +1959,7 @@ static View *SDLCALL get_tile_cell(GridView *grid, GridPath path) {
 	static char names[TILE_COUNT][4];
 	int tile = tiles[path.section].items[path.item];
 	SDL_snprintf(names[tile], sizeof names[tile], "%d", tile + 1);
-	label->text = names[tile];
+	label_set_text(label, names[tile]);
 	float hue = (float)tile / TILE_COUNT * 2 * SDL_PI_F;
 	label->base.background = background_color((SDL_Color){
 		(Uint8)(130 + 100 * SDL_cosf(hue)), (Uint8)(130 + 100 * SDL_cosf(hue - 2.1f)), (Uint8)(130 + 100 * SDL_cosf(hue + 2.1f)), 255
@@ -1980,7 +1975,7 @@ static View *SDLCALL get_tile_header(GridView *grid, int section) {
 		label->text_color = COLOR_SECONDARY_LABEL;
 		label->base.alignment_y = 0.5f;
 	}
-	label->text = section ? "收藏" : "全部";
+	label_set_text(label, section ? "收藏" : "全部");
 	return &label->base;
 }
 
@@ -2091,8 +2086,9 @@ static void SDLCALL move_photo(GestureRecognizer *pan) {
 	transform->translation = (SDL_FPoint){photo_start.translation.x + pan->translation.x, photo_start.translation.y + pan->translation.y};
 }
 
-static void SDLCALL reset_photo(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL reset_photo(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	animation_begin(&review->stage, ANIMATION_SPRING(0.4f, 0.15f));
 	review->boxes[1].transform = TRANSFORM_IDENTITY;
 	animation_end();
@@ -2163,8 +2159,9 @@ static void SDLCALL tap_place(GestureRecognizer *tap) {
 	update_info(current);
 }
 
-static void SDLCALL show_whole_map(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL show_whole_map(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	const View *map = &review->boxes[0];
 	scroll_view_magnify_to_fit(&review->scroll, (SDL_FRect){map->x, map->y, map->width, map->height}, true);
 }
@@ -2179,12 +2176,14 @@ static void magnify_map(ReviewDemo *review, float magnification) {
 	}, true);
 }
 
-static void SDLCALL show_actual_size(Button *button) {
-	magnify_map(button->userdata, 1);
+static void SDLCALL show_actual_size(Button *button, void *context) {
+	(void)button;
+	magnify_map(context, 1);
 }
 
-static void SDLCALL show_triple_size(Button *button) {
-	magnify_map(button->userdata, 3);
+static void SDLCALL show_triple_size(Button *button, void *context) {
+	(void)button;
+	magnify_map(context, 3);
 }
 
 static void create_zoom(ReviewDemo *review) {
@@ -2244,7 +2243,7 @@ static void update_squares(ReviewDemo *review) {
 
 static void finish_command(MenuItem *item) {
 	ReviewDemo *review = current;
-	SDL_snprintf(review->info_text, sizeof review->info_text, "第 %d 次：%s", ++review->clicks, item->title);
+	SDL_snprintf(review->info_text, sizeof review->info_text, "第 %d 次：%s", ++review->clicks, menu_item_get_title(item));
 	update_info(review);
 	update_squares(review);
 }
@@ -2276,11 +2275,10 @@ static void SDLCALL update_square_menu(Menu *menu) {
 		item->enabled = item->action == create_square ? !squares.locked && squares.count < SQUARE_COUNT : squares.count > 0;
 }
 
-static void SDLCALL toggle_locked(Button *button) {
+static void SDLCALL toggle_locked(Button *button, void *context) {
 	squares.locked = !squares.locked;
-	button->label.text = squares.locked ? "“新建”：已关闭" : "“新建”：可用";
-	view_set_needs_layout(&button->base);
-	request_layout(button->userdata);
+	button_set_title(button, squares.locked ? "“新建”：已关闭" : "“新建”：可用");
+	request_layout(context);
 }
 
 static void create_shortcuts(ReviewDemo *review) {
@@ -2325,8 +2323,7 @@ static void create_shortcuts(ReviewDemo *review) {
 	add_field(review, 0, 0, 240, "点这里打字");
 	Button *button = &review->buttons[review->button_count++];
 	button_init(button, "弹出主菜单");
-	button->on_click = pop_up_below;
-	button->userdata = review;
+	button_set_action(button, pop_up_below, review, NULL);
 	place(review, &review->stage, &button->base, 230, 240);
 	SDL_strlcpy(review->info_text, "还没有按快捷键", sizeof review->info_text);
 	add_info(review, 0, 392);
@@ -2336,7 +2333,7 @@ static void create_shortcuts(ReviewDemo *review) {
 // MARK: ---菜单栏---
 static void SDLCALL show_command(MenuItem *item) {
 	ReviewDemo *review = current;
-	SDL_snprintf(review->info_text, sizeof review->info_text, "第 %d 次：%s", ++review->clicks, item->title);
+	SDL_snprintf(review->info_text, sizeof review->info_text, "第 %d 次：%s", ++review->clicks, menu_item_get_title(item));
 	update_info(review);
 }
 
@@ -2362,15 +2359,14 @@ static void SDLCALL update_color_menu(Menu *menu) {
 }
 
 static void SDLCALL update_example_menu(Menu *menu) {
-	menu->first_item->title = current->boxes[1].hidden ? "显示方块" : "隐藏方块";
+	menu_item_set_title(menu->first_item, current->boxes[1].hidden ? "显示方块" : "隐藏方块");
 }
 
-static void SDLCALL toggle_menu_bar(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL toggle_menu_bar(Button *button, void *context) {
+	ReviewDemo *review = context;
 	bool shown = menu_get_main_menu();
 	menu_set_main_menu(shown ? NULL : review->menus[0]);
-	button->label.text = shown ? "主菜单：已移除" : "主菜单：显示";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, shown ? "主菜单：已移除" : "主菜单：显示");
 	request_layout(review);
 }
 
@@ -2407,8 +2403,7 @@ static void create_menu_bar(ReviewDemo *review) {
 
 	Button *button = &review->buttons[review->button_count++];
 	button_init(button, "在窗口里弹出");
-	button->on_click = pop_up_below;
-	button->userdata = review;
+	button_set_action(button, pop_up_below, review, NULL);
 	place(review, &review->stage, &button->base, 0, 190);
 	add_caption(review, "Linux 没有菜单栏，用这种方式", 130, 196);
 	SDL_strlcpy(review->info_text, "还没有选择", sizeof review->info_text);
@@ -2433,7 +2428,7 @@ static View *SDLCALL create_fruit(TableView *table, int row) {
 		label->base.alignment_y = 0.5f;
 		label->base.padding = (EdgeInset){.left = 10};
 	}
-	label->text = fruits.names[row];
+	label_set_text(label, fruits.names[row]);
 	label->text_color = fruits.starred[row] ? (SDL_Color){255, 149, 0, 255} : COLOR_LABEL;
 	return &label->base;
 }
@@ -2451,7 +2446,7 @@ static CommandState SDLCALL validate_fruit_command(View *view, Command command, 
 	bool all_starred = true;
 	for (int i = 0; i < fruits.count; i++) all_starred &= !table_view_is_selected(table, i) || fruits.starred[i];
 	int count = table_view_get_selected_count(table);
-	if (item && command == (Command)COMMAND_STAR) item->title = count && all_starred ? "取消星标" : "加星标";
+	if (item && command == (Command)COMMAND_STAR) menu_item_set_title(item, count && all_starred ? "取消星标" : "加星标");
 	return count ? COMMAND_ENABLED : COMMAND_DISABLED;
 }
 
@@ -2482,14 +2477,12 @@ static void SDLCALL perform_fruit_command(View *view, Command command) {
 
 // 表格响应时再改成“取消星标”。
 static void SDLCALL reset_star_title(Menu *menu) {
-	menu->last_item->title = "加星标";
+	menu_item_set_title(menu->last_item, "加星标");
 }
 
-// 工具栏的按钮，userdata 不够用，按位置区分。
-static void SDLCALL send_toolbar_command(Button *button) {
-	static const Command commands[] = {COMMAND_COPY, COMMAND_PASTE, COMMAND_SELECT_ALL, COMMAND_DELETE};
-	int index = (int)(button - current->buttons);
-	if (!view_send_command(&button->base, commands[index])) show_command_result("正在使用的控件不支持，或者没有选中内容");
+static void SDLCALL send_toolbar_command(Button *button, void *context) {
+	Command command = *(const Command *)context;
+	if (!view_send_command(&button->base, command)) show_command_result("正在使用的控件不支持，或者没有选中内容");
 }
 
 static void create_commands(ReviewDemo *review) {
@@ -2501,10 +2494,11 @@ static void create_commands(ReviewDemo *review) {
 		fruits.starred[i] = false;
 	}
 	static char *const titles[] = {"拷贝", "粘贴", "全选", "删除"};
+	static Command commands[] = {COMMAND_COPY, COMMAND_PASTE, COMMAND_SELECT_ALL, COMMAND_DELETE};
 	for (int i = 0; i < 4; i++) {
 		Button *button = &review->buttons[review->button_count++];
 		button_init(button, titles[i]);
-		button->on_click = send_toolbar_command;
+		button_set_action(button, send_toolbar_command, &commands[i], NULL);
 		place(review, &review->stage, &button->base, (float)i * 70, 0);
 	}
 	add_caption(review, "工具栏的按钮，发送给正在使用的控件", 0, 34);
@@ -2532,8 +2526,7 @@ static void create_commands(ReviewDemo *review) {
 	menu_set_main_menu(menu);
 	Button *button = &review->buttons[review->button_count++];
 	button_init(button, "弹出主菜单");
-	button->on_click = pop_up_below;
-	button->userdata = review;
+	button_set_action(button, pop_up_below, review, NULL);
 	place(review, &review->stage, &button->base, 235, 150);
 	SDL_strlcpy(review->info_text, "点一下表格或输入框，再使用命令", sizeof review->info_text);
 	add_info(review, 0, 392);
@@ -2691,7 +2684,7 @@ static void SDLCALL choose_tile(MenuItem *item) {
 
 static void show_first_mouse_title(int index) {
 	SDL_snprintf(canvas.titles[index], sizeof canvas.titles[index], index ? "第一次就响应：%d 次" : "默认：%d 次", canvas.clicks[index]);
-	view_set_needs_layout(&current->labels[index].base);
+	label_set_text(&current->labels[index], canvas.titles[index]);
 	request_layout(current);
 }
 
@@ -2820,11 +2813,11 @@ static void SDLCALL tap_twice_card(GestureRecognizer *tap) {
 	update_info(current);
 }
 
-static void SDLCALL toggle_waiting(Button *button) {
+static void SDLCALL toggle_waiting(Button *button, void *context) {
+	(void)context;
 	bool waits = !puck.single->should_require_failure_of;
 	puck.single->should_require_failure_of = waits ? wait_for_double : NULL;
-	button->label.text = waits ? "单击等待双击：开" : "单击等待双击：关";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, waits ? "单击等待双击：开" : "单击等待双击：关");
 	request_layout(current);
 }
 
@@ -2864,7 +2857,7 @@ static void add_state(const char *text) {
 		SDL_strlcat(state_history.text, state_history.lines[i % STATE_LINE_COUNT], sizeof state_history.text);
 	}
 	if (!state_history.label->base.parent) return; // 换页时，说明可能已经先销毁
-	view_set_needs_layout(&state_history.label->base);
+	label_set_text(state_history.label, state_history.text);
 	request_layout(current);
 }
 
@@ -2883,26 +2876,27 @@ static void SDLCALL card_resigned_key(View *view) {
 	add_state("窗口不再激活");
 }
 
-static void SDLCALL toggle_card(Button *button) {
+static void SDLCALL toggle_card(Button *button, void *context) {
+	(void)context;
 	View *outer = &current->boxes[0], *card = &current->boxes[1];
 	bool shown = card->parent != NULL;
-	if (shown) view_remove_subview(outer, card);
+	if (shown) view_remove_from_superview(card);
 	else view_add_subview(outer, card);
 	current->detached = shown ? card : NULL;
-	button->label.text = shown ? "放回卡片" : "移除卡片";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, shown ? "放回卡片" : "移除卡片");
 	request_layout(current);
 }
 
-static void SDLCALL toggle_outer(Button *button) {
+static void SDLCALL toggle_outer(Button *button, void *context) {
+	(void)context;
 	View *outer = &current->boxes[0];
 	outer->hidden = !outer->hidden;
-	button->label.text = outer->hidden ? "显示外层" : "隐藏外层";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, outer->hidden ? "显示外层" : "隐藏外层");
 	request_layout(current);
 }
 
-static void SDLCALL toggle_outer_appearance(Button *button) {
+static void SDLCALL toggle_outer_appearance(Button *button, void *context) {
+	(void)context;
 	View *outer = &current->boxes[0];
 	outer->appearance = view_is_dark(outer) ? APPEARANCE_LIGHT : APPEARANCE_DARK;
 	view_set_needs_display(&button->base);
@@ -3010,11 +3004,11 @@ static void SDLCALL paint_dots(GestureRecognizer *pan) {
 	if (pan->state == GESTURE_BEGAN || SDL_sqrtf(dx * dx + dy * dy) > brush_sizes[brush.size] / 3) add_dot(pan->view, pan->location);
 }
 
-static void SDLCALL switch_brush(Button *button) {
+static void SDLCALL switch_brush(Button *button, void *context) {
+	(void)context;
 	brush.size = !brush.size;
 	current->boxes[0].cursor = brush.cursors[brush.size];
-	button->label.text = brush.size ? "画笔：大" : "画笔：小";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, brush.size ? "画笔：大" : "画笔：小");
 	request_layout(current);
 }
 
@@ -3076,27 +3070,30 @@ static bool SDLCALL block_digits(const MonitoredEvent *event, void *userdata) {
 	return !digit;
 }
 
-static void SDLCALL open_panel(Button *button) {
+static void SDLCALL open_panel(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	set_panel_shown(true);
 }
 
-static void SDLCALL count_outside(Button *button) {
+static void SDLCALL count_outside(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	watching.outside++;
 	show_watching("点了外面的按钮");
 }
 
-static void SDLCALL count_inside(Button *button) {
+static void SDLCALL count_inside(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	watching.inside++;
 	show_watching("点了里面的按钮");
 }
 
-static void SDLCALL toggle_blocking(Button *button) {
+static void SDLCALL toggle_blocking(Button *button, void *context) {
+	(void)context;
 	watching.blocks = !watching.blocks;
-	button->label.text = watching.blocks ? "拦住外面的点击：开" : "拦住外面的点击：关";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, watching.blocks ? "拦住外面的点击：开" : "拦住外面的点击：关");
 	request_layout(current);
 }
 
@@ -3108,11 +3105,11 @@ static void stop_watching(void) {
 
 static void create_monitors(ReviewDemo *review) {
 	static char *const titles[] = {"打开面板", "外面的按钮", "里面的按钮"};
-	static void (SDLCALL *const actions[])(Button *button) = {open_panel, count_outside, count_inside};
+	static void (SDLCALL *const actions[])(Button *, void *) = {open_panel, count_outside, count_inside};
 	for (int i = 0; i < 3; i++) {
 		Button *button = &review->buttons[review->button_count++];
 		button_init(button, titles[i]);
-		button->on_click = actions[i];
+		button_set_action(button, actions[i], NULL, NULL);
 		if (i < 2) place(review, &review->stage, &button->base, (float)i * 110, 0);
 	}
 	add_caption(review, "这个输入框不能输入数字：", 0, 256);
@@ -3132,8 +3129,8 @@ static void create_monitors(ReviewDemo *review) {
 // MARK: ---用键盘打开右键菜单---
 static void SDLCALL report_menu_item(MenuItem *item) {
 	int row = current->table.clicked_row;
-	if (item->menu->view == &current->table.base && row >= 0) SDL_snprintf(current->info_text, sizeof current->info_text, "%s：%s", item->title, current->rows[row]);
-	else SDL_snprintf(current->info_text, sizeof current->info_text, "%s", item->title);
+	if (item->menu->view == &current->table.base && row >= 0) SDL_snprintf(current->info_text, sizeof current->info_text, "%s：%s", menu_item_get_title(item), current->rows[row]);
+	else SDL_snprintf(current->info_text, sizeof current->info_text, "%s", menu_item_get_title(item));
 	update_info(current);
 }
 
@@ -3151,6 +3148,7 @@ static View *SDLCALL create_menu_row(TableView *table, int row) {
 	cell->padding.left = 12;
 	cell->alignment_y = 0.5f;
 	view_add_subview(cell, &label->base);
+	view_release(&label->base);
 	return cell;
 }
 
@@ -3252,10 +3250,10 @@ static void replace_mouse(const SDL_Event *event) {
 	push_fingers(lifts ? SDL_EVENT_FINGER_UP : SDL_EVENT_FINGER_MOTION, point);
 }
 
-static void SDLCALL toggle_replacing(Button *button) {
+static void SDLCALL toggle_replacing(Button *button, void *context) {
+	(void)context;
 	touching.enabled = !touching.enabled;
-	button->label.text = touching.enabled ? "用鼠标当手指：开" : "用鼠标当手指：关";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, touching.enabled ? "用鼠标当手指：开" : "用鼠标当手指：关");
 	request_layout(current);
 }
 
@@ -3290,8 +3288,9 @@ static void SDLCALL report_touch_zoom(ScrollView *scroll) {
 	update_info(current);
 }
 
-static void SDLCALL report_touch_button(Button *button) {
+static void SDLCALL report_touch_button(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	SDL_snprintf(current->info_text, sizeof current->info_text, "点了按钮 %d 次", ++current->clicks);
 	update_info(current);
 }
@@ -3351,7 +3350,7 @@ static void create_touch_screen(ReviewDemo *review) {
 
 	Button *button = &review->buttons[review->button_count++];
 	button_init(button, "按钮");
-	button->on_click = report_touch_button;
+	button_set_action(button, report_touch_button, NULL, NULL);
 	place(review, &review->stage, &button->base, 0, 322);
 	add_field(review, 0, 90, 316, "轻点、双击或横着拖选文字");
 	SDL_strlcpy(review->info_text, "还没有操作", sizeof review->info_text);
@@ -3370,32 +3369,32 @@ static void SDLCALL show_windows(void) {
 	update_info(current);
 }
 
-static void SDLCALL open_window(Button *button) {
+static void SDLCALL open_window(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	window_demo_open();
 	show_windows();
 }
 
-static void SDLCALL toggle_asking(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL toggle_asking(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->changed = !review->changed;
 	window_demo_set_asks(review->changed);
-	button->label.text = review->changed ? "关闭之前先询问：开" : "关闭之前先询问：关";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->changed ? "关闭之前先询问：开" : "关闭之前先询问：关");
 	request_layout(review);
 }
 
-static void SDLCALL toggle_ending(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL toggle_ending(Button *button, void *context) {
+	ReviewDemo *review = context;
 	review->translucent = !review->translucent;
 	window_demo_set_ends_editing(review->translucent);
-	button->label.text = review->translucent ? "点空白处取消输入：开" : "点空白处取消输入：关";
-	view_set_needs_layout(&button->base);
+	button_set_title(button, review->translucent ? "点空白处取消输入：开" : "点空白处取消输入：关");
 	request_layout(review);
 }
 
-static void SDLCALL close_windows(Button *button) {
+static void SDLCALL close_windows(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	for (Window *window = window_get_first(); window; window = window_get_next(window)) window_close(window);
 	show_windows();
 }
@@ -3404,15 +3403,20 @@ static void create_windows(ReviewDemo *review) {
 	window_demo_reset(show_windows);
 	add_caption(review, "方块可以拖到任何一个窗口的框里：", 0, 0);
 	View *box = window_demo_create_box();
-	for (int i = 0; i < 4; i++) view_add_subview(box, window_demo_create_chip());
+	for (int i = 0; i < 4; i++) {
+		View *chip = window_demo_create_chip();
+		view_add_subview(box, chip);
+		view_release(chip);
+	}
 	set_size(box, STAGE_WIDTH, 60);
 	place(review, &review->stage, box, 0, 28);
+	view_release(box);
 	static char *const titles[] = {"新建窗口", "全部关闭"};
-	static void (SDLCALL *const actions[])(Button *button) = {open_window, close_windows};
+	static void (SDLCALL *const actions[])(Button *, void *) = {open_window, close_windows};
 	for (int i = 0; i < 2; i++) {
 		Button *button = &review->buttons[review->button_count++];
 		button_init(button, titles[i]);
-		button->on_click = actions[i];
+		button_set_action(button, actions[i], NULL, NULL);
 		place(review, &review->stage, &button->base, (float)i * 100, 112);
 	}
 	add_control(review, "关闭之前先询问：关", toggle_asking);
@@ -3523,25 +3527,27 @@ static void show_page(ReviewDemo *review, int page) {
 	review->info = NULL;
 	review->dark = review->changed = review->translucent = review->slow = false;
 	review->clicks = review->step = 0;
-	for (int i = 0; i < MAX_CONTROLS; i++) review->controls[i].base.hidden = true;
+	for (int i = 0; i < MAX_CONTROLS; i++) view_set_hidden(button_as_view(&review->controls[i]), true);
 	review->page = (page + count) % count;
 	const ReviewPage *shown = &pages[review->page];
 	SDL_snprintf(review->title_text, sizeof review->title_text, "%d/%d  %s", review->page + 1, count, shown->title);
-	review->title.text = review->title_text;
-	review->action.text = shown->action;
-	review->expected.text = shown->expected;
+	label_set_text(&review->title, review->title_text);
+	label_set_text(&review->action, shown->action);
+	label_set_text(&review->expected, shown->expected);
 	shown->create(review);
 	view_set_needs_layout(&review->column);
 	*review->layout_dirty = true;
 }
 
-static void SDLCALL show_previous(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL show_previous(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	show_page(review, review->page - 1);
 }
 
-static void SDLCALL show_next(Button *button) {
-	ReviewDemo *review = button->userdata;
+static void SDLCALL show_next(Button *button, void *context) {
+	(void)button;
+	ReviewDemo *review = context;
 	show_page(review, review->page + 1);
 }
 
@@ -3568,11 +3574,10 @@ ReviewDemo *review_create(View *root, Renderer *renderer, const char *name, bool
 	view_add_subview(column, header);
 	button_init(&review->previous, "‹ 上一项");
 	button_init(&review->next, "下一项 ›");
-	review->previous.on_click = show_previous;
+	button_set_action(&review->previous, show_previous, review, NULL);
 	review->previous.shortcut = SDLK_LEFT;
-	review->next.on_click = show_next;
+	button_set_action(&review->next, show_next, review, NULL);
 	review->next.shortcut = SDLK_RIGHT;
-	review->previous.userdata = review->next.userdata = review;
 	view_init(box);
 	box->sizing_rule_horizontal = SIZING_RULE_GROW;
 	box->alignment_x = 0.5f;
@@ -3601,7 +3606,6 @@ ReviewDemo *review_create(View *root, Renderer *renderer, const char *name, bool
 	view_add_subview(column, footer);
 	for (int i = 0; i < MAX_CONTROLS; i++) {
 		button_init(&review->controls[i], "");
-		review->controls[i].userdata = review;
 		view_add_subview(footer, &review->controls[i].base);
 	}
 	int page = 0;

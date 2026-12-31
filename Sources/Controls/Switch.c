@@ -192,6 +192,6 @@ Switch *switch_create(void) {
 	Switch *control = calloc(1, sizeof *control);
 	if (!control) return NULL;
 	switch_init(control);
-	control->base.allocated = true;
+	view_manage_allocation(&control->base);
 	return control;
 }

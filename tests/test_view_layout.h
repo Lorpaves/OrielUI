@@ -591,11 +591,11 @@ static void test_label_draw_layout(void) {
     label.base.width = 13;
     label.base.height = 40;
     label.max_lines = 2;
-    label.text = "你好世界";
+    label_set_text(&label, "你好世界");
     view_layout(&root);
     assert(label.base.height == 40 && label.line_nums == 2);
     assert(label.lines[0].length == 3 && label.lines[1].start_index == 3);
-    label.text = "";
+    label_set_text(&label, "");
     view_layout(&root);
     assert(!label.lines && !label.line_nums && !label.text_height);
     label_deinit(&label);

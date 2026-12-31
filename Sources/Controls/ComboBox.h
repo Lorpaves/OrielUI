@@ -26,7 +26,7 @@ struct ComboBox {
 	bool completes;         // 输入时用列表中开头相同的一项补全，默认关闭。区分大小写，与 NSComboBox 相同
 	int selected_index;     // 只读，与 field.text 相同的一项，没有时为 -1
 
-	char **items; // 只读，借用的 UTF-8 字符串，用 combo_box_add_item 添加
+	char **items; // 只读，控件持有的 UTF-8 字符串，用 combo_box_add_item 添加
 	int item_count, item_capacity;
 
 	// 以下由 ComboBox 管理。
@@ -38,9 +38,10 @@ struct ComboBox {
 };
 
 ComboBox *combo_box_create(void);
+static inline View *combo_box_as_view(ComboBox *control) { return control ? &control->base : NULL; }
 bool combo_box_init(ComboBox *combo);
 void combo_box_deinit(ComboBox *combo);
-void combo_box_add_item(ComboBox *combo, char *title); // 借用的字符串
+bool combo_box_add_item(ComboBox *combo, const char *title); // 复制字符串
 void combo_box_remove_all_items(ComboBox *combo);      // 不改变输入框中的文字
 // 填入这一项，不调用 on_select。为 -1 时清空。
 void combo_box_select_index(ComboBox *combo, int index);

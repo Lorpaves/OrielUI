@@ -123,7 +123,7 @@ static void test_press_gesture(void) {
 	// 从窗口中移除时取消。
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 50, 50);
 	hold(&root, 0.3);
-	view_remove_subview(&root, &card);
+	view_remove_from_superview(&card);
 	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, 51, 50);
 	assert(calls_are("BX"));
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, 51, 50);
@@ -425,7 +425,7 @@ static void test_tap_failure(void) {
 	assert(taps_are(""));
 	single->enabled = true;
 	click_times(&root, 50, 50, 1);
-	view_remove_subview(&root, &card);
+	view_remove_from_superview(&card);
 	hold(&root, interval + 0.1);
 	assert(taps_are(""));
 	view_insert_subview_left(&root, &card, &other);

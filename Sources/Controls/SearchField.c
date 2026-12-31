@@ -163,8 +163,8 @@ static void add_recent(SearchField *search, const char *text) {
 
 static void SDLCALL choose_recent(MenuItem *item) {
 	SearchField *search = item->menu->userdata;
-	text_field_set_text(&search->field, item->title);
-	add_recent(search, item->title);
+	text_field_set_text(&search->field, menu_item_get_title(item));
+	add_recent(search, menu_item_get_title(item));
 	view_set_needs_display(&search->base);
 	if (text_field_perform(&search->field, search->field.on_change)) send_search(&search->field);
 }
@@ -355,7 +355,7 @@ bool search_field_init(SearchField *search) {
 	search->base.view_class = get_class();
 	search->base.responder = get_responder();
 	search->field.behavior = &behavior;
-	search->field.placeholder = (char *)translate("搜索", "Search");
+	text_field_set_placeholder(&search->field, translate("搜索", "Search"));
 	search_field_set_control_size(search, CONTROL_SIZE_REGULAR);
 	return true;
 }
@@ -368,6 +368,6 @@ SearchField *search_field_create(void) {
 		free(search);
 		return NULL;
 	}
-	search->base.allocated = true;
+	view_manage_allocation(&search->base);
 	return search;
 }

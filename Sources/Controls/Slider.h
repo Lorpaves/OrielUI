@@ -47,6 +47,7 @@ struct Slider {
 };
 
 Slider *slider_create(void);
+static inline View *slider_as_view(Slider *control) { return control ? &control->base : NULL; }
 void slider_init(Slider *slider);
 // 立即改变，不调用 on_change。超出范围时为最近的一端，只能停在刻度上时为最近的刻度。
 // 放在 animation_begin 和 animation_end 之间时带动画。

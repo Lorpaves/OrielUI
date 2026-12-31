@@ -1,4 +1,6 @@
 #include "Menu.h"
+#include "View/SubviewInternal.h"
+#include "ControlText.h"
 #include "MainMenu.h"
 #include "MenuSource.h"
 #include "Foundation/math.h"
@@ -44,7 +46,6 @@ typedef struct MenuRow {
 	Label title, shortcut;
 	Shape mark, arrow;
 	View line;
-	char *text; // 自己的一份，菜单淡出时菜单项可能已经销毁
 	char shortcut_text[SHORTCUT_SIZE];
 } MenuRow;
 
@@ -252,11 +253,6 @@ void menu_perform_action(MenuItem *item, View *view) {
 }
 
 // MARK: ---Row---
-static void SDLCALL deinit_row(View *view) {
-	MenuRow *row = TO_VIEW(view, MenuRow);
-	SDL_free(row->text);
-}
-
 static void set_row_colors(MenuRow *row, bool selected, bool expanded) {
 	const SDL_Color white = {255, 255, 255, 255};
 	bool active = selected && !expanded; // 子菜单中有选中的一项时，这一行只有淡淡的背景
@@ -298,21 +294,21 @@ static bool SDLCALL layout_row(View *view, LayoutStep step) {
 	return true;
 }
 
-static void add_label(MenuRow *row, Label *label, char *text) {
+static void add_label(MenuRow *row, Label *label, const char *text) {
 	label_init(label, text);
 	label_set_font(label, FONT_SIZE, FONT_WEIGHT_REGULAR);
 	label->max_lines = 1;
 	view_add_subview(&row->base, &label->base);
 }
 
-static const ViewClass row_class = {.layout_subviews = layout_row, .deinit = deinit_row};
+static const ViewClass row_class = {.layout_subviews = layout_row};
 
 static MenuRow *create_row(MenuItem *item) {
 	static Path *check, *dash, *chevron;
 	MenuRow *row = calloc(1, sizeof *row);
 	if (!row) return NULL;
 	view_init(&row->base);
-	row->base.allocated = true;
+	view_manage_allocation(&row->base);
 	row->base.view_class = &row_class;
 	row->base.corner_radius = (CornerRadii){ROW_RADIUS, ROW_RADIUS, ROW_RADIUS, ROW_RADIUS};
 	row->item = item;
@@ -324,9 +320,8 @@ static MenuRow *create_row(MenuItem *item) {
 		view_add_subview(&row->base, &row->line);
 		return row;
 	}
-	row->text = SDL_strdup(item->title ? item->title : "");
 	menu_write_shortcut(item, row->shortcut_text, sizeof row->shortcut_text);
-	add_label(row, &row->title, row->text);
+	add_label(row, &row->title, menu_item_get_title(item));
 	add_label(row, &row->shortcut, row->shortcut_text);
 	init_icon(&row->mark, item->state == MENU_ITEM_MIXED ? &dash : &check, item->state == MENU_ITEM_MIXED ? "M2 6H10" : "M2 6.8L4.8 10L10 2", 11);
 	init_icon(&row->arrow, &chevron, "M4 1.8L8.2 6L4 10.2", 11);
@@ -476,7 +471,7 @@ static MenuPanel *create_panel(Menu *menu, View *view, bool is_context) {
 	int count = 0;
 	for (MenuItem *item = menu->first_item; item; item = item->next) count++;
 	view_init(&panel->base);
-	panel->base.allocated = true;
+	view_manage_allocation(&panel->base);
 	panel->base.view_class = &panel_class;
 	panel->base.corner_radius = (CornerRadii){CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS};
 	panel->base.background = background_material(material_get_dynamic(MATERIAL_MENU));
@@ -785,7 +780,8 @@ static bool SDLCALL press_began(View *view, const KeyPress *press) {
 		for (int i = 0, row = panel->selected; i < panel->count; i++) {
 			row = find_selectable(panel, row, 1);
 			if (row < 0) break;
-			if (SDL_tolower((unsigned char)panel->rows[row]->text[0]) != (int)key) continue;
+			const char *title = label_get_text(&panel->rows[row]->title);
+			if (!title || SDL_tolower((unsigned char)title[0]) != (int)key) continue;
 			select_with_key(window, row);
 			break;
 		}
@@ -903,7 +899,7 @@ static void present(Menu *menu, const MenuItem *item, View *view, SDL_FPoint poi
 	};
 	View *base = &window->base;
 	view_init(base);
-	base->allocated = true;
+	view_manage_allocation(base);
 	base->floating = true;
 	base->appearance = view_is_dark(view) ? APPEARANCE_DARK : APPEARANCE_LIGHT;
 	base->view_class = &window_class;
@@ -961,6 +957,7 @@ void menu_remove_all_items(Menu *menu) {
 		menu->first_item = item->next;
 		if (chosen == item) chosen = NULL;
 		menu_destroy(item->submenu);
+		SDL_free(item->title_storage);
 		free(item);
 	}
 	menu->last_item = NULL;
@@ -975,19 +972,27 @@ void menu_destroy(Menu *menu) {
 	free(menu);
 }
 
-MenuItem *menu_add_item(Menu *menu, char *title, void (SDLCALL *action)(MenuItem *item), SDL_Keycode key_equivalent) {
+bool menu_item_set_title(MenuItem *item, const char *title) {
+	return item && control_copy_text(&item->title_storage, title);
+}
+
+MenuItem *menu_add_item(Menu *menu, const char *title, void (SDLCALL *action)(MenuItem *item), SDL_Keycode key_equivalent) {
 	MenuItem *item = calloc(1, sizeof *item);
 	if (!item) return NULL;
 	*item = (MenuItem){
-		.title = title, .action = action, .key_equivalent = key_equivalent, .key_equivalent_modifiers = COMMAND_MOD, .enabled = true, .menu = menu
+		.action = action, .key_equivalent = key_equivalent, .key_equivalent_modifiers = COMMAND_MOD, .enabled = true, .menu = menu
 	};
+	if (!menu_item_set_title(item, title)) {
+		free(item);
+		return NULL;
+	}
 	if (menu->last_item) menu->last_item->next = item;
 	else menu->first_item = item;
 	menu->last_item = item;
 	return item;
 }
 
-MenuItem *menu_add_command(Menu *menu, char *title, Command command, SDL_Keycode key_equivalent) {
+MenuItem *menu_add_command(Menu *menu, const char *title, Command command, SDL_Keycode key_equivalent) {
 	MenuItem *item = menu_add_item(menu, title, NULL, key_equivalent);
 	if (item) item->command = command;
 	return item;

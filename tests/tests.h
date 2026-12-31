@@ -51,6 +51,8 @@ void test(){
 	test_view_align();
 	test_view_layout();
 	test_view_tree();
+	test_view_references();
+	test_view_properties();
 	test_incremental_layout();
 	test_incremental_layout_random();
 	test_draw_culling();
@@ -245,6 +247,8 @@ void test(){
 	test_window_end_editing();
 	test_application_run();
 	test_control_colors();
+	test_control_text();
+	test_button_action();
 	test_check_box();
 	test_check_box_draw();
 	test_toggle_pixels();
@@ -270,6 +274,7 @@ void test(){
 	test_stepper();
 	test_stepper_destroy();
 	test_stepper_draw();
+	test_owned_control_strings();
 	test_field_symbols();
 	test_text_field_sizes();
 	test_secure_text_field();

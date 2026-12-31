@@ -87,7 +87,7 @@ typedef enum TextAttachmentAlignment {
 //	}, (TextStyle){0});
 typedef struct TextAttachment TextAttachment;
 struct TextAttachment {
-	// 布局时成为 AttributedLabel 的子视图，点击、键盘焦点和动画都与普通视图相同，并随它一起由 view_destroy 释放。
+	// 文字只借用 view。布局后 AttributedLabel 像普通父视图一样持有它；首次布局前必须由调用者保活。
 	// 大小由视图自己决定：SIZING_RULE_GROW 占满一行，超出一行时缩小到最小宽度为止。
 	// 同一个视图只能使用一次。单独释放它之前，先用 attributed_text_remove 从文字中去掉。
 	View *view;

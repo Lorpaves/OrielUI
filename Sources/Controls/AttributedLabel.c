@@ -92,7 +92,7 @@ static void update_subviews(AttributedLabel *label) {
 	const TextStyleRun *runs = get_style_runs(label, &count);
 	for (View *child = view->first_child, *next; child; child = next) {
 		next = child->next_sibling;
-		if (find_placement(label, child) && !is_listed(runs, count, child)) view_remove_subview(view, child);
+		if (find_placement(label, child) && !is_listed(runs, count, child)) view_remove_from_superview(child);
 	}
 	for (int i = 0; i < count; i++) views += runs[i].attachment.view != NULL;
 	AttachmentPlacement *placements = views ? SDL_calloc((size_t)views, sizeof *placements) : NULL;
@@ -361,6 +361,6 @@ AttributedLabel *attributed_label_create(AttributedText *text) {
 	AttributedLabel *label = calloc(1, sizeof *label);
 	if (!label) return NULL;
 	attributed_label_init(label, text);
-	label->base.allocated = true;
+	view_manage_allocation(&label->base);
 	return label;
 }

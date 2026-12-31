@@ -23,7 +23,7 @@ typedef enum MenuItemState {
 } MenuItemState;
 
 struct MenuItem {
-	char *title; // 借用的 UTF-8 字符串
+	char *title_storage; // 由 menu_item_set_title 管理
 	void (SDLCALL *action)(MenuItem *item); // 菜单关闭之后调用，里面可以增删视图，也可以销毁菜单
 	// 没有 action 时，发送给正在使用的控件，如 COMMAND_COPY，与 target 为 nil 的 NSMenuItem 相同。右键菜单从点击的视图开始找，其他的从第一响应者开始。
 	// enabled 会自动更新，没有控件响应时关闭，见 ViewResponder 的 validate_command。
@@ -59,13 +59,15 @@ struct Menu {
 
 Menu *menu_create(void);
 void menu_destroy(Menu *menu); // 不能在 needs_update 中调用
-// title 为借用的字符串。返回的指针在菜单销毁或移除之前有效。
-MenuItem *menu_add_item(Menu *menu, char *title, void (SDLCALL *action)(MenuItem *item), SDL_Keycode key_equivalent);
-MenuItem *menu_add_command(Menu *menu, char *title, Command command, SDL_Keycode key_equivalent);
+// 复制 title 的 UTF-8 字符串。返回的项在菜单销毁或移除之前有效。
+MenuItem *menu_add_item(Menu *menu, const char *title, void (SDLCALL *action)(MenuItem *item), SDL_Keycode key_equivalent);
+MenuItem *menu_add_command(Menu *menu, const char *title, Command command, SDL_Keycode key_equivalent);
 MenuItem *menu_add_separator(Menu *menu);
+bool menu_item_set_title(MenuItem *item, const char *title);
+static inline const char *menu_item_get_title(const MenuItem *item) { return item ? item->title_storage : NULL; }
 void menu_remove_all_items(Menu *menu);
 
-// 在 view 上弹出，point 为菜单左上角，与 view 的 x、y 使用同一坐标。之后需要重新 view_draw，在按钮的 on_click 中调用时会自动绘制。
+// 在 view 上弹出，point 为菜单左上角，与 view 的 x、y 使用同一坐标。之后需要重新 view_draw，在按钮的动作中调用时会自动绘制。
 //
 //	menu_pop_up(menu, &button->base, (SDL_FPoint){button->base.x, button->base.y + button->base.height + 4});
 void menu_pop_up(Menu *menu, View *view, SDL_FPoint point);

@@ -202,8 +202,7 @@ static void test_event_monitor(void) {
 	int clicks = 0, swallowed = 0;
 	init_box(&root, 300, 200);
 	button_init(&button, "OK");
-	button.on_click = count_click;
-	button.userdata = &clicks;
+	button_set_action(&button, count_click, &clicks, NULL);
 	view_add_subview(&root, &button.base);
 	text_field_init(&field, "");
 	view_add_subview(&root, &field.base);

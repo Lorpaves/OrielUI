@@ -1,6 +1,80 @@
 #pragma once
 #include "test_effect.h"
 
+// MARK: ---所有权---
+static int released_views;
+static void SDLCALL count_view_release(View *view) {
+	(void)view;
+	released_views++;
+}
+
+static void SDLCALL count_context_release(void *context) {
+	++*(int *)context;
+}
+
+static void test_view_references(void) {
+	const ViewClass counted = {.deinit = count_view_release};
+	View root;
+	view_init(&root);
+	assert(!view_retain(&root)); // 栈上的视图不能外借所有权
+	view_release(&root);
+	View *child = view_create(), *leaf = view_create();
+	child->view_class = leaf->view_class = &counted;
+	released_views = 0;
+	int first = 0, second = 0;
+	view_set_context(child, &first, count_context_release);
+	view_set_context(child, &second, count_context_release);
+	assert(first == 1 && !second);
+	view_add_subview(child, leaf);
+	view_add_subview(&root, child);
+	View *held = view_retain(child);
+	view_release(child);
+	view_release(leaf);
+	assert(held == child && leaf->parent == child);
+	view_destroy(&root);
+	assert(!released_views && !held->parent && held->first_child == leaf);
+	assert(!second && view_get_context(held) == &second);
+	view_init(&root);
+	view_add_subview(&root, held);
+	view_add_subview(leaf, &root); // 拒绝祖先环
+	assert(!view_get_superview(&root) && view_get_first_subview(&root) == held);
+	View other;
+	view_init(&other);
+	view_add_subview(&other, held);
+	assert(!view_get_first_subview(&root) && view_get_superview(held) == &other);
+	view_remove_from_superview(held);
+	assert(!view_get_superview(held) && !second && !released_views);
+	view_destroy(&other);
+	view_add_subview(&root, held);
+	view_release(held); // 只留下新的父视图持有的引用
+	view_destroy(&root);
+	assert(released_views == 2 && first == 1 && second == 1);
+	printf("PASS: %s\n", __func__);
+}
+
+static void test_view_properties(void) {
+	View root, child;
+	view_init(&root);
+	view_init(&child);
+	view_add_subview(&root, &child);
+	view_layout(&root);
+	view_set_padding(&child, (EdgeInset){.left = 5});
+	assert(view_get_padding(&child).left == 5 && view_layout_if_needed(&root));
+	view_set_spacing(&root, 4);
+	view_set_axis(&root, AXIS_HORIZONTAL);
+	assert(view_get_axis(&root) == AXIS_HORIZONTAL && view_get_spacing(&root) == 4 && view_layout_if_needed(&root));
+	view_set_hidden(&child, true);
+	assert(view_get_hidden(&child) && view_layout_if_needed(&root));
+	view_take_needs_display(&root);
+	view_set_opacity(&child, 0.5f);
+	assert(view_get_opacity(&child) == 0.5f && view_take_needs_display(&root));
+	view_set_corner_radii(&child, (CornerRadii){.top_left = 3});
+	assert(view_get_corner_radii(&child).top_left == 3 && view_take_needs_display(&root));
+	assert(!view_layout_if_needed(&root));
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
+}
+
 // MARK: ---ViewClass---
 static int class_calls;
 
@@ -63,7 +137,7 @@ static void test_fixed_height_wraps(void) {
 	init_box(&root, 200, 300);
 	Label label;
 	label_init(&label, "这一段文字很长，需要按照最终的宽度换成好几行才能完整地显示出来");
-	AttributedText *text = attributed_text_create(label.text);
+	AttributedText *text = attributed_text_create(label_get_text(&label));
 	AttributedLabel rich;
 	attributed_label_init(&rich, text);
 	View *views[] = {&label.base, &rich.base};
@@ -154,6 +228,7 @@ static void test_scroll_wheel(void) {
 	inner->width = inner->height = 50;
 	inner->responder = &logs;
 	view_add_subview(&boxes[0], inner);
+	view_release(inner);
 	view_layout(&root);
 
 	SDL_zero(wheel_log);
@@ -181,7 +256,7 @@ static void test_scroll_wheel(void) {
 	assert(send_scroll(&root, SCROLL_PHASE_CHANGED, 10, 5));
 	view_cancel_scroll(inner);
 	assert(!send_scroll(&root, SCROLL_PHASE_MOMENTUM, 10, 5) && send_scroll(&root, SCROLL_PHASE_CHANGED, 150, 5));
-	view_remove_subview(&root, &boxes[1]);
+	view_remove_from_superview(&boxes[1]);
 	assert(!send_scroll(&root, SCROLL_PHASE_MOMENTUM, 150, 5));
 	wheel_log.handles = false;
 	wheel_log.destroys = true;

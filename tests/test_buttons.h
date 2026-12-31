@@ -17,6 +17,48 @@ static View *create_block(void) {
 	return &shape->base;
 }
 
+static void test_control_text(void) {
+	// 构造和后续赋值都复制字符串，传入的缓冲区可立即复用。
+	char text[] = "A标题";
+	Button local;
+	bool initialized = button_init(&local, text);
+	text[0] = 'Z';
+	assert(initialized && SDL_strcmp(button_get_title(&local), "A标题") == 0);
+	button_deinit(&local);
+	text[0] = 'A';
+
+	// 从空文字开始，复制后可以修改原来的缓冲区，也可以用现有文字的一部分替换。
+	Label *label = label_create(NULL);
+	View *view = label_as_view(label);
+	assert(view == &label->base && !label_get_text(label));
+	view_layout(view);
+	bool ok = label_set_text(label, text);
+	text[0] = 'B';
+	assert(ok && SDL_strcmp(label_get_text(label), "A标题") == 0 && view_layout_if_needed(view) && view->width > 0);
+	ok = label_set_text(label, label_get_text(label) + 1);
+	assert(ok && SDL_strcmp(label_get_text(label), "标题") == 0);
+	ok = label_set_text(label, NULL);
+	assert(ok && !label_get_text(label) && view_layout_if_needed(view) && !view->width);
+	view_destroy(view);
+
+	Button *button = button_create(NULL);
+	view = button_as_view(button);
+	assert(view == &button->base && !button_get_title(button));
+	button_set_type(button, BUTTON_TYPE_SWITCH);
+	view_layout(view);
+	assert(view->width == 16);
+	ok = button_set_title(button, text);
+	text[0] = 'C';
+	assert(ok && SDL_strcmp(button_get_title(button), "B标题") == 0 && view_layout_if_needed(view));
+	assert(button->label.base.x == 22 && view->width > 22); // 加上标题的间距
+	ok = button_set_title(button, NULL);
+	assert(ok && !button_get_title(button) && view_layout_if_needed(view) && view->width == 16);
+	ok = button_set_title(button, text);
+	assert(ok && button_get_title(button) != text);
+	view_destroy(view);
+	printf("PASS: %s\n", __func__);
+}
+
 static void test_button_sizes(void) {
 	const struct { ControlSize size; float height, radius, padding, icon; } sizes[] = {
 		{CONTROL_SIZE_REGULAR, 24, 6, 12, 16}, {CONTROL_SIZE_SMALL, 20, 5, 10, 14}, {CONTROL_SIZE_MINI, 16, 4, 8, 11}, {CONTROL_SIZE_LARGE, 28, 14, 14, 16},
@@ -32,6 +74,7 @@ static void test_button_sizes(void) {
 		// 图标在标题的左边、右边，或者只有图标。
 		View *icon = create_block();
 		button_set_image(button, icon, IMAGE_POSITION_LEADING);
+		view_release(icon);
 		view_layout(&button->base);
 		assert(icon->x == sizes[i].padding && icon->width == sizes[i].icon && label->x == sizes[i].padding + sizes[i].icon + 2);
 		assert(is_close(button->base.width, sizes[i].padding * 2 + sizes[i].icon + 2 + text, 0.01f) && button->base.height == sizes[i].height);
@@ -80,8 +123,7 @@ static void test_button_colors(void) {
 	button_set_type(button, BUTTON_TYPE_PUSH_ON_PUSH_OFF);
 	view_layout(&button->base);
 	int clicks = 0;
-	button->on_click = count_click;
-	button->userdata = &clicks;
+	button_set_action(button, count_click, &clicks, NULL);
 	ok = DRAW_BUTTON();
 	assert(ok && r.view_count == 1);
 	click_toggle(&button->base, 5, 5);
@@ -111,7 +153,9 @@ static void test_label_color(void) {
 	Button *button = button_create(NULL);
 	View *icon = create_block();
 	button_set_image(button, icon, IMAGE_POSITION_ONLY);
+	view_release(icon);
 	view_add_subview(&root, &button->base);
+	view_release(&button->base);
 	view_layout(&root);
 	const float mark = control_get_mark_color((ControlFill){.accented = true, .enabled = true}, false).r;
 	const float label = (1 - 216 / 255.0f) * 235, second = (1 - 127 / 255.0f) * 255, tertiary = (1 - 66 / 255.0f) * 255; // 235 为按钮的底色
@@ -156,8 +200,9 @@ static void test_pop_up_button(void) {
 	root.padding = (EdgeInset){.top = 100, .left = 100};
 	PopUpButton *button = pop_up_button_create(false);
 	view_add_subview(&root, &button->base);
+	view_release(&button->base);
 	view_layout(&root);
-	assert(button->label.text == NULL && pop_up_button_get_selected_index(button) == -1);
+	assert(!label_get_text(&button->label) && pop_up_button_get_selected_index(button) == -1);
 	pop_up_button_open(button); // 没有内容时不弹出
 	assert(!button->menu->is_open);
 	char *const titles[] = {"One", "Two", "A much longer title", "Four"};
@@ -166,7 +211,7 @@ static void test_pop_up_button(void) {
 	view_layout(&root);
 	View *view = &button->base;
 	const float width = view->width;
-	assert(view->height == 24 && button->label.text == titles[0] && button->selected_item->state == MENU_ITEM_ON);
+	assert(view->height == 24 && SDL_strcmp(label_get_text(&button->label), titles[0]) == 0 && button->selected_item->state == MENU_ITEM_ON);
 	Label longest;
 	label_init(&longest, titles[2]);
 	label_set_font(&longest, 13, FONT_WEIGHT_REGULAR);
@@ -178,7 +223,7 @@ static void test_pop_up_button(void) {
 	pop_up_changes = 0;
 	pop_up_button_select_index(button, 1);
 	view_layout(&root);
-	assert(view->width == width && button->label.text == titles[1] && !button->menu->first_item->state && !pop_up_changes); // 宽度不随选项改变
+	assert(view->width == width && SDL_strcmp(label_get_text(&button->label), titles[1]) == 0 && !button->menu->first_item->state && !pop_up_changes); // 宽度不随选项改变
 	const SDL_FPoint at = {view->x + 20, view->y + 12};
 	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, at.x, at.y);
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, at.x, at.y);
@@ -187,7 +232,7 @@ static void test_pop_up_button(void) {
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, at.x, at.y);
 	assert(button->menu->is_open && !pop_up_changes);
 	click_toggle(&root, panel->x + 40, view->y + 24 + 12); // 下面一项
-	assert(!button->menu->is_open && pop_up_changes == 1 && pop_up_index == 2 && button->label.text == titles[2] && button->selected_item->state == MENU_ITEM_ON);
+	assert(!button->menu->is_open && pop_up_changes == 1 && pop_up_index == 2 && SDL_strcmp(label_get_text(&button->label), titles[2]) == 0 && button->selected_item->state == MENU_ITEM_ON);
 
 	// 不松开直接滑到一项上，移到外面松开时不改变。
 	const struct { float dy; int changes, index; } drags[] = {{24, 2, 3}, {-24, 3, 2}, {150, 3, 2}, {0, 3, 2}};
@@ -229,6 +274,7 @@ static void test_pop_up_button(void) {
 		pop_up_button_add_item(button, "One");
 		button->on_change = destroy_pop_up;
 		view_add_subview(&root, &button->base);
+		view_release(&button->base);
 		view_layout(&root);
 		pop_up_button_open(button);
 		if (i) view_destroy(&button->base);
@@ -256,6 +302,7 @@ static void test_pull_down_button(void) {
 	menu_add_item(button->menu, "Own", run_own_action, 0);
 	button->on_change = note_choice;
 	view_add_subview(&root, &button->base);
+	view_release(&button->base);
 	view_layout(&root);
 	View *view = &button->base;
 	assert(view->width < 110 && !button->selected_item); // 按标题计算宽度，不选中第一项
@@ -264,7 +311,7 @@ static void test_pull_down_button(void) {
 	const View *panel = get_menu_panel(&root, 0);
 	assert(button->menu->is_open && panel->x == view->x - 5 && panel->y == view->y + 24 + 3);
 	click_toggle(&root, panel->x + 20, panel->y + 5 + 12);
-	assert(pop_up_changes == 1 && pop_up_index == 0 && SDL_strcmp(button->label.text, "Action") == 0 && !button->selected_item->state); // 标题不变，没有对勾
+	assert(pop_up_changes == 1 && pop_up_index == 0 && SDL_strcmp(label_get_text(&button->label), "Action") == 0 && !button->selected_item->state); // 标题不变，没有对勾
 	pop_up_button_open(button);
 	click_toggle(&root, view->x + 15, view->y + 27 + 5 + 24 + 12);
 	assert(own_actions == 1 && pop_up_changes == 1);
@@ -326,6 +373,7 @@ static void test_segmented_control(void) {
 		segmented_control_set_selected(control, 1, true);
 		control->on_change = note_segment;
 		view_add_subview(&root, &control->base);
+		view_release(&control->base);
 		view_layout(&root);
 		segment_changes = 0;
 		const float y = control->base.y + 12;
@@ -361,6 +409,7 @@ static void test_segmented_control(void) {
 	control->on_change = note_segment;
 	control->base.focus_rule = FOCUS_ALWAYS;
 	view_add_subview(&root, &control->base);
+	view_release(&control->base);
 	view_layout(&root);
 	segment_changes = 0;
 	const View *second = control->base.first_child->next_sibling;
@@ -395,6 +444,7 @@ static void test_segmented_draw(void) {
 	control->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
 	control->base.width = 200;
 	view_add_subview(&root, &control->base);
+	view_release(&control->base);
 	view_layout(&root);
 	#define DRAW_SEGMENTS() (view_prepare_draw(&root, &r))
 	bool ok = DRAW_SEGMENTS();
@@ -427,7 +477,11 @@ static void test_segmented_draw(void) {
 	segmented_control_remove_all_segments(control);
 	assert(!control->segment_count && control->selected_segment == -1);
 	control->base.sizing_rule_horizontal = SIZING_RULE_FIT;
-	for (int i = 0; i < 2; i++) segmented_control_add_segment(control, NULL, create_block());
+	for (int i = 0; i < 2; i++) {
+		View *icon = create_block();
+		segmented_control_add_segment(control, NULL, icon);
+		view_release(icon);
+	}
 	for (size_t i = 0; i < SDL_arraysize(sizes); i++) {
 		segmented_control_set_control_size(control, sizes[i].size);
 		view_layout(&root);

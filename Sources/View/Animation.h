@@ -66,7 +66,7 @@ typedef enum ViewTransition {
 
 // 从这里到 animation_end，对 view 所在的整棵树的修改都带动画。传入 ANIMATION_NONE 时都不带动画。
 // 可以嵌套，里面的修改使用里面的动画。位置和大小的变化在接下来的 view_layout 和 view_draw 之后才能看到。
-// 用 view_remove_subview 移除的视图会继续显示到动画结束，在此之前不要释放它，以及它借用的文字和图片。
+// view_remove_from_superview 会把堆上视图的引用保留到动画结束。栈上视图和借用的资源必须活到动画结束。
 // view_destroy 总是立即结束，需要动画时用 view_destroy_animated。
 void animation_begin(View *view, Animation animation);
 void animation_end(void);

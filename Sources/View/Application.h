@@ -3,7 +3,8 @@
 
 // 主循环和应用的状态，用法与 NSApplication 相同：
 //
-//	static void SDLCALL launch(void) {
+//	static void SDLCALL launch(void *context) {
+//		(void)context;
 //		Window *window = window_create("CView", 480, 300, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
 //		view_add_subview(window->content_view, &button.base);
 //		window_make_key_and_order_front(window);
@@ -18,19 +19,20 @@
 
 // 都可以省略。
 typedef struct ApplicationDelegate {
-	void (SDLCALL *did_finish_launching)(void);  // 在这里打开窗口、设置主菜单
-	bool (SDLCALL *should_terminate)(void);      // 选择“退出”时，返回 false 则不退出，如还有没有保存的内容
-	void (SDLCALL *will_terminate)(void);        // 窗口还没有关闭
+	void *context; // 借用至 application_run 返回，传给每个方法，无需全局变量
+	void (SDLCALL *did_finish_launching)(void *context);  // 在这里打开窗口、设置主菜单
+	bool (SDLCALL *should_terminate)(void *context);      // 选择“退出”时，返回 false 则不退出，如还有没有保存的内容
+	void (SDLCALL *will_terminate)(void *context);        // 窗口还没有关闭
 	// 关闭最后一个窗口之后是否退出。没有设置时按系统的习惯，macOS 为 false，仍然可以从菜单中新建窗口，其他系统为 true。
-	bool (SDLCALL *should_terminate_after_last_window_closed)(void);
-	void (SDLCALL *did_become_active)(void);     // 应用的某个窗口开始接收键盘，以及全部不再接收
-	void (SDLCALL *did_resign_active)(void);
+	bool (SDLCALL *should_terminate_after_last_window_closed)(void *context);
+	void (SDLCALL *did_become_active)(void *context);     // 应用的某个窗口开始接收键盘，以及全部不再接收
+	void (SDLCALL *did_resign_active)(void *context);
 	// 点击程序坞中的图标，或者再次打开应用，只有 macOS 有。返回 true 时由系统处理，即恢复最小化的窗口。
 	// 没有打开的窗口时，一般在这里新建一个。
-	bool (SDLCALL *should_handle_reopen)(bool has_visible_windows);
-	void (SDLCALL *open_file)(const char *path); // 从访达等地方用这个应用打开文件，每个文件调用一次
+	bool (SDLCALL *should_handle_reopen)(bool has_visible_windows, void *context);
+	void (SDLCALL *open_file)(const char *path, void *context); // 从访达等地方用这个应用打开文件，每个文件调用一次
 	// 在交给窗口之前处理 SDL 的事件，如应用自己的 SDL_EVENT_USER。返回 true 时不再处理。
-	bool (SDLCALL *handle_event)(const SDL_Event *event);
+	bool (SDLCALL *handle_event)(const SDL_Event *event, void *context);
 } ApplicationDelegate;
 
 // 初始化 SDL 和字体，调用 did_finish_launching，然后处理事件、更新和绘制全部窗口，直到退出。

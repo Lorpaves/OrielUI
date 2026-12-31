@@ -54,7 +54,8 @@ void test_label_min_width() {
 	int passed = 0;
 
 	for (int i = 0; i < total; i++) {
-			Label lb = { .font = font, .text = cases[i].input };
+			Label lb = { .font = font };
+			label_set_text(&lb, cases[i].input);
 			float actual = label_get_min_width(&lb);
 			label_deinit(&lb);
 

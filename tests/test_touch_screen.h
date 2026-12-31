@@ -56,8 +56,9 @@ static bool is_at(double position, double expected) {
 
 static struct { int clicks, began, moved, ended, cancelled; TouchType type; int tap_count; bool keeps[2]; } fingers;
 
-static void SDLCALL count_finger_click(Button *button) {
+static void SDLCALL count_finger_click(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	fingers.clicks++;
 }
 
@@ -116,7 +117,7 @@ static void init_finger_stage(FingerStage *stage) {
 	button_init(&stage->button, "OK");
 	stage->button.base.sizing_rule_horizontal = stage->button.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	stage->button.base.width = stage->button.base.height = 100;
-	stage->button.on_click = count_finger_click;
+	button_set_action(&stage->button, count_finger_click, NULL, NULL);
 	view_add_subview(&stage->scroll.base, &stage->button.base);
 	init_box(&stage->card, 100, 100);
 	stage->card.responder = &finger_responder;
@@ -237,7 +238,7 @@ static void test_finger_scroll(void) {
 	// 滚动时点击其他地方，不影响那里的响应。
 	Button outside;
 	button_init(&outside, "outside");
-	outside.on_click = count_finger_click;
+	button_set_action(&outside, count_finger_click, NULL, NULL);
 	view_add_subview(root, &outside.base);
 	view_layout(root);
 	finger_swipe(root, (SDL_FPoint){150, 290}, (SDL_FPoint){150, 210}, 10);
@@ -478,7 +479,7 @@ static void test_finger_menu(void) {
 	menu_right_click(root, 200, 100);
 	finger_time += 5000;
 	finger_tap(root, 220, 115);
-	assert(!drawn.menu->is_open && choice_count == 1 && last_choice == drawn.open->title);
+	assert(!drawn.menu->is_open && choice_count == 1 && last_choice == menu_item_get_title(drawn.open));
 	menu_right_click(root, 200, 100);
 	finger_tap(root, 10, 10);
 	assert(!drawn.menu->is_open && choice_count == 1 && drawn.clicks == 0);

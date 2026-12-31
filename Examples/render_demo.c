@@ -131,11 +131,12 @@ static void update_heading(TableDemo *demo) {
 	if (row < 0) SDL_snprintf(demo->heading_text, sizeof demo->heading_text, "共 %d 行", demo->count);
 	else if (selected > 1) SDL_snprintf(demo->heading_text, sizeof demo->heading_text, "选中 %d 行", selected);
 	else SDL_snprintf(demo->heading_text, sizeof demo->heading_text, "第 %d 行，只创建了 %d 个", row + 1, demo->created);
+	label_set_text(&demo->heading, demo->heading_text);
 	*demo->layout_dirty = true;
 }
 
-static void SDLCALL toggle_star(Button *button) {
-	TableDemo *demo = button->userdata;
+static void SDLCALL toggle_star(Button *button, void *context) {
+	TableDemo *demo = context;
 	int row = table_view_get_row(&demo->table, &button->base);
 	if (row < 0) return;
 	demo->starred[demo->ids[row]] = !demo->starred[demo->ids[row]];
@@ -145,8 +146,9 @@ static void SDLCALL toggle_star(Button *button) {
 }
 
 // 在选中的行后面插入，没有选中时插入到最前面。
-static void SDLCALL insert_row(Button *button) {
-	TableDemo *demo = button->userdata;
+static void SDLCALL insert_row(Button *button, void *context) {
+	(void)button;
+	TableDemo *demo = context;
 	if (demo->count == demo->capacity) return;
 	int row = demo->table.selected_row + 1;
 	SDL_memmove(demo->ids + row + 1, demo->ids + row, (size_t)(demo->count - row) * sizeof *demo->ids);
@@ -158,8 +160,9 @@ static void SDLCALL insert_row(Button *button) {
 	update_heading(demo);
 }
 
-static void SDLCALL remove_row(Button *button) {
-	TableDemo *demo = button->userdata;
+static void SDLCALL remove_row(Button *button, void *context) {
+	(void)button;
+	TableDemo *demo = context;
 	TableView *table = &demo->table;
 	int first = table_view_next_selected(table, -1);
 	if (first < 0) return;
@@ -185,7 +188,7 @@ static TableRow *create_table_row(TableDemo *demo) {
 	if (!row) return NULL;
 	demo->created++;
 	view_init(&row->base);
-	row->base.allocated = true;
+	view_manage_allocation(&row->base);
 	row->base.axis = AXIS_HORIZONTAL;
 	row->base.spacing = 12;
 	row->base.padding = (EdgeInset){8, 8, 12, 12};
@@ -202,8 +205,7 @@ static TableRow *create_table_row(TableDemo *demo) {
 	row->detail.text_color = (SDL_Color){110, 115, 130, 255};
 	view_add_subview(&row->texts, &row->detail.base);
 	button_init(&row->star, "收藏");
-	row->star.on_click = toggle_star;
-	row->star.userdata = demo;
+	button_set_action(&row->star, toggle_star, demo, NULL);
 	view_add_subview(&row->base, &row->star.base);
 	return row;
 }
@@ -218,13 +220,14 @@ static View *SDLCALL get_table_cell(TableView *table, int index) {
 			if (!header) return NULL;
 			demo->created++;
 			label_init(&header->label, header->text);
-			header->label.base.allocated = true;
+			view_manage_allocation(&header->label.base);
 			label_set_font(&header->label, 12, FONT_WEIGHT_BOLD);
 			header->label.text_color = (SDL_Color){110, 115, 130, 255};
 			header->label.base.padding = (EdgeInset){8, 6, 12, 12};
 			header->label.base.background = background_color((SDL_Color){217, 228, 244, 255}); // 与窗口的背景相同，盖住下面的行
 		}
 		SDL_snprintf(header->text, sizeof header->text, "第 %d 组", id / 10 + 1);
+		label_set_text(&header->label, header->text);
 		return &header->label.base;
 	}
 	View *view = table_view_dequeue(table, "row");
@@ -237,8 +240,9 @@ static View *SDLCALL get_table_cell(TableView *table, int index) {
 	};
 	if (id < TABLE_COUNT) SDL_snprintf(row->title_text, sizeof row->title_text, "编号 %d", id);
 	else SDL_snprintf(row->title_text, sizeof row->title_text, "新插入 %d", id - TABLE_COUNT + 1);
-	row->detail.text = details[id * 7 % 11 % (int)SDL_arraysize(details)];
-	row->star.label.text = demo->starred[id] ? "已收藏 ★" : "收藏";
+	label_set_text(&row->title, row->title_text);
+	label_set_text(&row->detail, details[id * 7 % 11 % (int)SDL_arraysize(details)]);
+	button_set_title(&row->star, demo->starred[id] ? "已收藏 ★" : "收藏");
 	return &row->base;
 }
 
@@ -284,9 +288,8 @@ static TableDemo *create_table(View *root, bool *layout_dirty) {
 	view_add_subview(&demo->top, &demo->heading.base);
 	button_init(&demo->insert, "插入");
 	button_init(&demo->remove, "删除");
-	demo->insert.on_click = insert_row;
-	demo->remove.on_click = remove_row;
-	demo->insert.userdata = demo->remove.userdata = demo;
+	button_set_action(&demo->insert, insert_row, demo, NULL);
+	button_set_action(&demo->remove, remove_row, demo, NULL);
 	view_add_subview(&demo->top, &demo->insert.base);
 	view_add_subview(&demo->top, &demo->remove.base);
 	table_view_init(&demo->table);
@@ -351,8 +354,8 @@ static void set_shape_colors(ShapeDemo *demo) {
 	demo->track.stroke_color = light;
 }
 
-static void SDLCALL recolor_shapes(Button *button) {
-	ShapeDemo *demo = button->userdata;
+static void SDLCALL recolor_shapes(Button *button, void *context) {
+	ShapeDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.5f));
 	demo->color = (demo->color + 1) % (int)SDL_arraysize(shape_colors);
 	set_shape_colors(demo);
@@ -360,8 +363,8 @@ static void SDLCALL recolor_shapes(Button *button) {
 }
 
 // 先直接回到起点，再带动画画到终点。
-static void SDLCALL play_shapes(Button *button) {
-	ShapeDemo *demo = button->userdata;
+static void SDLCALL play_shapes(Button *button, void *context) {
+	ShapeDemo *demo = context;
 	Shape *drawn[] = {&demo->line, &demo->icon_shapes[1], &demo->icon_shapes[2], &demo->icon_shapes[3], &demo->icon_shapes[4], &demo->icon_shapes[5]};
 	animation_begin(&button->base, ANIMATION_NONE);
 	for (size_t i = 0; i < SDL_arraysize(drawn); i++) drawn[i]->stroke.trim_end = 0;
@@ -417,9 +420,8 @@ static ShapeDemo *create_shapes(View *root, bool *layout_dirty) {
 	view_add_subview(&demo->column, &demo->buttons);
 	button_init(&demo->play, "播放");
 	button_init(&demo->recolor, "颜色");
-	demo->play.on_click = play_shapes;
-	demo->recolor.on_click = recolor_shapes;
-	demo->play.userdata = demo->recolor.userdata = demo;
+	button_set_action(&demo->play, play_shapes, demo, NULL);
+	button_set_action(&demo->recolor, recolor_shapes, demo, NULL);
 	view_add_subview(&demo->buttons, &demo->play.base);
 	view_add_subview(&demo->buttons, &demo->recolor.base);
 
@@ -549,7 +551,7 @@ static void set_effects(EffectDemo *demo) {
 	demo->title.text_gradient = &title_gradients[changed];
 	demo->ring.stroke_gradient = &ring_gradients[changed];
 	demo->ring.stroke.trim_end = changed ? 0.88f : 0.6f;
-	demo->percent.text = changed ? "88%" : "60%";
+	label_set_text(&demo->percent, changed ? "88%" : "60%");
 	// 油墨在白纸上越叠越暗，光在黑暗中越叠越亮。
 	static const SDL_Color inks[] = {{0, 200, 255, 255}, {255, 60, 170, 255}, {255, 225, 0, 255}}, lights[] = {{255, 40, 40, 255}, {0, 210, 80, 255}, {50, 80, 255, 255}};
 	for (int i = 0; i < 3; i++) {
@@ -562,8 +564,8 @@ static void set_effects(EffectDemo *demo) {
 	demo->knob.inner_shadow = (Shadow){.color = {90, 0, 20, 255}, .radius = 9, .offset_y = changed ? 6 : -6, .opacity = 0.7f};
 }
 
-static void SDLCALL toggle_effects(Button *button) {
-	EffectDemo *demo = button->userdata;
+static void SDLCALL toggle_effects(Button *button, void *context) {
+	EffectDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.8f));
 	demo->changed = !demo->changed;
 	set_effects(demo);
@@ -692,8 +694,7 @@ static EffectDemo *create_effects(View *root) {
 	demo->wheel.border = (Border){.width = 4, .color = {255, 255, 255, 255}};
 	view_add_subview(&demo->footer, &demo->wheel);
 	button_init(&demo->toggle, "切换");
-	demo->toggle.on_click = toggle_effects;
-	demo->toggle.userdata = demo;
+	button_set_action(&demo->toggle, toggle_effects, demo, NULL);
 	view_add_subview(&demo->footer, &demo->toggle.base);
 
 	view_init(&demo->mixes);
@@ -806,8 +807,8 @@ static void set_glass_colors(GlassDemo *demo) {
 	for (size_t i = 0; i < SDL_arraysize(buttons); i++) buttons[i]->base.background = background_color(dark ? (SDL_Color){255, 255, 255, 40} : (SDL_Color){0, 0, 0, 20});
 }
 
-static void SDLCALL toggle_glass_dark(Button *button) {
-	GlassDemo *demo = button->userdata;
+static void SDLCALL toggle_glass_dark(Button *button, void *context) {
+	GlassDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.3f));
 	demo->is_dark = !demo->is_dark;
 	set_glass_colors(demo);
@@ -839,32 +840,32 @@ static void show_glass(GlassDemo *demo, bool menu, bool gallery, bool liquid) {
 	demo->gallery.opacity = gallery;
 }
 
-static void SDLCALL toggle_glass_gallery(Button *button) {
-	GlassDemo *demo = button->userdata;
+static void SDLCALL toggle_glass_gallery(Button *button, void *context) {
+	GlassDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
 	show_glass(demo, demo->shows_menu, !demo->shows_gallery, false);
 	animation_on_complete(hide_glass, demo);
 	animation_end();
 }
 
-static void SDLCALL toggle_glass_menu(Button *button) {
-	GlassDemo *demo = button->userdata;
+static void SDLCALL toggle_glass_menu(Button *button, void *context) {
+	GlassDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
 	show_glass(demo, !demo->shows_menu, demo->shows_gallery, demo->shows_liquid);
 	animation_on_complete(hide_glass, demo);
 	animation_end();
 }
 
-static void SDLCALL toggle_glass_liquid(Button *button) {
-	GlassDemo *demo = button->userdata;
+static void SDLCALL toggle_glass_liquid(Button *button, void *context) {
+	GlassDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
 	show_glass(demo, demo->shows_menu, false, !demo->shows_liquid);
 	animation_on_complete(hide_glass, demo);
 	animation_end();
 }
 
-static void SDLCALL cycle_glass_tint(Button *button) {
-	GlassDemo *demo = button->userdata;
+static void SDLCALL cycle_glass_tint(Button *button, void *context) {
+	GlassDemo *demo = context;
 	float amount = demo->lenses[0].effect.tint_amount;
 	amount = amount < 0 ? 0 : amount >= 1 ? GLASS_TINT_SYSTEM : amount + 0.5f;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.3f));
@@ -873,8 +874,8 @@ static void SDLCALL cycle_glass_tint(Button *button) {
 	animation_end();
 }
 
-static void SDLCALL cycle_glass_dye(Button *button) {
-	GlassDemo *demo = button->userdata;
+static void SDLCALL cycle_glass_dye(Button *button, void *context) {
+	GlassDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.3f));
 	demo->dye_index = (demo->dye_index + 1) % 4;
 	set_glass_colors(demo);
@@ -911,8 +912,9 @@ static void SDLCALL drag_lens(GestureRecognizer *pan) {
 	*demo->layout_dirty = true;
 }
 
-static void SDLCALL toggle_drops(Button *button) {
+static void SDLCALL toggle_drops(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	GlassDemo *demo = demo_glass;
 	animation_begin(&demo->drop_group.base, ANIMATION_BOUNCY);
 	demo->drop_gap = demo->drop_gap > 20 ? 4 : 44;
@@ -968,7 +970,7 @@ static void create_liquid(GlassDemo *demo) {
 		button_init(drop, symbols[i]);
 		button_set_bezel_style(drop, BEZEL_STYLE_GLASS);
 		label_set_font(&drop->label, 24, FONT_WEIGHT_BOLD);
-		drop->on_click = toggle_drops;
+		button_set_action(drop, toggle_drops, NULL, NULL);
 		View *view = &drop->base;
 		view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
 		view->width = view->height = 60;
@@ -1087,16 +1089,14 @@ static GlassDemo *create_glass(View *root, bool *layout_dirty) {
 	button_init(&demo->liquid, "液态");
 	button_init(&demo->tint, "色调");
 	button_init(&demo->dye, "染色");
-	demo->dye.on_click = cycle_glass_dye;
-	demo->dye.userdata = demo;
-	demo->liquid.on_click = toggle_glass_liquid;
-	demo->tint.on_click = cycle_glass_tint;
+	button_set_action(&demo->dye, cycle_glass_dye, demo, NULL);
+	button_set_action(&demo->liquid, toggle_glass_liquid, demo, NULL);
+	button_set_action(&demo->tint, cycle_glass_tint, demo, NULL);
 	button_init(&demo->dark, "深色");
 	button_init(&demo->popup, "菜单");
-	demo->all.on_click = toggle_glass_gallery;
-	demo->dark.on_click = toggle_glass_dark;
-	demo->popup.on_click = toggle_glass_menu;
-	demo->liquid.userdata = demo->tint.userdata = demo->all.userdata = demo->dark.userdata = demo->popup.userdata = demo;
+	button_set_action(&demo->all, toggle_glass_gallery, demo, NULL);
+	button_set_action(&demo->dark, toggle_glass_dark, demo, NULL);
+	button_set_action(&demo->popup, toggle_glass_menu, demo, NULL);
 	view_add_subview(&demo->panel, &demo->all.base);
 	view_add_subview(&demo->panel, &demo->liquid.base);
 	view_add_subview(&demo->panel, &demo->tint.base);
@@ -1142,16 +1142,18 @@ typedef struct FormDemo {
 	bool *layout_dirty;
 } FormDemo;
 
-static void SDLCALL greet(Button *button) {
-	FormDemo *form = button->userdata;
+static void SDLCALL greet(Button *button, void *context) {
+	(void)button;
+	FormDemo *form = context;
 	SDL_snprintf(form->message, sizeof form->message, "你好，%s！%s", form->name.text, form->note.text);
+	label_set_text(&form->greeting, form->message);
 	*form->layout_dirty = true;
 }
 
 // 没有填写名字时不能提交。
 static void SDLCALL check_name(TextField *field) {
 	FormDemo *form = field->userdata;
-	form->submit.enabled = field->length > 0;
+	button_set_enabled(&form->submit, field->length > 0);
 }
 
 static FormDemo *create_form(View *root, bool *layout_dirty) {
@@ -1169,16 +1171,15 @@ static FormDemo *create_form(View *root, bool *layout_dirty) {
 	label_init(&form->heading, "输入框 Text Field");
 	label_set_font(&form->heading, 22, FONT_WEIGHT_BOLD);
 	text_field_init(&form->name, NULL);
-	form->name.placeholder = "名字";
+	text_field_set_placeholder(&form->name, "名字");
 	form->name.on_change = check_name;
 	form->name.userdata = form;
 	text_field_init(&form->note, "The quick brown fox 跳过了懒狗 😀");
-	form->note.placeholder = "想说的话";
+	text_field_set_placeholder(&form->note, "想说的话");
 	button_init(&form->submit, "打招呼");
 	form->submit.shortcut = SDLK_RETURN;
-	form->submit.on_click = greet;
-	form->submit.userdata = form;
-	form->submit.enabled = false;
+	button_set_action(&form->submit, greet, form, NULL);
+	button_set_enabled(&form->submit, false);
 	label_init(&form->greeting, form->message);
 	label_set_font(&form->greeting, 13, FONT_WEIGHT_REGULAR);
 	View *views[] = {&form->heading.base, &form->name.base, &form->note.base, &form->submit.base, &form->greeting.base};
@@ -1208,9 +1209,11 @@ static void SDLCALL show_link(AttributedLabel *label, const char *link) {
 }
 
 // 按钮随文字变宽，后面的内容跟着移动。
-static void SDLCALL count_click(Button *button) {
-	TextDemo *demo = button->userdata;
+static void SDLCALL count_click(Button *button, void *context) {
+	(void)button;
+	TextDemo *demo = context;
 	SDL_snprintf(demo->counter_title, sizeof demo->counter_title, "点了 %d 次", ++demo->clicks);
+	button_set_title(&demo->counter, demo->counter_title);
 	*demo->layout_dirty = true;
 }
 
@@ -1235,33 +1238,35 @@ static void add_tag(TextDemo *demo, char *title, SDL_Color color) {
 	label_set_font(label, 12, FONT_WEIGHT_REGULAR);
 	label->text_color = (SDL_Color){255, 255, 255, 255};
 	view_add_subview(tag, &label->base);
-	attributed_text_append_attachment(demo->form_text, (TextAttachment){
+	view_release(&label->base);
+	TextRange range = attributed_text_append_attachment(demo->form_text, (TextAttachment){
 		.view = tag, .alignment = TEXT_ATTACHMENT_CENTER, .on_click = remove_tag, .userdata = demo
 	}, (TextStyle){0});
+	if (range.length) view_add_subview(&demo->form.base, tag);
+	view_release(tag);
 	attributed_text_append(demo->form_text, " ", (TextStyle){0});
 }
 
 static bool create_attachments(TextDemo *demo) {
 	AttributedText *text = demo->form_text = attributed_text_create_markdown("文字中间可以放**任意视图**：我叫 {name}，{button} 点标签可以删除：");
 	if (!text || !text_field_init(&demo->name, "")) return false;
-	demo->name.placeholder = "名字";
+	text_field_set_placeholder(&demo->name, "名字");
 	demo->name.base.sizing_rule_horizontal = SIZING_RULE_FIXED;
 	demo->name.base.width = 100;
 	SDL_strlcpy(demo->counter_title, "点我", sizeof demo->counter_title);
 	button_init(&demo->counter, demo->counter_title);
-	demo->counter.on_click = count_click;
-	demo->counter.userdata = demo;
+	button_set_action(&demo->counter, count_click, demo, NULL);
 	attributed_text_replace_with_attachment(text, attributed_text_find(text, "{name}"), (TextAttachment){
 		.view = &demo->name.base, .alignment = TEXT_ATTACHMENT_CENTER
 	});
 	attributed_text_replace_with_attachment(text, attributed_text_find(text, "{button}"), (TextAttachment){
 		.view = &demo->counter.base, .alignment = TEXT_ATTACHMENT_CENTER
 	});
+	attributed_label_init(&demo->form, text);
 	add_tag(demo, "设计 ×", (SDL_Color){52, 199, 89, 255});
 	add_tag(demo, "开发 ×", (SDL_Color){0, 122, 255, 255});
 	add_tag(demo, "测试 ×", (SDL_Color){255, 149, 0, 255});
 	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){.line_spacing = 6});
-	attributed_label_init(&demo->form, text);
 	attributed_label_set_font(&demo->form, 14, FONT_WEIGHT_REGULAR);
 	view_add_subview(&demo->column, &demo->form.base);
 	return true;
@@ -1343,8 +1348,8 @@ typedef struct AnimationDemo {
 } AnimationDemo;
 
 // 位置、大小、颜色、圆角和旋转一起变化。
-static void SDLCALL move_ball(Button *button) {
-	AnimationDemo *demo = button->userdata;
+static void SDLCALL move_ball(Button *button, void *context) {
+	AnimationDemo *demo = context;
 	demo->moved = !demo->moved;
 	animation_begin(&button->base, ANIMATION_BOUNCY);
 	demo->stage.alignment_x = demo->moved ? 1 : 0;
@@ -1357,8 +1362,8 @@ static void SDLCALL move_ball(Button *button) {
 	*demo->layout_dirty = true;
 }
 
-static void SDLCALL add_chip(Button *button) {
-	AnimationDemo *demo = button->userdata;
+static void SDLCALL add_chip(Button *button, void *context) {
+	AnimationDemo *demo = context;
 	if (demo->added_count == ANIMATION_CHIPS) return;
 	View *chip = view_create();
 	if (!chip) return;
@@ -1373,11 +1378,12 @@ static void SDLCALL add_chip(Button *button) {
 	view_insert_subview_left(&demo->chips, chip, demo->added_count ? demo->added[demo->added_count - 1] : &demo->spinner);
 	animation_end();
 	demo->added[demo->added_count++] = chip;
+	view_release(chip);
 	*demo->layout_dirty = true;
 }
 
-static void SDLCALL remove_chip(Button *button) {
-	AnimationDemo *demo = button->userdata;
+static void SDLCALL remove_chip(Button *button, void *context) {
+	AnimationDemo *demo = context;
 	if (!demo->added_count) return;
 	animation_begin(&button->base, ANIMATION_SNAPPY);
 	view_destroy_animated(demo->added[--demo->added_count]);
@@ -1401,8 +1407,8 @@ static SDL_Surface *create_picture(int index) {
 	return surface;
 }
 
-static void SDLCALL switch_picture(Button *button) {
-	AnimationDemo *demo = button->userdata;
+static void SDLCALL switch_picture(Button *button, void *context) {
+	AnimationDemo *demo = context;
 	SDL_Surface *surface = create_picture(!demo->picture_index);
 	if (!surface) return;
 	demo->picture_index = !demo->picture_index;
@@ -1420,14 +1426,16 @@ static void set_caption_font(AnimationDemo *demo, Animation animation) {
 	*demo->layout_dirty = true;
 }
 
-static void SDLCALL switch_size(Button *button) {
-	AnimationDemo *demo = button->userdata;
+static void SDLCALL switch_size(Button *button, void *context) {
+	(void)button;
+	AnimationDemo *demo = context;
 	demo->large = !demo->large;
 	set_caption_font(demo, ANIMATION_BOUNCY);
 }
 
-static void SDLCALL switch_weight(Button *button) {
-	AnimationDemo *demo = button->userdata;
+static void SDLCALL switch_weight(Button *button, void *context) {
+	(void)button;
+	AnimationDemo *demo = context;
 	demo->bold = !demo->bold;
 	set_caption_font(demo, ANIMATION_SMOOTH);
 }
@@ -1441,8 +1449,8 @@ static const Gradient demo_gradients[] = {
 		.stops = {{.color = {90, 220, 200, 255}}, {.color = {30, 70, 160, 255}}}}
 };
 
-static void SDLCALL switch_gradient(Button *button) {
-	AnimationDemo *demo = button->userdata;
+static void SDLCALL switch_gradient(Button *button, void *context) {
+	AnimationDemo *demo = context;
 	demo->gradient_index = (demo->gradient_index + 1) % 4;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.8f));
 	demo->panel.background = demo->gradient_index < 3 ? background_gradient(&demo_gradients[demo->gradient_index]) : background_color((SDL_Color){88, 86, 214, 255});
@@ -1469,14 +1477,13 @@ static AnimationDemo *create_animation(View *root, bool *layout_dirty) {
 	demo->buttons.axis = AXIS_HORIZONTAL;
 	demo->buttons.spacing = 8;
 	view_add_subview(&demo->column, &demo->buttons);
-	static const struct { char *title; void (SDLCALL *on_click)(Button *button); } controls[ANIMATION_BUTTONS] = {
+	static const struct { char *title; void (SDLCALL *action)(Button *, void *); } controls[ANIMATION_BUTTONS] = {
 		{"移动", move_ball}, {"添加", add_chip}, {"移除", remove_chip},
 		{"图片", switch_picture}, {"字号", switch_size}, {"粗细", switch_weight}, {"渐变", switch_gradient}
 	};
 	for (int i = 0; i < ANIMATION_BUTTONS; i++) {
 		button_init(&demo->controls[i], controls[i].title);
-		demo->controls[i].on_click = controls[i].on_click;
-		demo->controls[i].userdata = demo;
+		button_set_action(&demo->controls[i], controls[i].action, demo, NULL);
 		view_add_subview(&demo->buttons, &demo->controls[i].base);
 	}
 
@@ -1537,18 +1544,19 @@ static AnimationDemo *create_animation(View *root, bool *layout_dirty) {
 	return demo;
 }
 
-// 开关卡片和按钮的阴影。userdata 指向主循环的 layout_dirty，文字变了需要重新布局。
-static void SDLCALL toggle_shadows(Button *button) {
+// 开关卡片和按钮的阴影。动作上下文指向主循环的 layout_dirty，文字变了需要重新布局。
+static void SDLCALL toggle_shadows(Button *button, void *context) {
 	View *footer = button->base.parent, *card = footer->parent;
 	bool shown = card->shadow.opacity <= 0;
 	card->shadow.opacity = shown;
 	for (View *view = footer->first_child; view; view = view->next_sibling) view->shadow.opacity = shown;
-	button->label.text = shown ? "Shadows on" : "Shadows off";
-	*(bool *)button->userdata = true;
+	button_set_title(button, shown ? "Shadows on" : "Shadows off");
+	*(bool *)context = true;
 }
 
 // 恢复方向键造成的旋转和缩放。
-static void SDLCALL reset_card(Button *button) {
+static void SDLCALL reset_card(Button *button, void *context) {
+	(void)context;
 	View *card = button->base.parent->parent;
 	card->transform.rotation = 0;
 	card->transform.scale_x = card->transform.scale_y = 1;
@@ -1610,10 +1618,9 @@ int render_demo(DemoMode mode, const char *argument) {
 	card.corner_radius = (CornerRadii){24, 24, 24, 24};
 
 	button_init(&toggle, "Shadows on");
-	toggle.on_click = toggle_shadows;
-	toggle.userdata = &layout_dirty;
+	button_set_action(&toggle, toggle_shadows, &layout_dirty, NULL);
 	button_init(&reset, "Reset");
-	reset.on_click = reset_card;
+	button_set_action(&reset, reset_card, NULL, NULL);
 	reset.shortcut = SDLK_RETURN;
 	Button *buttons[] = {&toggle, &reset};
 	const float widths[] = {120, 72};

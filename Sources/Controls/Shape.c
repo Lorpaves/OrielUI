@@ -112,6 +112,6 @@ Shape *shape_create(Path *path) {
 	Shape *shape = calloc(1, sizeof(Shape));
 	if (!shape) return NULL;
 	shape_init(shape, path);
-	shape->base.allocated = true;
+	view_manage_allocation(&shape->base);
 	return shape;
 }

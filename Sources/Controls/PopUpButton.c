@@ -24,7 +24,7 @@ static const Metrics metrics[CONTROL_SIZE_COUNT] = {
 #define DISABLED_TEXT_OPACITY 0.6f
 
 // MARK: ---布局---
-static float get_title_width(const PopUpButton *button, char *title) {
+static float get_title_width(const PopUpButton *button, const char *title) {
 	Label label;
 	label_init(&label, title);
 	label_set_font(&label, control_get_bezel_metrics(button->control_size)->font_size, FONT_WEIGHT_REGULAR);
@@ -39,9 +39,9 @@ static Size SDLCALL fitting_size(View *view, float width, float height) {
 	(void)width;
 	(void)height;
 	PopUpButton *button = TO_VIEW(view, PopUpButton);
-	float widest = button->pulls_down || !button->menu ? get_title_width(button, button->label.text) : 0;
+	float widest = button->pulls_down || !button->menu ? get_title_width(button, label_get_text(&button->label)) : 0;
 	for (const MenuItem *item = button->menu && !button->pulls_down ? button->menu->first_item : NULL; item; item = item->next) {
-		if (!item->hidden && !item->is_separator) widest = SDL_max(widest, get_title_width(button, item->title));
+		if (!item->hidden && !item->is_separator) widest = SDL_max(widest, get_title_width(button, menu_item_get_title(item)));
 	}
 	return (Size){SDL_ceilf(widest), -1};
 }
@@ -97,7 +97,7 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 static void SDLCALL get_accessibility(const View *view, AccessibilityElement *element) {
 	const PopUpButton *button = TO_VIEW(view, PopUpButton);
 	element->role = button->pulls_down ? ACCESSIBILITY_ROLE_MENU_BUTTON : ACCESSIBILITY_ROLE_POP_UP_BUTTON;
-	element->label = button->label.text;
+	element->label = label_get_text(&button->label);
 	element->enabled = button->enabled;
 }
 
@@ -188,7 +188,7 @@ static const ViewResponder responder = {
 };
 
 // MARK: ---内容---
-MenuItem *pop_up_button_add_item(PopUpButton *button, char *title) {
+MenuItem *pop_up_button_add_item(PopUpButton *button, const char *title) {
 	MenuItem *item = button->menu ? menu_add_item(button->menu, title, choose_item, 0) : NULL;
 	if (item && !button->selected_item && !button->pulls_down) pop_up_button_select_item(button, item);
 	view_set_needs_layout(&button->base);
@@ -209,8 +209,7 @@ void pop_up_button_select_item(PopUpButton *button, MenuItem *item) {
 	if (button->selected_item) button->selected_item->state = MENU_ITEM_OFF;
 	button->selected_item = item;
 	if (item) item->state = MENU_ITEM_ON;
-	button->label.text = item ? item->title : NULL;
-	view_set_needs_layout(&button->label.base);
+	label_set_text(&button->label, menu_item_get_title(item));
 	view_set_needs_display(&button->base);
 }
 
@@ -228,9 +227,8 @@ int pop_up_button_get_selected_index(const PopUpButton *button) {
 	return -1;
 }
 
-void pop_up_button_set_title(PopUpButton *button, char *title) {
-	button->label.text = title;
-	view_set_needs_layout(&button->base);
+void pop_up_button_set_title(PopUpButton *button, const char *title) {
+	label_set_text(&button->label, title);
 }
 
 void pop_up_button_set_control_size(PopUpButton *button, ControlSize size) {
@@ -287,6 +285,6 @@ PopUpButton *pop_up_button_create(bool pulls_down) {
 	PopUpButton *button = calloc(1, sizeof *button);
 	if (!button) return NULL;
 	pop_up_button_init(button, pulls_down);
-	button->base.allocated = true;
+	view_manage_allocation(&button->base);
 	return button;
 }

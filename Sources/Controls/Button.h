@@ -25,24 +25,29 @@ typedef enum BezelStyle {
 	BEZEL_STYLE_GLASS // 液态玻璃，两端为半圆形，按下时有弹性地放大
 } BezelStyle;
 
-// 默认外观和点击方式与 macOS 的普通按钮一致。大小、背景、圆角直接修改 base，文字修改 label，
+// 仅由 button_set_action 设置，通过 button_perform_click 触发。
+typedef struct ButtonAction {
+	void (SDLCALL *invoke)(Button *, void *);
+	void *context;
+	void (SDLCALL *destroy_context)(void *);
+	bool *removed; // 最外层调用中的标记，动作被替换或按钮被释放时置为 true
+} ButtonAction;
+
+// 默认外观和点击方式与 macOS 的普通按钮一致。布局和外观通过 button_as_view 设置，标题用 button_set_title，
 // 图标用 button_set_image 设置，其他内容直接添加到 base。
 // 为第一响应者时，按空格等于点击。默认只在系统打开“键盘导航”后才能用 Tab 切换到，由 base.focus_rule 决定。
 typedef struct Button {
 	View base;
 	Label label;
 
-	// 在按钮上按下并松开后调用，拖到外面再松开不算。里面可以增删视图，也可以释放按钮自己。
-	void (SDLCALL *on_click)(Button *button);
-	void *userdata;          // 供 on_click 使用
-	bool enabled;            // 默认开启。关闭后变淡，不再响应点击和按键
+	bool enabled; // 用 button_set_enabled 修改。默认开启。关闭后变淡，不再响应点击和按键
 	// 按下这个键等于点击，不需要是第一响应者。对话框的默认按钮用 SDLK_RETURN（包括小键盘），取消按钮用 SDLK_ESCAPE。
 	// 与 NSButton 相同，默认按钮在窗口激活时为强调色，自己设置过背景时除外。
 	SDL_Keycode shortcut;
 	SDL_Color pressed_color; // 按下时叠加在背景上的颜色，默认随外观变化
 
 	ButtonType type;          // 用 button_set_type 修改
-	ControlState state;       // 复选框、单选按钮和 PUSH_ON_PUSH_OFF 是否选中，调用 on_click 之前已经改变。用 button_set_state 修改
+	ControlState state;       // 复选框、单选按钮和 PUSH_ON_PUSH_OFF 是否选中，调用动作之前已经改变。用 button_set_state 修改
 	ControlSize control_size; // 用 button_set_control_size 修改
 	bool bordered;            // 是否有底色，用 button_set_bordered 修改
 	View *image;              // 图标，用 button_set_image 修改
@@ -60,25 +65,45 @@ typedef struct Button {
 	bool pressed;  // 按住，并且指针仍在按钮上
 	Uint64 flash_end; // 用按键触发后短暂显示为按下，直到这个时间
 	struct PathCache *check_cache; // 对勾的形状，见 ButtonMark
+	ButtonAction action;
+	const void *radio_group; // 用 button_set_radio_group 设置
+	bool deinitializing;
 } Button;
 
-// title 为借用的 UTF-8 字符串，只有图标时可以为 NULL。
-Button *button_create(char *title);
-void button_init(Button *button, char *title);
+// 复制 title 的 UTF-8 字符串，只有图标时可以为 NULL。
+Button *button_create(const char *title);
+bool button_init(Button *button, const char *title);
+static inline View *button_as_view(Button *button) { return button ? &button->base : NULL; }
+
+// 与 label_set_text 相同，复制标题，NULL 表示清空。复制失败时保留原来的标题。
+bool button_set_title(Button *button, const char *title);
+const char *button_get_title(const Button *button); // 返回借用的标题
+bool button_is_enabled(const Button *button);
+void button_set_enabled(Button *button, bool enabled);
+
+// 在按钮上按下并松开后调用 action(button, context)，拖到外面再松开不算。action 为 NULL 时清除动作。
+// 替换、清除动作或释放按钮时调用 destroy_context（若有）。动作中也可以这样做，
+// 正在执行的动作等到最外层调用返回后才释放 context。
+void button_set_action(Button *button, void (SDLCALL *action)(Button *, void *), void *context, void (SDLCALL *destroy_context)(void *));
+// 与在按钮上松开相同，先改变选中状态，再调用动作。关闭的按钮不响应。
+void button_perform_click(Button *button);
 
 // 与 checkboxWithTitle:target:action: 和 radioButtonWithTitle:target:action: 相同。点击标题和点击前面的方框一样。title 为 NULL 时只有方框。
 //
 //	Button *wrap = button_create_checkbox("自动换行");
 //	button_set_state(wrap, CONTROL_STATE_ON);
-//	wrap->on_click = change_wrap; // 里面读取 button->state
-//
-// 单选按钮的分组也与 NSButton 相同：同一个父视图中，on_click 相同的为一组。没有设置 on_click 时不分组。
-Button *button_create_checkbox(char *title);
-Button *button_create_radio(char *title);
+//	button_set_action(wrap, change_wrap, NULL, NULL); // 里面读取 button_get_state(button)
+Button *button_create_checkbox(const char *title);
+Button *button_create_radio(const char *title);
+// 同一父视图中，group 指针相同且不为 NULL 的单选按钮互斥，与动作和上下文无关。
+// 借用 group，不读取指向的内容。默认不分组，传入 NULL 退出分组。
+void button_set_radio_group(Button *button, const void *group);
 // 与 setButtonType: 相同，用于已经用 button_init 初始化的按钮，换成这种类型的外观。
 void button_set_type(Button *button, ButtonType type);
-// 与 NSButton 的 state 相同，不调用 on_click。选中单选按钮时，同一组的其他按钮取消选中。
+// 与 NSButton 的 state 相同，不调用动作。选中单选按钮时，同一组的其他按钮取消选中。
 // 半选只能在这里设置，点击之后变成选中。NSButton 打开 allowsMixedState 之后，点击也会经过半选，这里不会。
+static inline ButtonType button_get_type(const Button *button) { return button->type; }
+static inline ControlState button_get_state(const Button *button) { return button->state; }
 void button_set_state(Button *button, ControlState state);
 // 以下几项都会重新设置边距、圆角和字号，之后可以再修改。
 void button_set_control_size(Button *button, ControlSize size);
@@ -89,7 +114,8 @@ void button_set_bordered(Button *button, bool bordered); // 与 NSButton 的 bor
 //
 //	Shape *icon = shape_create(share_path);
 //	icon->view_box = (SDL_FRect){0, 0, 16, 16};
-//	button_set_image(share, &icon->base, IMAGE_POSITION_LEADING);
+//	button_set_image(share, shape_as_view(icon), IMAGE_POSITION_LEADING);
+//	view_release(shape_as_view(icon));
 void button_set_image(Button *button, View *image, ImagePosition position);
 
 // 与 NSButton 的 bezelStyle 相同，同时换成这种样式的背景和圆角，之后可以再修改。
@@ -100,5 +126,5 @@ void button_set_image(Button *button, View *image, ImagePosition position);
 // 几个玻璃按钮放在 GlassEffectContainerView 中，靠近时会连在一起。
 void button_set_bezel_style(Button *button, BezelStyle style);
 
-// 释放文字的分行数据，不释放 Button 本身。
+// 释放标题的副本、分行数据和动作的上下文，不释放 Button 本身。
 void button_deinit(Button *button);

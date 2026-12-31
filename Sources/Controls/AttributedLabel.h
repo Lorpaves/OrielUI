@@ -8,7 +8,9 @@
 // 只有一种样式的文字用 Label。
 //
 //	AttributedText *text = attributed_text_create_markdown("**粗体** 和 [链接](https://…)");
-//	view_add_subview(root, &attributed_label_create(text)->base);
+//	View *view = attributed_label_as_view(attributed_label_create(text));
+//	view_add_subview(root, view);
+//	view_release(view);
 typedef struct AttributedLabel {
 	View base;
 	AttributedText *text; // 借用，修改后重新 view_layout 和 view_draw。其中的视图附件会成为子视图
@@ -36,6 +38,7 @@ typedef struct AttributedLabel {
 } AttributedLabel;
 
 AttributedLabel *attributed_label_create(AttributedText *text);
+static inline View *attributed_label_as_view(AttributedLabel *control) { return control ? &control->base : NULL; }
 void attributed_label_init(AttributedLabel *label, AttributedText *text);
 // 默认为 16pt 常规体，修改后需要重新 view_layout。
 bool attributed_label_set_font(AttributedLabel *label, float size, FontWeight weight);

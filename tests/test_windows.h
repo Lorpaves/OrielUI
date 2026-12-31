@@ -63,7 +63,7 @@ static void test_window_roots(void) {
 	press_window_key(windows[0], &roots[0], SDLK_2);
 	assert(!view_get_root(windows[2]) && view_get_root(windows[0]) == &roots[0]);
 	// 从窗口中移除的视图不知道属于哪里，全部重新绘制。
-	view_remove_subview(&roots[1], &child);
+	view_remove_from_superview(&child);
 	for (int i = 0; i < COUNT; i++) {
 		if (i != 2) view_update(&roots[i], 6, &next);
 	}
@@ -175,8 +175,9 @@ static void SDLCALL destroy_on_return(TextField *field) {
 	view_destroy(&field->base);
 }
 
-static void SDLCALL note_default(Button *button) {
+static void SDLCALL note_default(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	returned.defaults++;
 }
 
@@ -190,11 +191,13 @@ static void test_text_field_return(void) {
 	TextField *field = text_field_create("a very long text that does not fit in the field"), *second = text_field_create("second");
 	Button *button = button_create("OK");
 	button->shortcut = SDLK_RETURN;
-	button->on_click = note_default;
+	button_set_action(button, note_default, NULL, NULL);
 	init_box(&root, 200, 200);
 	root.axis = AXIS_VERTICAL;
 	view_add_subview(&root, &field->base);
+	view_release(&field->base);
 	view_add_subview(&root, &second->base);
+	view_release(&second->base);
 	view_layout(&root);
 	SDL_zero(returned);
 	// 没有其他响应时，全选并从头显示，再输入时替换全部。
@@ -211,6 +214,7 @@ static void test_text_field_return(void) {
 	assert(SDL_strcmp(field->text, "abc") == 0 && field->caret == 3);
 	// 默认按钮只在没有 on_submit 时触发。
 	view_add_subview(&root, &button->base);
+	view_release(&button->base);
 	view_layout(&root);
 	send_key(&root, SDLK_RETURN, 0, false);
 	assert(returned.defaults == 1 && selected_all(field));
@@ -282,9 +286,10 @@ static bool SDLCALL block_text(Window *window, const SDL_Event *event) {
 	return event->type == SDL_EVENT_TEXT_INPUT;
 }
 
-static void SDLCALL close_from_button(Button *button) {
+static void SDLCALL close_from_button(Button *button, void *context) {
+	(void)context;
 	window_close(window_find(view_get_window(&button->base)));
-	button->label.text = "closed"; // 回到主循环之后才销毁
+	button_set_title(button, "closed"); // 回到主循环之后才销毁
 	log_window_call("click");
 }
 
@@ -308,6 +313,10 @@ static int count_windows(void) {
 	return count;
 }
 
+static void SDLCALL release_window_context(void *context) {
+	++*(int *)context;
+}
+
 // 只创建，不显示。
 static void test_window_objects(void) {
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
@@ -328,7 +337,12 @@ static void test_window_objects(void) {
 	assert(SDL_GetWindowFlags(second->handle) & SDL_WINDOW_BORDERLESS && !(SDL_GetWindowFlags(second->handle) & SDL_WINDOW_RESIZABLE));
 
 	// 大小
-	first->delegate = &window_delegate;
+	int replaced = 0, closed_context = 0;
+	WindowDelegate local = window_delegate;
+	window_set_delegate(first, &local, &replaced, release_window_context);
+	window_set_delegate(first, &local, &closed_context, release_window_context);
+	local = (WindowDelegate){0}; // 之后不再依赖这份方法表
+	assert(replaced == 1 && window_get_context(first) == &closed_context);
 	window_set_content_size(first, 260, 120);
 	send_window_event(first, SDL_EVENT_WINDOW_RESIZED);
 	assert(window_calls_are("resize ") && root->width == 260);
@@ -343,6 +357,7 @@ static void test_window_objects(void) {
 	// 换掉内容
 	View *content = view_create();
 	window_set_content_view(first, content);
+	view_release(content);
 	assert(first->content_view == content && content->width == 260 && view_get_window(content) == first->handle);
 
 	// 点击之后全部窗口重新绘制，移动时只有自己。
@@ -367,20 +382,23 @@ static void test_window_objects(void) {
 	SDL_WindowID closed = SDL_GetWindowID(first->handle);
 	send_window_event(first, SDL_EVENT_WINDOW_CLOSE_REQUESTED);
 	assert(window_calls_are(""));
+	assert(!closed_context);
 	application_update_windows(2000, &next);
+	assert(closed_context == 1);
 	assert(!SDL_GetWindowFromID(closed) && second->renderer->shared->users == 1);
 	assert(!application_send_event(&(SDL_Event){.window = {.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED, .windowID = closed}}));
 
 	// 没有销毁时可以再次使用。
 	second->released_when_closed = false;
-	second->delegate = &window_delegate;
+	window_set_delegate(second, &window_delegate, NULL, NULL);
 	window_close(second);
 	assert(window_calls_are("close ") && count_windows() == 1 && !window_is_visible(second));
 	second->released_when_closed = true;
 
 	// 在按钮的回调中关闭自己所在的窗口。
 	Button *button = button_create("close");
-	button->on_click = close_from_button;
+	View *held_button = button_as_view(button);
+	button_set_action(button, close_from_button, NULL, NULL);
 	view_add_subview(second->content_view, &button->base);
 	view_layout(second->content_view);
 	float x = button->base.x + button->base.width / 2, y = button->base.y + button->base.height / 2;
@@ -389,11 +407,22 @@ static void test_window_objects(void) {
 	assert(window_calls_are("close click ") && !count_windows());
 	window_release_closed();
 
-	// 全部关闭之后可以重新创建。
+	// 只有外部持有的按钮和它内嵌的 Label 留下，可以交给另一个窗口。
+	assert(held_button && !held_button->parent && !view_get_window(held_button));
+	assert(button->label.base.parent == held_button);
+	button_set_enabled(button, false);
 	Window *again = window_create("again", 100, 100, WINDOW_STYLE_TITLED);
 	assert(again && again->renderer->shared->users == 1);
+	View *held_root = view_retain(window_get_content_view(again));
+	view_add_subview(held_root, held_button);
+	view_release(held_button);
+	assert(view_get_window(held_button) == again->handle);
+	window_set_ends_editing_on_click(again, true);
+	assert(held_root->gestures);
 	window_close(again);
 	window_release_closed();
+	assert(!view_get_window(held_root) && !held_root->gestures && held_button->parent == held_root);
+	view_release(held_root);
 	window_take_closed();
 	SDL_QuitSubSystem(SDL_INIT_VIDEO);
 	printf("PASS: %s\n", __func__);
@@ -410,7 +439,11 @@ static void test_window_end_editing(void) {
 		return;
 	}
 	for (int i = 0; i < 2; i++) { // 换掉内容之后仍然有效
-		if (i) window_set_content_view(window, view_create());
+		if (i) {
+			View *content = view_create();
+			window_set_content_view(window, content);
+			view_release(content);
+		}
 		View *root = window->content_view;
 		root->axis = AXIS_VERTICAL;
 		root->alignment_x = 0;
@@ -418,8 +451,11 @@ static void test_window_end_editing(void) {
 		TextField *field = text_field_create("abc");
 		Label *label = label_create("label");
 		view_add_subview(root, &button->base);
+		view_release(&button->base);
 		view_add_subview(root, &field->base);
+		view_release(&field->base);
 		view_add_subview(root, &label->base);
+		view_release(&label->base);
 		view_layout(root);
 		const View *targets[] = {&button->base, &field->base, &label->base, NULL};
 		for (int ends = i; ends < 2; ends++) {
@@ -446,48 +482,50 @@ static void test_window_end_editing(void) {
 	printf("PASS: %s\n", __func__);
 }
 
-static struct { char log[96]; int quits; } run_calls;
+typedef struct { char log[96]; int quits; } RunCalls;
 
-static void log_run_call(const char *name) {
-	SDL_strlcat(run_calls.log, name, sizeof run_calls.log);
-	SDL_strlcat(run_calls.log, " ", sizeof run_calls.log);
+static void log_run_call(RunCalls *calls, const char *name) {
+	SDL_strlcat(calls->log, name, sizeof calls->log);
+	SDL_strlcat(calls->log, " ", sizeof calls->log);
 }
 
-static void SDLCALL launch_application(void) {
-	log_run_call("launch");
+static void SDLCALL launch_application(void *context) {
+	log_run_call(context, "launch");
 	Window *window = window_create("run", 100, 100, WINDOW_STYLE_TITLED);
-	if (window) window->delegate = &window_delegate;
+	if (window) window_set_delegate(window, &window_delegate, NULL, NULL);
 	SDL_PushEvent(&(SDL_Event){.drop = {.type = SDL_EVENT_DROP_FILE, .data = "/a.txt"}});
 	SDL_PushEvent(&(SDL_Event){.quit = {.type = SDL_EVENT_QUIT}});
 	if (window) SDL_PushEvent(&(SDL_Event){.window = {.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED, .windowID = SDL_GetWindowID(window->handle)}});
 	else SDL_PushEvent(&(SDL_Event){.quit = {.type = SDL_EVENT_QUIT}});
 }
 
-static bool SDLCALL refuse_first_quit(void) {
-	log_run_call("ask");
-	return run_calls.quits++ > 0;
+static bool SDLCALL refuse_first_quit(void *context) {
+	log_run_call(context, "ask");
+	RunCalls *calls = context;
+	return calls->quits++ > 0;
 }
 
-static bool SDLCALL quit_without_windows(void) {
-	log_run_call("last");
+static bool SDLCALL quit_without_windows(void *context) {
+	log_run_call(context, "last");
 	return true;
 }
 
-static void SDLCALL note_terminate(void) {
-	log_run_call("end");
+static void SDLCALL note_terminate(void *context) {
+	log_run_call(context, "end");
 }
 
-static void SDLCALL note_open_file(const char *path) {
-	log_run_call(path);
+static void SDLCALL note_open_file(const char *path, void *context) {
+	log_run_call(context, path);
 }
 
 static void test_application_run(void) {
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
-	static const ApplicationDelegate delegate = {
+	RunCalls run_calls = {0};
+	const ApplicationDelegate delegate = {
+		.context = &run_calls,
 		.did_finish_launching = launch_application, .should_terminate = refuse_first_quit, .should_terminate_after_last_window_closed = quit_without_windows,
 		.will_terminate = note_terminate, .open_file = note_open_file
 	};
-	SDL_zero(run_calls);
 	SDL_zero(window_calls);
 	if (application_run(&delegate)) {
 		printf("SKIP: %s，没有可用的窗口\n", __func__);

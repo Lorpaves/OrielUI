@@ -1,4 +1,5 @@
 #include "ComboBox.h"
+#include "View/SubviewInternal.h"
 #include "ControlDraw.h"
 #include "Foundation/utils.h"
 #include "Platform/SystemPopup.h"
@@ -86,7 +87,7 @@ static View *SDLCALL get_cell(TableView *table, int index) {
 	if (!row) return NULL;
 	if (!view) {
 		view_init(&row->base);
-		row->base.allocated = true;
+		view_manage_allocation(&row->base);
 		row->base.view_class = &row_class;
 		row->base.axis = AXIS_HORIZONTAL;
 		row->base.alignment_y = 0.5f;
@@ -100,7 +101,7 @@ static View *SDLCALL get_cell(TableView *table, int index) {
 		row->list = list;
 	}
 	row->row = index;
-	row->label.text = list->combo->items[index];
+	label_set_text(&row->label, list->combo->items[index]);
 	return &row->base;
 }
 
@@ -211,7 +212,7 @@ static ComboList *create_list(ComboBox *combo) {
 	ComboList *list = calloc(1, sizeof *list);
 	if (!list) return NULL;
 	view_init(&list->base);
-	list->base.allocated = true;
+	view_manage_allocation(&list->base);
 	list->base.view_class = &list_class;
 	list->base.responder = &list_responder;
 	list->base.appearance = view_is_dark(&combo->base) ? APPEARANCE_DARK : APPEARANCE_LIGHT;
@@ -249,6 +250,7 @@ static bool show_in_popup(ComboList *list, Window *owner) {
 	if (system_popup_set_corner_radius(list->window->handle, LIST_RADIUS, dark) <= 0) set_border(&list->panel, 1);
 	list->panel.background = background_material_behind_window(material_get_dynamic(MATERIAL_MENU));
 	window_set_content_view(list->window, &list->base);
+	view_release(&list->base);
 	view_layout(&list->base);
 	return true;
 }
@@ -514,21 +516,25 @@ static SDL_SystemCursor SDLCALL cursor_for_location(View *view, SDL_FPoint locat
 }
 
 // MARK: ---内容---
-void combo_box_add_item(ComboBox *combo, char *title) {
+bool combo_box_add_item(ComboBox *combo, const char *title) {
 	if (combo->item_count == combo->item_capacity) {
 		int capacity = SDL_max(8, combo->item_capacity * 2);
 		char **items = SDL_realloc(combo->items, (size_t)capacity * sizeof *items);
-		if (!items) return;
+		if (!items) return false;
 		combo->items = items;
 		combo->item_capacity = capacity;
 	}
+	char *copy = SDL_strdup(title ? title : "");
+	if (!copy) return false;
 	combo_box_close(combo);
-	combo->items[combo->item_count++] = title;
+	combo->items[combo->item_count++] = copy;
 	combo->selected_index = find_item(combo, combo->field.text);
+	return true;
 }
 
 void combo_box_remove_all_items(ComboBox *combo) {
 	combo_box_close(combo);
+	for (int i = 0; i < combo->item_count; i++) SDL_free(combo->items[i]);
 	combo->item_count = 0;
 	combo->selected_index = -1;
 }
@@ -553,7 +559,7 @@ void combo_box_set_control_size(ComboBox *combo, ControlSize size) {
 // MARK: ---LifeCycle---
 void combo_box_deinit(ComboBox *combo) {
 	if (!combo) return;
-	combo_box_close(combo);
+	combo_box_remove_all_items(combo);
 	SDL_free(combo->items);
 	combo->items = NULL;
 	combo->item_count = combo->item_capacity = 0;
@@ -611,6 +617,6 @@ ComboBox *combo_box_create(void) {
 		free(combo);
 		return NULL;
 	}
-	combo->base.allocated = true;
+	view_manage_allocation(&combo->base);
 	return combo;
 }

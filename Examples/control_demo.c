@@ -15,8 +15,6 @@ static struct {
 	Label *info;  // 说明刚才的操作
 	char info_text[96];
 	int changes;
-	char values[8][24]; // 滑块旁边显示的数值
-	int value_count;
 	ProgressIndicator *indicators[2][4]; // 浅色和深色面板中显示同一个进度的几个
 	int panel_count;
 	bool slow;
@@ -24,7 +22,7 @@ static struct {
 } demo;
 
 static void update_info(void) {
-	view_set_needs_layout(&demo.info->base);
+	label_set_text(demo.info, demo.info_text);
 }
 
 // MARK: ---排列---
@@ -33,6 +31,7 @@ static Label *add_text(View *parent, char *text, float size, FontWeight weight, 
 	label_set_font(label, size, weight);
 	label->text_color = color;
 	view_add_subview(parent, &label->base);
+	view_release(&label->base);
 	return label;
 }
 
@@ -41,6 +40,7 @@ static View *add_stack(View *parent, enum Axis axis, float spacing) {
 	stack->axis = axis;
 	stack->spacing = spacing;
 	view_add_subview(parent, stack);
+	view_release(stack);
 	return stack;
 }
 
@@ -70,22 +70,23 @@ static View *create_icon(IconName name) {
 }
 
 // MARK: ---复选框---
-// 第一项控制下面几项，它的 userdata 为放置下面几项的视图。
-static void SDLCALL change_all(Button *button) {
-	const View *parts = button->userdata;
-	for (View *view = parts->first_child; view; view = view->next_sibling) button_set_state(TO_VIEW(view, Button), button->state);
+// 第一项控制下面几项，它的动作上下文为放置下面几项的视图。
+static void SDLCALL change_all(Button *button, void *context) {
+	const View *parts = context;
+	for (View *view = parts->first_child; view; view = view->next_sibling) button_set_state(TO_VIEW(view, Button), button_get_state(button));
 }
 
-static void SDLCALL change_part(Button *button) {
+static void SDLCALL change_part(Button *button, void *context) {
 	int count = 0, total = 0;
-	for (View *view = button->base.parent->first_child; view; view = view->next_sibling, total++) count += TO_VIEW(view, Button)->state == CONTROL_STATE_ON;
-	button_set_state(button->userdata, count == 0 ? CONTROL_STATE_OFF : count == total ? CONTROL_STATE_ON : CONTROL_STATE_MIXED);
+	for (View *view = button->base.parent->first_child; view; view = view->next_sibling, total++) count += button_get_state(TO_VIEW(view, Button)) == CONTROL_STATE_ON;
+	button_set_state(context, count == 0 ? CONTROL_STATE_OFF : count == total ? CONTROL_STATE_ON : CONTROL_STATE_MIXED);
 }
 
 static Button *add_check_box(View *parent, char *title, ControlState state) {
 	Button *button = button_create_checkbox(title);
 	button_set_state(button, state);
 	view_add_subview(parent, &button->base);
+	view_release(&button->base);
 	return button;
 }
 
@@ -95,35 +96,37 @@ static void create_check_boxes(View *panel) {
 	Button *all = add_check_box(group, "全部通知", CONTROL_STATE_MIXED);
 	View *parts = add_stack(group, AXIS_VERTICAL, 8);
 	parts->padding.left = 22;
-	all->on_click = change_all;
-	all->userdata = parts;
+	button_set_action(all, change_all, parts, NULL);
 	for (int i = 0; i < 3; i++) {
 		Button *part = add_check_box(parts, names[i], i < 2 ? CONTROL_STATE_ON : CONTROL_STATE_OFF);
-		part->on_click = change_part;
-		part->userdata = all;
+		button_set_action(part, change_part, all, NULL);
 	}
 	group = add_stack(panel, AXIS_VERTICAL, 8);
-	add_check_box(group, "不可用，已经选中", CONTROL_STATE_ON)->enabled = false;
-	add_check_box(group, "不可用，没有选中", CONTROL_STATE_OFF)->enabled = false;
+	button_set_enabled(add_check_box(group, "不可用，已经选中", CONTROL_STATE_ON), false);
+	button_set_enabled(add_check_box(group, "不可用，没有选中", CONTROL_STATE_OFF), false);
 	group = add_stack(panel, AXIS_VERTICAL, 8);
 	for (size_t i = 0; i < SDL_arraysize(sizes); i++) button_set_control_size(add_check_box(group, sizes[i].title, CONTROL_STATE_ON), sizes[i].size);
 }
 
 // MARK: ---单选按钮---
-static void SDLCALL choose_theme(Button *button) {
-	SDL_snprintf(demo.info_text, sizeof demo.info_text, "外观选中了“%s”", button->label.text);
+static void SDLCALL choose_theme(Button *button, void *context) {
+	(void)context;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "外观选中了“%s”", button_get_title(button));
 	update_info();
 }
 
-static void SDLCALL choose_speed(Button *button) {
-	SDL_snprintf(demo.info_text, sizeof demo.info_text, "速度选中了“%s”", button->label.text);
+static void SDLCALL choose_speed(Button *button, void *context) {
+	(void)context;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "速度选中了“%s”", button_get_title(button));
 	update_info();
 }
 
-static Button *add_radio(View *parent, char *title, bool selected, void (SDLCALL *on_click)(Button *button)) {
+static Button *add_radio(View *parent, char *title, bool selected, const void *group, void (SDLCALL *action)(Button *, void *)) {
 	Button *button = button_create_radio(title);
-	button->on_click = on_click;
+	button_set_radio_group(button, group);
+	button_set_action(button, action, NULL, NULL);
 	view_add_subview(parent, &button->base);
+	view_release(&button->base);
 	button_set_state(button, selected ? CONTROL_STATE_ON : CONTROL_STATE_OFF);
 	return button;
 }
@@ -131,18 +134,18 @@ static Button *add_radio(View *parent, char *title, bool selected, void (SDLCALL
 static void create_radios(View *panel) {
 	View *group = add_stack(panel, AXIS_VERTICAL, 8);
 	add_text(group, "外观", 11, FONT_WEIGHT_REGULAR, COLOR_SECONDARY_LABEL);
-	add_radio(group, "自动", true, choose_theme);
-	add_radio(group, "浅色", false, choose_theme);
-	add_radio(group, "深色", false, choose_theme);
+	add_radio(group, "自动", true, group, choose_theme);
+	add_radio(group, "浅色", false, group, choose_theme);
+	add_radio(group, "深色", false, group, choose_theme);
 	group = add_stack(panel, AXIS_VERTICAL, 8);
 	add_text(group, "速度", 11, FONT_WEIGHT_REGULAR, COLOR_SECONDARY_LABEL);
-	add_radio(group, "慢", false, choose_speed);
-	add_radio(group, "快", true, choose_speed);
+	add_radio(group, "慢", false, group, choose_speed);
+	add_radio(group, "快", true, group, choose_speed);
 	group = add_stack(panel, AXIS_VERTICAL, 8);
-	add_radio(group, "不可用，已经选中", true, NULL)->enabled = false;
-	add_radio(group, "不可用，没有选中", false, NULL)->enabled = false;
+	button_set_enabled(add_radio(group, "不可用，已经选中", true, NULL, NULL), false);
+	button_set_enabled(add_radio(group, "不可用，没有选中", false, NULL, NULL), false);
 	group = add_stack(panel, AXIS_VERTICAL, 8);
-	for (size_t i = 0; i < SDL_arraysize(sizes); i++) button_set_control_size(add_radio(group, sizes[i].title, true, NULL), sizes[i].size);
+	for (size_t i = 0; i < SDL_arraysize(sizes); i++) button_set_control_size(add_radio(group, sizes[i].title, true, NULL, NULL), sizes[i].size);
 }
 
 // MARK: ---开关---
@@ -162,6 +165,7 @@ static void add_switch(View *panel, char *title, ControlSize size, ControlState 
 	control->enabled = enabled;
 	control->on_change = count_change;
 	view_add_subview(row, &control->base);
+	view_release(&control->base);
 }
 
 static void create_switches(View *panel) {
@@ -182,8 +186,8 @@ static const char *get_value_text(const Slider *slider, char text[24]) {
 
 static void SDLCALL show_value(Slider *slider) {
 	Label *label = slider->userdata;
-	get_value_text(slider, label->text);
-	view_set_needs_layout(&label->base);
+	char text[24];
+	label_set_text(label, get_value_text(slider, text));
 }
 
 // 名称、内容和数值排成一行，名称和数值的宽度固定。
@@ -210,12 +214,12 @@ static Slider *add_slider(View *parent, char *title, double value, bool enabled)
 	slider->enabled = enabled;
 	slider_set_value(slider, value);
 	view_add_subview(row, &slider->base);
+	view_release(&slider->base);
 	return slider;
 }
 
 static void show_slider_value(Slider *slider) {
-	char *text = demo.values[demo.value_count++ % (int)SDL_arraysize(demo.values)];
-	slider->userdata = add_value(slider->base.parent, text);
+	slider->userdata = add_value(slider->base.parent, NULL);
 	slider->on_change = show_value;
 	show_value(slider);
 }
@@ -246,6 +250,7 @@ static void create_sliders(View *panel) {
 		slider_set_value(ticked, 0.5);
 		ticked->tick_mark_count = 5;
 		view_add_subview(slider->base.parent, &ticked->base);
+		view_release(&ticked->base);
 	}
 	View *row = add_stack(panel, AXIS_HORIZONTAL, 24);
 	for (int i = 0; i < 4; i++) {
@@ -256,12 +261,14 @@ static void create_sliders(View *panel) {
 		slider->base.height = 90;
 		if (i == 3) slider->tick_mark_count = 5;
 		view_add_subview(row, &slider->base);
+		view_release(&slider->base);
 	}
 }
 
 // MARK: ---进度条---
-static void SDLCALL advance(Button *button) {
+static void SDLCALL advance(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	double value = demo.indicators[0][0]->value;
 	value = value >= 100 ? 0 : value + 10;
 	SDL_snprintf(demo.info_text, sizeof demo.info_text, "%d%%", (int)value);
@@ -271,10 +278,11 @@ static void SDLCALL advance(Button *button) {
 	update_info();
 }
 
-static void SDLCALL toggle_spinners(Button *button) {
+static void SDLCALL toggle_spinners(Button *button, void *context) {
+	(void)context;
 	for (View *view = button->base.next_sibling; view; view = view->next_sibling) {
 		ProgressIndicator *indicator = TO_VIEW(view, ProgressIndicator);
-		if (button->state == CONTROL_STATE_ON) progress_indicator_start_animation(indicator);
+		if (button_get_state(button) == CONTROL_STATE_ON) progress_indicator_start_animation(indicator);
 		else progress_indicator_stop_animation(indicator);
 	}
 }
@@ -286,6 +294,7 @@ static ProgressIndicator *add_indicator(View *parent, ProgressIndicatorStyle sty
 	if (indeterminate) progress_indicator_start_animation(indicator);
 	else progress_indicator_set_value(indicator, 40);
 	view_add_subview(parent, &indicator->base);
+	view_release(&indicator->base);
 	return indicator;
 }
 
@@ -297,27 +306,34 @@ static void create_indicators(View *panel) {
 	for (int i = 0; i < 2; i++) shown[i + 2] = add_indicator(row, PROGRESS_INDICATOR_STYLE_SPINNING, i ? CONTROL_SIZE_SMALL : CONTROL_SIZE_REGULAR, false);
 	row = add_stack(panel, AXIS_HORIZONTAL, 16);
 	row->alignment_y = 0.5f;
-	add_check_box(row, "转圈", CONTROL_STATE_ON)->on_click = toggle_spinners;
+	button_set_action(add_check_box(row, "转圈", CONTROL_STATE_ON), toggle_spinners, NULL, NULL);
 	static const ControlSize spinners[] = {CONTROL_SIZE_REGULAR, CONTROL_SIZE_SMALL, CONTROL_SIZE_MINI, CONTROL_SIZE_REGULAR};
 	for (int i = 0; i < 4; i++) add_indicator(row, PROGRESS_INDICATOR_STYLE_SPINNING, spinners[i], true)->displayed_when_stopped = i < 3;
 	Button *button = button_create("加 10%");
-	button->on_click = advance;
+	button_set_action(button, advance, NULL, NULL);
 	view_add_subview(panel, &button->base);
+	view_release(&button->base);
 }
 
 // MARK: ---按钮---
-static void SDLCALL count_click(Button *button) {
-	const char *title = button->label.text ? button->label.text : "图标";
-	const char *state = button->type != BUTTON_TYPE_PUSH_ON_PUSH_OFF ? "" : button->state == CONTROL_STATE_ON ? "，现在按下" : "，现在恢复";
+static void SDLCALL count_click(Button *button, void *context) {
+	(void)context;
+	const char *title = button_get_title(button) ? button_get_title(button) : "图标";
+	const char *state = button_get_type(button) != BUTTON_TYPE_PUSH_ON_PUSH_OFF ? "" : button_get_state(button) == CONTROL_STATE_ON ? "，现在按下" : "，现在恢复";
 	SDL_snprintf(demo.info_text, sizeof demo.info_text, "点了“%s”%s，一共 %d 次", title, state, ++demo.changes);
 	update_info();
 }
 
 static Button *add_button(View *parent, char *title, int icon, ImagePosition position) {
 	Button *button = button_create(title);
-	if (icon >= 0) button_set_image(button, create_icon((IconName)icon), position);
-	button->on_click = count_click;
+	if (icon >= 0) {
+		View *image = create_icon((IconName)icon);
+		button_set_image(button, image, position);
+		view_release(image);
+	}
+	button_set_action(button, count_click, NULL, NULL);
 	view_add_subview(parent, &button->base);
+	view_release(&button->base);
 	return button;
 }
 
@@ -332,7 +348,7 @@ static void create_buttons(View *panel) {
 	View *row = add_button_row(panel);
 	add_button(row, "取消", -1, 0);
 	add_button(row, "保存", -1, 0)->shortcut = SDLK_RETURN;
-	add_button(row, "不可用", -1, 0)->enabled = false;
+	button_set_enabled(add_button(row, "不可用", -1, 0), false);
 	row = add_button_row(panel);
 	add_button(row, "分享", ICON_SHARE, IMAGE_POSITION_LEADING);
 	add_button(row, "下一步", ICON_NEXT, IMAGE_POSITION_TRAILING);
@@ -345,14 +361,14 @@ static void create_buttons(View *panel) {
 	button = add_button(row, "不可用", ICON_STAR, IMAGE_POSITION_LEADING);
 	button_set_type(button, BUTTON_TYPE_PUSH_ON_PUSH_OFF);
 	button_set_state(button, CONTROL_STATE_ON);
-	button->enabled = false;
+	button_set_enabled(button, false);
 	row = add_button_row(panel);
 	row->spacing = 16;
 	static const IconName plain[] = {ICON_SHARE, ICON_STAR, ICON_TRASH, ICON_TRASH};
 	for (int i = 0; i < 4; i++) {
 		button = add_button(row, "没有底色", plain[i], IMAGE_POSITION_ONLY);
 		button_set_bordered(button, false);
-		button->enabled = i < 3;
+		button_set_enabled(button, i < 3);
 	}
 	static const struct { char *title; ControlSize size; } all[] = {
 		{"特大", CONTROL_SIZE_EXTRA_LARGE}, {"大", CONTROL_SIZE_LARGE}, {"标准", CONTROL_SIZE_REGULAR}, {"小", CONTROL_SIZE_SMALL}, {"最小", CONTROL_SIZE_MINI}
@@ -367,7 +383,7 @@ static void create_buttons(View *panel) {
 
 // MARK: ---下拉选择---
 static void SDLCALL show_choice(PopUpButton *button) {
-	SDL_snprintf(demo.info_text, sizeof demo.info_text, "%s“%s”", button->pulls_down ? "执行了" : "选中了", button->selected_item->title);
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "%s“%s”", button->pulls_down ? "执行了" : "选中了", menu_item_get_title(button->selected_item));
 	update_info();
 }
 
@@ -382,6 +398,7 @@ static PopUpButton *add_pop_up(View *parent, bool pulls_down, ControlSize size) 
 	pop_up_button_set_control_size(button, size);
 	button->on_change = show_choice;
 	view_add_subview(parent, &button->base);
+	view_release(&button->base);
 	return button;
 }
 
@@ -412,10 +429,15 @@ static void SDLCALL show_segment(SegmentedControl *control, int segment) {
 
 static SegmentedControl *add_segments(View *parent, SegmentSwitchTracking mode, char *const *titles, const IconName *icons, int count) {
 	SegmentedControl *control = segmented_control_create(mode);
-	for (int i = 0; i < count; i++) segmented_control_add_segment(control, titles ? titles[i] : NULL, icons ? create_icon(icons[i]) : NULL);
+	for (int i = 0; i < count; i++) {
+		View *image = icons ? create_icon(icons[i]) : NULL;
+		segmented_control_add_segment(control, titles ? titles[i] : NULL, image);
+		view_release(image);
+	}
 	segmented_control_set_selected(control, 0, true);
 	control->on_change = show_segment;
 	view_add_subview(parent, &control->base);
+	view_release(&control->base);
 	return control;
 }
 
@@ -449,9 +471,10 @@ static const struct { char *title; ControlSize size; } all_sizes[] = {
 
 static void SDLCALL show_number(Stepper *stepper) {
 	Label *label = stepper->userdata;
-	SDL_snprintf(label->text, 24, "%d", (int)stepper->value);
+	char text[24];
+	SDL_snprintf(text, sizeof text, "%d", (int)stepper->value);
+	label_set_text(label, text);
 	SDL_snprintf(demo.info_text, sizeof demo.info_text, "数值为 %d，一共改变 %d 次", (int)stepper->value, ++demo.changes);
-	view_set_needs_layout(&label->base);
 	update_info();
 }
 
@@ -471,13 +494,12 @@ static void SDLCALL show_minutes(Stepper *stepper) {
 }
 
 static Stepper *add_stepper(View *row, ControlSize size) {
-	char *text = demo.values[demo.value_count++ % (int)SDL_arraysize(demo.values)];
 	Stepper *stepper = stepper_create();
-	stepper->userdata = add_value(row, text);
+	stepper->userdata = add_value(row, "0");
 	stepper->on_change = show_number;
 	stepper_set_control_size(stepper, size);
-	SDL_strlcpy(text, "0", 24);
 	view_add_subview(row, &stepper->base);
+	view_release(&stepper->base);
 	return stepper;
 }
 
@@ -488,6 +510,7 @@ static void create_steppers(View *panel) {
 	field->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
 	field->base.width = 44;
 	view_add_subview(row, &field->base);
+	view_release(&field->base);
 	Stepper *stepper = stepper_create();
 	stepper_set_value(stepper, 12);
 	stepper->userdata = field;
@@ -495,6 +518,7 @@ static void create_steppers(View *panel) {
 	field->userdata = stepper;
 	field->on_submit = set_number;
 	view_add_subview(row, &stepper->base);
+	view_release(&stepper->base);
 	stepper = add_stepper(add_row(panel, "不循环", true), CONTROL_SIZE_REGULAR);
 	stepper->max_value = 5;
 	stepper->value_wraps = false;
@@ -506,6 +530,7 @@ static void create_steppers(View *panel) {
 		stepper = stepper_create();
 		stepper_set_control_size(stepper, all_sizes[i].size);
 		view_add_subview(row, &stepper->base);
+		view_release(&stepper->base);
 	}
 }
 
@@ -521,6 +546,7 @@ static SearchField *add_search(View *panel, char *title, ControlSize size) {
 	search->on_search = show_search;
 	search_field_set_control_size(search, size);
 	view_add_subview(add_row(panel, title, true), &search->base);
+	view_release(&search->base);
 	return search;
 }
 
@@ -564,6 +590,7 @@ static ComboBox *add_combo(View *panel, char *title, ControlSize size, int count
 	combo->on_select = show_combo;
 	combo->field.on_change = show_typed;
 	view_add_subview(add_row(panel, title, true), &combo->base);
+	view_release(&combo->base);
 	return combo;
 }
 
@@ -573,7 +600,7 @@ static void create_combos(View *panel) {
 	add_combo(panel, "三项", CONTROL_SIZE_REGULAR, 3);
 	ComboBox *combo = add_combo(panel, "补全", CONTROL_SIZE_REGULAR, 7);
 	combo->completes = true;
-	combo->field.placeholder = "输入 M 试试";
+	text_field_set_placeholder(&combo->field, "输入 M 试试");
 	combo_box_select_index(combo, -1);
 	add_combo(panel, "不可用", CONTROL_SIZE_REGULAR, 3)->field.enabled = false;
 	for (size_t i = 0; i < SDL_arraysize(all_sizes); i++) {
@@ -592,20 +619,24 @@ static void SDLCALL count_password(TextField *field) {
 static void create_passwords(View *panel) {
 	panel->spacing = 14;
 	SecureTextField *secure = secure_text_field_create();
-	secure->field.placeholder = "密码";
+	text_field_set_placeholder(&secure->field, "密码");
 	secure->field.on_change = count_password;
 	view_add_subview(add_row(panel, "密码", true), &secure->base);
+	view_release(&secure->base);
 	TextField *field = text_field_create("普通输入框");
 	view_add_subview(add_row(panel, "对照", true), &field->base);
+	view_release(&field->base);
 	secure = secure_text_field_create();
 	text_field_set_text(&secure->field, "abc123");
 	secure->field.enabled = false;
 	view_add_subview(add_row(panel, "不可用", true), &secure->base);
+	view_release(&secure->base);
 	for (size_t i = 0; i < SDL_arraysize(all_sizes); i++) {
 		secure = secure_text_field_create();
 		text_field_set_text(&secure->field, "abc123");
 		text_field_set_control_size(&secure->field, all_sizes[i].size);
 		view_add_subview(add_row(panel, all_sizes[i].title, true), &secure->base);
+		view_release(&secure->base);
 	}
 }
 
@@ -637,14 +668,15 @@ static const ControlPage pages[] = {
 		"应看到：每个字是一个圆点。双击全选，不能拷贝，可以粘贴。按词移动时每次只移动一个字。", create_passwords, false}
 };
 
-static void SDLCALL toggle_slow(Button *button) {
-	demo.slow = button->state == CONTROL_STATE_ON;
+static void SDLCALL toggle_slow(Button *button, void *context) {
+	(void)context;
+	demo.slow = button_get_state(button) == CONTROL_STATE_ON;
 }
 
 static void show_page(const ControlPage *page) {
 	View *detail = demo.detail;
 	while (detail->first_child) view_destroy(detail->first_child);
-	demo.changes = demo.panel_count = demo.value_count = 0;
+	demo.changes = demo.panel_count = 0;
 	add_text(detail, page->title, 20, FONT_WEIGHT_BOLD, COLOR_LABEL);
 	const SDL_Color green = color_create_dynamic((SDL_Color){0, 110, 60, 255}, (SDL_Color){100, 215, 150, 255});
 	add_text(detail, page->action, 13, FONT_WEIGHT_REGULAR, COLOR_LABEL)->base.sizing_rule_horizontal = SIZING_RULE_GROW;
@@ -664,7 +696,7 @@ static void show_page(const ControlPage *page) {
 	SDL_strlcpy(demo.info_text, "还没有操作", sizeof demo.info_text);
 	demo.info = add_text(detail, demo.info_text, 13, FONT_WEIGHT_REGULAR, COLOR_SECONDARY_LABEL);
 	demo.slow = false;
-	if (page->animates) add_check_box(detail, "慢放 10 倍", CONTROL_STATE_OFF)->on_click = toggle_slow;
+	if (page->animates) button_set_action(add_check_box(detail, "慢放 10 倍", CONTROL_STATE_OFF), toggle_slow, NULL, NULL);
 	view_set_needs_layout(detail);
 }
 
@@ -683,7 +715,7 @@ static View *SDLCALL get_cell(TableView *table, int row) {
 		cell->padding = (EdgeInset){.left = 8, .right = 8};
 		add_text(cell, NULL, 13, FONT_WEIGHT_REGULAR, COLOR_LABEL);
 	}
-	TO_VIEW(cell->first_child, Label)->text = pages[row].title;
+	label_set_text(TO_VIEW(cell->first_child, Label), pages[row].title);
 	return cell;
 }
 
@@ -710,6 +742,7 @@ static bool open_window(const char *name) {
 	list->base.width = 140;
 	list->base.sizing_rule_vertical = SIZING_RULE_GROW;
 	view_add_subview(content, &list->base);
+	view_release(&list->base);
 	View *detail = demo.detail = add_stack(content, AXIS_VERTICAL, 12);
 	detail->padding = (EdgeInset){20, 20, 20, 20};
 	detail->sizing_rule_horizontal = detail->sizing_rule_vertical = SIZING_RULE_GROW;

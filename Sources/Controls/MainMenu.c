@@ -169,7 +169,7 @@ static void SDLCALL update_windows_menu(Menu *menu) {
 		if (item->action == window_perform_zoom) item->enabled = window && resizable && !full;
 		if (item->action != window_toggle_full_screen) continue;
 		item->enabled = window && (resizable || full);
-		item->title = full ? translate("Exit Full Screen", "退出全屏幕") : translate("Enter Full Screen", "进入全屏幕");
+		menu_item_set_title(item, full ? translate("Exit Full Screen", "退出全屏幕") : translate("Enter Full Screen", "进入全屏幕"));
 	}
 }
 

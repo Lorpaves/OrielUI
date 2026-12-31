@@ -34,8 +34,8 @@ int main(int argc, char **argv) {
 	//
 	// Button *open_image = button_init("➕");
 	// Label *open_title = label_create("Open Window...");
-	// view_add_subview(window_submenu_open, AS_VIEW(open_image));
-	// view_add_subview(window_submenu_open, AS_VIEW(open_title));
+	// view_add_subview(window_submenu_open, image_as_view(open_image));
+	// view_add_subview(window_submenu_open, label_as_view(open_title));
 	//
 	// view_add_subview(root_view, window_submenu_open);
 
@@ -50,8 +50,8 @@ int main(int argc, char **argv) {
 	// View *window_submenu_open = view_create();
 	// Button *open_image = button_init("➕");
 	// Label *open_title = label_create("Open Window...");
-	// view_add_subview(window_submenu_open, AS_VIEW(open_image));
-	// view_add_subview(window_submenu_open, AS_VIEW(open_title));
+	// view_add_subview(window_submenu_open, image_as_view(open_image));
+	// view_add_subview(window_submenu_open, label_as_view(open_title));
 	// View *window_submenu_close = view_create();
 	// view_add_subview(window_menu, window_submenu_open);
 	// view_add_subview(window_menu, window_submenu_close);
@@ -67,13 +67,13 @@ int main(int argc, char **argv) {
 	// printf("-------------------------------------\n");
 	// print_subviews(root_view, 0);
 	// printf("-------------------------------------\n");
-	// view_remove_subview(window_menu, window_submenu_open);
+	// view_remove_from_superview(window_submenu_open);
 	// print_subviews(root_view, 0);
 	// printf("-------------------------------------\n");
 	// view_insert_subview_left(file_menu, window_submenu_open, file_submenu_export);
 	// print_subviews(root_view, 0);
 	// printf("-------------------------------------\n");
-	// view_remove_subview(file_menu, file_submenu_export);
+	// view_remove_from_superview(file_submenu_export);
 
 	// root_view->axis = AXIS_VERTICAL;
 	// window_submenu_open->axis = AXIS_VERTICAL;

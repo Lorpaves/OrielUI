@@ -1,4 +1,5 @@
 #include "TableView.h"
+#include "View/SubviewInternal.h"
 #include "Menu.h"
 #include "Reorder.h"
 #include "Foundation/utils.h"
@@ -1480,6 +1481,6 @@ TableView *table_view_create(void) {
 	TableView *table = calloc(1, sizeof(TableView));
 	if (!table) return NULL;
 	table_view_init(table);
-	table->base.allocated = true;
+	view_manage_allocation(&table->base);
 	return table;
 }

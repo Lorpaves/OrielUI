@@ -1,4 +1,5 @@
 #include "View.h"
+#include "View/SubviewInternal.h"
 #include "PathDraw.h"
 #include "ViewInternal.h"
 #include <stdlib.h>
@@ -27,7 +28,7 @@ View *view_create(void) {
 	View *view = calloc(1, sizeof(View));
 	if (!view) { return NULL; }
 	view_init(view);
-	view->allocated = true;
+	view_manage_allocation(view);
 	return view;
 }
 
@@ -41,60 +42,83 @@ void view_init(View *view) {
 	};
 }
 
+void view_set_hidden(View *view, bool hidden) {
+	if (view->hidden == hidden) return;
+	view->hidden = hidden;
+	view_set_needs_layout(view);
+}
+
+void view_set_padding(View *view, EdgeInset padding) {
+	view->padding = padding;
+	view_set_needs_layout(view);
+}
+
+void view_set_spacing(View *view, float spacing) {
+	if (view->spacing == spacing) return;
+	view->spacing = spacing;
+	view_set_needs_layout(view);
+}
+
+void view_set_axis(View *view, enum Axis axis) {
+	if (view->axis == axis) return;
+	view->axis = axis;
+	view_set_needs_layout(view);
+}
+
+void view_set_opacity(View *view, float opacity) {
+	if (view->opacity == opacity) return;
+	view->opacity = opacity;
+	view_set_needs_display(view);
+}
+
+void view_set_corner_radii(View *view, CornerRadii radii) {
+	view->corner_radius = radii;
+	view_set_needs_display(view);
+}
+
 bool view_is_dark(const View *view) {
 	while (view && view->appearance == APPEARANCE_INHERIT) view = view->parent;
 	return view ? view->appearance == APPEARANCE_DARK : SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK;
 }
 
-// 0.  make sure it's parent must be `self`.
-// 1. check the subview's position: head, tail or in the middle
-// 2. head:  check if it's only child of it's parent.
-// 		- if it is: clear parent first child and last child pointer
-// 		- if not: which means it's first child,  make it's right sibling to first child.
-// 3. tail: since we checked it's only child case, so we only need deal with the only case which it's last child.
-//		- make it's left sibling to parent's last child. make sure the new last child's right sibling to be NULL;
-// 4. middle:
-// 		- update it's left sibling's right sibling to it's right sibling.
-// 		- update it's right sibling's left to it's left sibling.
-// 5. free up it's left, right sibling and parent.
-static void unlink_view(View *subview) {
-	View *self = subview->parent;
-	if (!self) { return; }
-	if (self->first_child == subview) {
-		if (self->last_child == subview) {
-			self->first_child = NULL;
-			self->last_child = NULL;
-		} else {
-			self->first_child = subview->next_sibling;
-			self->first_child->prev_sibling = NULL;
-		}
-	} else if (self->last_child == subview) {
-		self->last_child = subview->prev_sibling;
-		subview->prev_sibling->next_sibling = NULL;
-	} else {
-		subview->prev_sibling->next_sibling = subview->next_sibling;
-		subview->next_sibling->prev_sibling = subview->prev_sibling;
+// 子视图链表不负责增减引用。重排、换父视图、进入和离开动画都只转移同一份引用。
+static void unlink_view(View *child) {
+	View *parent = child->parent;
+	if (!parent) return;
+	if (child->prev_sibling) child->prev_sibling->next_sibling = child->next_sibling;
+	else parent->first_child = child->next_sibling;
+	if (child->next_sibling) child->next_sibling->prev_sibling = child->prev_sibling;
+	else parent->last_child = child->prev_sibling;
+	child->parent = child->prev_sibling = child->next_sibling = NULL;
+	child->omitted = child->follows_parent = false;
+	child->shift = (SDL_FPoint){0};
+	view_note_removed(child);
+}
+
+void view_remove_from_superview(View *view) {
+	View *parent = view_get_superview(view);
+	if (!parent) return;
+	view_set_needs_layout(view);
+	unlink_view(view);
+	if (animation_leave(parent, view, view->internal.references != 0)) return;
+	animation_reset(view);
+	view_release(view);
+}
+
+static bool prepare_insertion(View *parent, View *child) {
+	if (!parent || !child || parent->internal.destroying || child->internal.destroying) return false;
+	for (View *ancestor = parent; ancestor; ancestor = ancestor->parent) {
+		if (ancestor == child) return false;
 	}
-	subview->prev_sibling = NULL;
-	subview->next_sibling = NULL;
-	subview->parent = NULL;
-	subview->omitted = subview->follows_parent = false;
-	subview->shift = (SDL_FPoint){0};
-	view_note_removed(subview);
-}
-
-void view_remove_subview(View *self, View *subview) {
-	if (!self || !subview || subview->parent != self) { return; }
-	view_set_needs_layout(subview);
-	unlink_view(subview);
-	if (!animation_leave(self, subview, false)) { animation_reset(subview); }
-}
-
-// 准备添加到 parent，先离开原来的位置，保留正在进行的动画。
-static void detach_view(View *subview, View *parent) {
-	view_set_needs_layout(subview);
-	unlink_view(subview);
-	animation_return(subview, parent);
+	if (!child->parent && !animation_is_leaving(child)) {
+		if (child->internal.window && view_get_window(child)) return false;
+		view_retain(child);
+	}
+	view_set_needs_layout(child);
+	unlink_view(child);
+	animation_return(child, parent);
+	view_set_needs_layout(parent);
+	return true;
 }
 
 static void link_last(View *self, View *subview) {
@@ -109,15 +133,28 @@ static void link_last(View *self, View *subview) {
 	subview->next_sibling = NULL;
 }
 
-// 1. if subview already has a parent, remove it first. It may be `self`, then it moves to the end.
-// 2. get self's last child, last child if exists it will be  subview's  left sibling, point the left sib right to the current subview;
-// 3. assign the subview to self's last child
-// 4. the subview's left is old last child, right is null;
-void view_add_subview(View *self, View *subview) {
-	if (!self || !subview || self == subview) { return; }
-	detach_view(subview, self);
-	view_set_needs_layout(self);
-	link_last(self, subview);
+void view_add_subview(View *parent, View *child) {
+	if (prepare_insertion(parent, child)) link_last(parent, child);
+}
+
+void view_insert_subview_left(View *parent, View *child, View *before) {
+	if (!before || before == child || before->parent != parent || !prepare_insertion(parent, child)) return;
+	child->parent = parent;
+	child->prev_sibling = before->prev_sibling;
+	child->next_sibling = before;
+	if (before->prev_sibling) before->prev_sibling->next_sibling = child;
+	else parent->first_child = child;
+	before->prev_sibling = child;
+}
+
+void view_insert_subview_right(View *parent, View *child, View *after) {
+	if (!after || after == child || after->parent != parent || !prepare_insertion(parent, child)) return;
+	child->parent = parent;
+	child->next_sibling = after->next_sibling;
+	child->prev_sibling = after;
+	if (after->next_sibling) after->next_sibling->prev_sibling = child;
+	else parent->last_child = child;
+	after->next_sibling = child;
 }
 
 void view_attach_subview(View *self, View *subview) {
@@ -138,12 +175,51 @@ bool view_dismiss_subview(View *subview) {
 	return false;
 }
 
+void view_set_context(View *view, void *context, void (SDLCALL *destroy_context)(void *)) {
+	if (!view || view->internal.destroying) {
+		if (destroy_context) destroy_context(context);
+		return;
+	}
+	void *old = view->internal.context;
+	void (SDLCALL *destroy_old)(void *) = view->internal.destroy_context;
+	view->internal.context = context;
+	view->internal.destroy_context = destroy_context;
+	if (destroy_old) destroy_old(old);
+}
+
+void view_manage_allocation(View *view) {
+	SDL_assert(view && !view->internal.references && !view->parent);
+	view->internal.references = 1;
+}
+
+View *view_retain(View *view) {
+	if (!view || !view->internal.references || view->internal.destroying) return NULL;
+	view->internal.references++;
+	return view;
+}
+
+void view_release(View *view) {
+	if (!view || !view->internal.references) return;
+	// 归还外部引用时不能把仍由父视图持有的控件移除。
+	if (view->internal.references > 1) view->internal.references--;
+	else view_destroy(view);
+}
+
 void view_destroy(View *view) {
-	if (!view) { return; }
+	if (!view || view->internal.destroying) return;
+	view->internal.destroying = true; // 释放上下文时可能再次进入
 	view_set_needs_layout(view);
 	unlink_view(view);
 	view_forget_window(view);
 	view_leave_window(view);
+	if (view->internal.references > 1) {
+		// 外部仍持有它。保留子视图和控件数据，但不能再使用旧窗口及父视图的动画。
+		view->internal.window = 0;
+		animation_reset(view);
+		view->internal.destroying = false;
+		view_release(view);
+		return;
+	}
 	while (view->first_child) { view_destroy(view->first_child); }
 	view_forget_states(view);
 	view_forget_events(view);
@@ -154,7 +230,10 @@ void view_destroy(View *view) {
 		view->internal.clip_cache = NULL;
 	}
 	if (view_get_class(view)->deinit) { view_get_class(view)->deinit(view); }
-	if (view->allocated) { free(view); }
+	if (view->internal.destroy_context) view->internal.destroy_context(view->internal.context);
+	view->internal.context = NULL;
+	view->internal.destroy_context = NULL;
+	if (view->internal.references) free(view);
 }
 
 void view_destroy_animated(View *view) {
@@ -163,59 +242,6 @@ void view_destroy_animated(View *view) {
 	view_set_needs_layout(view);
 	unlink_view(view);
 	if (!parent || !animation_leave(parent, view, true)) { view_destroy(view); }
-}
-
-void view_insert_subview_left(View *self,  View *subview, View *target_view) {
-  if  (!self || !subview || !target_view) { return; }
-	
-	if (subview == target_view || subview == self ||  target_view == self) { return; }
-
-	if (target_view->parent != self) { return; }
-
-	detach_view(subview, self);
-	view_set_needs_layout(self);
-	if (target_view == self->first_child) {
-		self->first_child = subview;
-	} else {
-		target_view->prev_sibling->next_sibling = subview;
-	}
-	subview->prev_sibling = target_view->prev_sibling;
-	target_view->prev_sibling = subview;
-	subview->next_sibling = target_view;
-
-	subview->parent = self;
-}
-
-void view_insert_subview_right(View *self, View *subview, View* target_view) {
- if (!self || !subview || !target_view) { return; }
-
- if (self == subview || self == target_view ||  subview == target_view) { return; }
- if (target_view->parent != self) { return; }
- 
- detach_view(subview, self);
-	view_set_needs_layout(self);
-
- // check if it's last child 
- if (self->last_child == target_view) {
-	self->last_child = subview;
- } else {
-	 target_view->next_sibling->prev_sibling = subview;
- }
- subview->prev_sibling = target_view;
- subview->next_sibling = target_view->next_sibling;
- target_view->next_sibling = subview;
- subview->parent = self;
-}
-
-static int get_subviews_count(View *view) {
-	View *current = view->first_child;
-	if (!current) { return 0; }
-	int num_of_subviews = 1;
-	while (current) {
-		num_of_subviews += 1;
-		current = current->next_sibling;
-	}
-	return num_of_subviews;
 }
 
 // MARK: ---Scroll---

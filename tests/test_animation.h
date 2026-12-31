@@ -281,7 +281,7 @@ static void test_animation_transition(void) {
 	stage_init(&stage);
 	View *root = &stage.root, *box = &stage.box;
 	root->alignment_x = root->alignment_y = 0;
-	view_remove_subview(root, box);
+	view_remove_from_superview(box);
 	assert(!box->parent && !root->internal.animator); // 没有动画时立即移除
 	stage_draw(&stage, 0);
 
@@ -301,7 +301,7 @@ static void test_animation_transition(void) {
 	box->transition = TRANSITION_MOVE_BOTTOM | TRANSITION_OPACITY;
 	animation_begin(root, ANIMATION_LINEAR(1));
 	animation_on_complete(count_complete, &completed);
-	view_remove_subview(root, box);
+	view_remove_from_superview(box);
 	animation_end();
 	assert(!box->parent && !root->first_child && animation_first_leaving(root) == box);
 	stage_draw(&stage, 3);
@@ -319,27 +319,31 @@ static void test_animation_transition(void) {
 	assert(stage.shown_box.y == 0 && stage.shown_box.opacity == 1);
 
 	// 播放完毕后释放。途中销毁父视图时一起释放。
+	int released = 0;
 	View *temporary[2];
 	for (int i = 0; i < 2; i++) {
 		temporary[i] = view_create();
 		temporary[i]->sizing_rule_horizontal = temporary[i]->sizing_rule_vertical = SIZING_RULE_FIXED;
 		temporary[i]->width = temporary[i]->height = 10;
+		view_set_context(temporary[i], &released, count_complete);
 		view_add_subview(root, temporary[i]);
+		view_release(temporary[i]);
 	}
 	stage_draw(&stage, 6);
 	completed = 0;
 	animation_begin(root, ANIMATION_LINEAR(1));
 	animation_on_complete(count_complete, &completed);
-	view_destroy_animated(temporary[0]);
+	view_remove_from_superview(temporary[0]);
 	animation_end();
 	stage_draw(&stage, 6);
-	assert(stage_draw(&stage, 6.9) && animation_first_leaving(root) == temporary[0]);
-	assert(!stage_draw(&stage, 7.1) && !animation_first_leaving(root) && completed == 1);
+	assert(stage_draw(&stage, 6.9) && animation_first_leaving(root) == temporary[0] && !released);
+	assert(!stage_draw(&stage, 7.1) && !animation_first_leaving(root) && completed == 1 && released == 1);
 	animation_begin(root, ANIMATION_LINEAR(1));
 	view_destroy_animated(temporary[1]);
 	animation_end();
 	stage_draw(&stage, 8);
 	stage_destroy(&stage);
+	assert(released == 2);
 	printf("PASS: %s\n", __func__);
 }
 

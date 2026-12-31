@@ -50,6 +50,7 @@ static void SDLCALL add_on_move(View *view) {
 	child->background = background_color((SDL_Color){'n', 0, 0, 255});
 	child->view_class = &state_class;
 	view_add_subview(view, child);
+	view_release(child);
 }
 
 // 期望的顺序由 NSView 的 viewDidMoveToWindow、viewDidHide 等方法得到。root 的外观相当于窗口的。
@@ -93,14 +94,14 @@ static void test_view_state(void) {
 	assert(states_are(&root, "d.hide b.hide c.hide "));
 	view_add_subview(&d, &e);
 	assert(states_are(&root, "e.hide e.light e.in "));
-	view_remove_subview(&d, &e);
+	view_remove_from_superview(&e);
 	assert(states_are(&root, "e.unhide e.out "));
 	f.hidden = true;
 	view_add_subview(&root, &f);
 	assert(states_are(&root, "f.hide f.light f.in "));
 	root.appearance = APPEARANCE_DARK;
 	assert(states_are(&root, "a.dark d.dark f.dark "));
-	view_remove_subview(&root, &d);
+	view_remove_from_superview(&d);
 	assert(states_are(&root, "c.out b.out d.out "));
 
 	// 又恢复原状的不调用。还没有告诉它们就销毁时立即调用，之后不再调用。
@@ -109,7 +110,7 @@ static void test_view_state(void) {
 	assert(states_are(&root, ""));
 	view_add_subview(&root, &d);
 	assert(states_are(&root, "c.in b.in d.in ")); // 外观和隐藏与离开时相同
-	view_remove_subview(&d, &b);
+	view_remove_from_superview(&b);
 	view_destroy(&d);
 	assert(SDL_strcmp(state_log, "d.out ") == 0);
 	*state_log = '\0';
@@ -128,7 +129,7 @@ static void test_view_state(void) {
 		assert(states_are(&root, "a.key "));
 		view_add_subview(&root, &e);
 		assert(states_are(&root, "e.in e.key "));
-		view_remove_subview(&root, &e);
+		view_remove_from_superview(&e);
 		assert(states_are(&root, "e.nokey e.out "));
 		SDL_HideWindow(window);
 		assert(states_are(&root, "a.nokey "));

@@ -120,6 +120,7 @@ struct GridView {
 };
 
 GridView *grid_view_create(void);
+static inline View *grid_view_as_view(GridView *control) { return control ? &control->base : NULL; }
 void grid_view_init(GridView *grid);
 
 // 在 cell_for_item、header_for_section 等函数中调用，返回一个可以重复使用的视图，没有时返回 NULL，需要新建一个。

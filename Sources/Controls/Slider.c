@@ -304,6 +304,6 @@ Slider *slider_create(void) {
 	Slider *slider = calloc(1, sizeof *slider);
 	if (!slider) return NULL;
 	slider_init(slider);
-	slider->base.allocated = true;
+	view_manage_allocation(&slider->base);
 	return slider;
 }

@@ -18,7 +18,7 @@ bool application_is_active(void) {
 }
 
 // MARK: ---事件---
-// 之后可能执行了应用的代码，如按钮的 on_click、菜单项和快捷键。它可能改变了其他窗口，全部重新绘制。
+// 之后可能执行了应用的代码，如按钮的动作、菜单项和快捷键。它可能改变了其他窗口，全部重新绘制。
 static bool may_run_actions(Uint32 type) {
 	return type == SDL_EVENT_MOUSE_BUTTON_UP || type == SDL_EVENT_FINGER_UP || type == SDL_EVENT_KEY_DOWN || type == SDL_EVENT_TEXT_INPUT ||
 		type == SDL_EVENT_DROP_COMPLETE || type >= SDL_EVENT_USER;
@@ -68,7 +68,7 @@ static void push_reopen(void) {
 
 static void reopen(void) {
 	bool visible = has_visible_window();
-	if (delegate->should_handle_reopen && !delegate->should_handle_reopen(visible)) return;
+	if (delegate->should_handle_reopen && !delegate->should_handle_reopen(visible, delegate->context)) return;
 	for (Window *window = window_get_first(); window; window = window_get_next(window)) {
 		SDL_WindowFlags flags = SDL_GetWindowFlags(window->handle);
 		if (!(flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) return; // 已经有看得见的
@@ -79,7 +79,7 @@ static void reopen(void) {
 }
 
 static bool terminates_after_last_window(void) {
-	if (delegate->should_terminate_after_last_window_closed) return delegate->should_terminate_after_last_window_closed();
+	if (delegate->should_terminate_after_last_window_closed) return delegate->should_terminate_after_last_window_closed(delegate->context);
 #ifdef SDL_PLATFORM_MACOS
 	return false;
 #else
@@ -91,18 +91,18 @@ static void update_active(void) {
 	bool now = application_is_active();
 	if (now == active) return;
 	active = now;
-	void (SDLCALL *method)(void) = now ? delegate->did_become_active : delegate->did_resign_active;
-	if (method) method();
+	void (SDLCALL *method)(void *) = now ? delegate->did_become_active : delegate->did_resign_active;
+	if (method) method(delegate->context);
 }
 
 static void process(const SDL_Event *event) {
-	if (delegate->handle_event && delegate->handle_event(event)) return;
+	if (delegate->handle_event && delegate->handle_event(event, delegate->context)) return;
 	if (event->type == SDL_EVENT_QUIT) {
-		if (!delegate->should_terminate || delegate->should_terminate()) running = false;
+		if (!delegate->should_terminate || delegate->should_terminate(delegate->context)) running = false;
 	} else if (event->type == reopen_event && reopen_event) {
 		reopen();
 	} else if (event->type == SDL_EVENT_DROP_FILE && !event->drop.windowID) {
-		if (delegate->open_file) delegate->open_file(event->drop.data);
+		if (delegate->open_file) delegate->open_file(event->drop.data, delegate->context);
 	} else if (!application_send_event(event) && view_send_menu_event(NULL, event)) { // 没有窗口时，菜单仍然可以使用
 		view_set_needs_display(NULL);
 	}
@@ -132,7 +132,7 @@ int application_run(const ApplicationDelegate *new_delegate) {
 	active = false;
 	if (!reopen_event) reopen_event = SDL_RegisterEvents(1);
 	system_application_set_reopen_handler(push_reopen);
-	if (delegate->did_finish_launching) delegate->did_finish_launching();
+	if (delegate->did_finish_launching) delegate->did_finish_launching(delegate->context);
 	for (Uint64 next = 0; running;) {
 		Uint64 now = wait_frame(next);
 		SDL_Event event;
@@ -142,7 +142,7 @@ int application_run(const ApplicationDelegate *new_delegate) {
 		update_active();
 		if (window_take_closed() && !has_visible_window() && terminates_after_last_window()) SDL_PushEvent(&(SDL_Event){.quit = {.type = SDL_EVENT_QUIT}});
 	}
-	if (delegate->will_terminate) delegate->will_terminate();
+	if (delegate->will_terminate) delegate->will_terminate(delegate->context);
 	for (Window *window; (window = window_get_first());) {
 		window->released_when_closed = true;
 		window_close(window);

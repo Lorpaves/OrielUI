@@ -432,7 +432,7 @@ static void test_scroll_layout(void) {
 
 	// 到达边缘后停止，水平方向没有开启。内容变短后回到新的末尾。
 	assert(scroll_view_scroll_to(&list, 50, 99999) && list.y.position == list.y.content - 100 && list.x.position == 0);
-	while (list.base.last_child != &rows[5]) view_remove_subview(&list.base, list.base.last_child);
+	while (list.base.last_child != &rows[5]) view_remove_from_superview(list.base.last_child);
 	view_layout(&root);
 	assert(list.y.content == 8 + 6 * 20 + 5 * 2 && list.y.position == list.y.content - 100);
 
@@ -875,7 +875,7 @@ static View *SDLCALL make_tall_row(TableView *table, int row) {
 	view = view_create();
 	init_box(view, 10, 60);
 	view->sizing_rule_horizontal = SIZING_RULE_GROW;
-	view->allocated = true;
+	view_manage_allocation(view);
 	return view;
 }
 
@@ -1020,12 +1020,18 @@ static void test_view_tree(void) {
 	// 释放整棵树：每个视图只释放一次，create 创建的连同内存一起释放（由 ASan 检查）。
 	for (int i = 0; i < 3; i++) override_class(&items[i])->deinit = count_deinit;
 	view_add_subview(&a, &b);
-	view_add_subview(y, &label_create("Label")->base);
-	view_add_subview(y, &button_create("Button")->base);
-	ScrollView *scroll = scroll_view_create();
-	view_add_subview(&scroll->base, &image_create(NULL)->base);
-	view_add_subview(&scroll->base, view_create());
-	view_add_subview(x, &scroll->base);
+	View *label = label_as_view(label_create("Label")), *button = button_as_view(button_create("Button"));
+	View *scroll = scroll_view_as_view(scroll_view_create()), *image = image_as_view(image_create(NULL)), *plain = view_create();
+	view_add_subview(y, label);
+	view_add_subview(y, button);
+	view_add_subview(scroll, image);
+	view_add_subview(scroll, plain);
+	view_add_subview(x, scroll);
+	view_release(label);
+	view_release(button);
+	view_release(image);
+	view_release(plain);
+	view_release(scroll);
 	view_layout(&a);
 	for (int i = 0; i < 3; i++) items[i].x = 0;
 	view_destroy(&b);
@@ -1035,8 +1041,9 @@ static void test_view_tree(void) {
 	printf("PASS: %s\n", __func__);
 }
 
-static void SDLCALL count_click(Button *button) {
-	++*(int *)button->userdata;
+static void SDLCALL count_click(Button *button, void *context) {
+	(void)button;
+	++*(int *)context;
 }
 
 // 在 down 按下，依次移动到 path 中的位置，最后在原地松开。返回点击次数的变化。
@@ -1071,8 +1078,7 @@ static void test_button_click(void) {
 
 	// 占据 (100, 100) 到 (200, 140)。
 	button_init(&button, "Button");
-	button.on_click = count_click;
-	button.userdata = &clicks;
+	button_set_action(&button, count_click, &clicks, NULL);
 	button.base.sizing_rule_horizontal = button.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	button.base.width = 100;
 	button.base.height = 40;
@@ -1137,8 +1143,7 @@ static void test_button_click(void) {
 	int inner_clicks = 0;
 	Button inner;
 	button_init(&inner, "x");
-	inner.on_click = count_click;
-	inner.userdata = &inner_clicks;
+	button_set_action(&inner, count_click, &inner_clicks, NULL);
 	view_add_subview(&button.base, &inner.base);
 	view_layout(&root);
 	clicks = 0;
@@ -1154,11 +1159,9 @@ static void test_button_click(void) {
 	printf("PASS: %s\n", __func__);
 }
 
-static void SDLCALL remove_button(Button *button) {
-	++*(int *)button->userdata;
-	view_remove_subview(button->base.parent, &button->base);
-	button_deinit(button);
-	free(button);
+static void SDLCALL remove_button(Button *button, void *context) {
+	++*(int *)context;
+	view_remove_from_superview(button_as_view(button));
 }
 
 static void test_button_in_scroll(void) {
@@ -1175,8 +1178,7 @@ static void test_button_in_scroll(void) {
 	view_add_subview(&root, &scroll.base);
 	for (int i = 0; i < 3; i++) {
 		button_init(&buttons[i], "Row");
-		buttons[i].on_click = count_click;
-		buttons[i].userdata = &clicks[i];
+		button_set_action(&buttons[i], count_click, &clicks[i], NULL);
 		buttons[i].base.sizing_rule_horizontal = buttons[i].base.sizing_rule_vertical = SIZING_RULE_FIXED;
 		buttons[i].base.width = buttons[i].base.height = 100;
 		view_add_subview(&scroll.base, &buttons[i].base);
@@ -1223,9 +1225,9 @@ static void test_button_in_scroll(void) {
 	int removed = 0;
 	Button *temporary = button_create("Remove");
 	assert(temporary);
-	temporary->on_click = remove_button;
-	temporary->userdata = &removed;
+	button_set_action(temporary, remove_button, &removed, NULL);
 	view_add_subview(&root, &temporary->base);
+	view_release(&temporary->base);
 	view_layout(&root);
 	press_and_release(&root, &removed, (SDL_FPoint){temporary->base.x + 5, temporary->base.y + 5}, NULL, 0);
 	assert(removed == 1 && root.last_child == &scroll.base);
@@ -1346,9 +1348,8 @@ static void test_button_keys(void) {
 	init_box(&root, 300, 100);
 	button_init(&button, "Button");
 	button_init(&confirm, "OK");
-	button.on_click = confirm.on_click = count_click;
-	button.userdata = &clicks;
-	confirm.userdata = &defaults;
+	button_set_action(&button, count_click, &clicks, NULL);
+	button_set_action(&confirm, count_click, &defaults, NULL);
 	confirm.shortcut = SDLK_RETURN;
 	button.base.focus_rule = FOCUS_ALWAYS;
 	view_add_subview(&root, &button.base);
@@ -1381,10 +1382,10 @@ static void test_button_keys(void) {
 	int removed = 0;
 	Button *temporary = button_create("Remove");
 	assert(temporary);
-	temporary->on_click = remove_button;
-	temporary->userdata = &removed;
+	button_set_action(temporary, remove_button, &removed, NULL);
 	temporary->shortcut = SDLK_ESCAPE;
 	view_add_subview(&root, &temporary->base);
+	view_release(&temporary->base);
 	view_layout(&root);
 	assert(send_key(&root, SDLK_ESCAPE, 0, false) && removed == 1 && root.last_child == &confirm.base);
 	button_deinit(&button);
@@ -2148,7 +2149,7 @@ static void test_attachment_sizing(void) {
 	assert(label.base.height == label.text_height && inner.base.x == wide.x && inner.base.y == wide.y);
 	// 不能缩小的附件决定 Label 的最小宽度，可以缩小的只到里面最长的词。
 	assert(label.base.view_class->get_min_width(&label.base) < 40);
-	view_remove_subview(&wide, &inner.base);
+	view_remove_from_superview(&inner.base);
 
 	// 省略的部分不显示，也不响应点击和键盘，展开后恢复。
 	attributed_text_append(text, "\n第二行", (TextStyle){0});
@@ -2193,8 +2194,8 @@ static void test_attachment_sizing(void) {
 }
 
 // 文字中的按钮与普通按钮一样点击，里面可以把自己从文字中删除并释放。
-static void SDLCALL remove_from_text(Button *button) {
-	AttributedText *text = button->userdata;
+static void SDLCALL remove_from_text(Button *button, void *context) {
+	AttributedText *text = context;
 	attributed_text_remove(text, attributed_text_find_view(text, &button->base));
 	view_destroy(&button->base);
 }
@@ -2207,8 +2208,7 @@ static void test_attachment_click(void) {
 	view_add_subview(&root, &label.base);
 	AttributedText *text = label.text = attributed_text_create("点击 ");
 	Button *button = button_create("删除"), *stays = button_create("保留");
-	button->on_click = remove_from_text;
-	button->userdata = text;
+	button_set_action(button, remove_from_text, text, NULL);
 	attributed_text_append_attachment(text, (TextAttachment){.view = &button->base, .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
 	attributed_text_append_attachment(text, (TextAttachment){.view = &stays->base, .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
 	view_layout(&root);
@@ -2220,7 +2220,9 @@ static void test_attachment_click(void) {
 	assert(label.base.first_child == &stays->base && !attributed_text_find_view(text, &button->base).length);
 	view_layout(&root);
 	assert(is_close(stays->base.x + 5, x, 0.01f)); // 后面的内容补上空位
-	view_destroy(&root); // 用 button_create 创建的附件一起释放
+	view_release(button_as_view(button));
+	view_release(button_as_view(stays));
+	view_destroy(&root);
 	attributed_text_destroy(text);
 	font_manager_deinit();
 	printf("PASS: %s\n", __func__);
@@ -2290,7 +2292,7 @@ static void test_font_sizes(void) {
 				label_set_font(&label, sizes[j], weights[i]);
 				view_layout(&label.base);
 				assert(label.line_nums == 1);
-				label.text = "A 😀👩‍💻 B😀 C";
+				label_set_text(&label, "A 😀👩‍💻 B😀 C");
 				view_layout(&label.base);
 				int text_width = 0, w;
 				const char *parts[] = {"A ", " B", " C"};
@@ -2552,7 +2554,7 @@ static void test_line_break(void) {
 static bool line_is(const Label *label, int index, const char *expected) {
 	const TextLine *line = &label->lines[index];
 	return line->draw_length == SDL_strlen(expected) &&
-		SDL_memcmp(label->text + line->start_index, expected, line->draw_length) == 0;
+		SDL_memcmp(label_get_text(label) + line->start_index, expected, line->draw_length) == 0;
 }
 
 static void test_label_wrapping(void) {
@@ -2568,22 +2570,22 @@ static void test_label_wrapping(void) {
 	assert(label.lines[0].width > limit - 20 && label.lines[0].width <= limit);
 
 	// 16pt 的汉字宽 15.9，64 放得下 4 个字，差一点就放不下。
-	label.text = "一二三四五六七八";
+	label_set_text(&label, "一二三四五六七八");
 	label_wrap_lines(&label, 64);
 	assert(label.line_nums == 2 && line_is(&label, 0, "一二三四"));
 	label_wrap_lines(&label, 62);
 	assert(label.line_nums == 3 && line_is(&label, 0, "一二三"));
 
 	// 放不下标点时，连同前一个字一起换行。
-	label.text = "一二三四，五六七";
+	label_set_text(&label, "一二三四，五六七");
 	label_wrap_lines(&label, 64);
 	assert(label.line_nums == 3 && line_is(&label, 0, "一二三") && line_is(&label, 1, "四，五六"));
-	label.text = "一二三《书名》";
+	label_set_text(&label, "一二三《书名》");
 	label_wrap_lines(&label, 64);
 	assert(line_is(&label, 0, "一二三") && line_is(&label, 1, "《书名》"));
 
 	// 省略号：尽量填满最后一行，总宽度不超出。
-	label.text = "超过一行的文字应该显示省略号";
+	label_set_text(&label, "超过一行的文字应该显示省略号");
 	label.max_lines = 1;
 	label_wrap_lines(&label, 100);
 	assert(label.line_nums == 1 && label.lines[0].ellipsis && line_is(&label, 0, "超过一行的"));
@@ -2591,15 +2593,15 @@ static void test_label_wrapping(void) {
 	// 正好放得下时不显示，末尾只剩空白时也不显示。
 	view_layout(&label.base);
 	assert(label.line_nums == 1 && !label.lines[0].ellipsis);
-	label.text = "第一行\n \n";
+	label_set_text(&label, "第一行\n \n");
 	label_wrap_lines(&label, 100);
 	assert(label.line_nums == 1 && !label.lines[0].ellipsis);
-	label.text = "第一行\n第二行\n第三行";
+	label_set_text(&label, "第一行\n第二行\n第三行");
 	label.max_lines = 2;
 	label_wrap_lines(&label, 100);
 	assert(label.line_nums == 2 && !label.lines[0].ellipsis && label.lines[1].ellipsis && line_is(&label, 1, "第二行"));
 	// 单词可以从中间截断，前面不留空格。
-	label.text = "Hello wonderful world";
+	label_set_text(&label, "Hello wonderful world");
 	label.max_lines = 1;
 	label_wrap_lines(&label, 110);
 	assert(label.lines[0].ellipsis && label.lines[0].draw_length > 6 && label.lines[0].draw_length < 15);
@@ -2610,7 +2612,7 @@ static void test_label_wrapping(void) {
 
 	// 内容在原处改变、字体改变后重新测量，其他情况使用缓存。
 	char buffer[32] = "iii";
-	label.text = buffer;
+	label_set_text(&label, buffer);
 	label.max_lines = 0;
 	label_wrap_lines(&label, 500);
 	float narrow = label.lines[0].width;
@@ -2618,6 +2620,8 @@ static void test_label_wrapping(void) {
 	label_wrap_lines(&label, 500);
 	assert(label.lines == cached && label.lines[0].width == narrow);
 	SDL_strlcpy(buffer, "WWW", sizeof buffer);
+	assert(SDL_strcmp(label_get_text(&label), "iii") == 0);
+	label_set_text(&label, buffer);
 	label_wrap_lines(&label, 500);
 	float wide = label.lines[0].width;
 	assert(wide > narrow * 3);
@@ -2658,11 +2662,11 @@ static void test_emoji_sequences(void) {
 		assert(joined.base.width == single.base.width && joined.base.height == single.base.height);
 		assert(joined.line_nums == 2 && joined.lines[0].width == single.lines[0].width);
 		assert(joined.lines[0].draw_length == SDL_strlen("A 👩‍💻 B 👨‍👩‍👧‍👦"));
-		assert(joined.text[joined.lines[1].start_index] == 'C');
+		assert(label_get_text(&joined)[joined.lines[1].start_index] == 'C');
 		assert(label_get_min_width(&joined) == label_get_min_width(&single));
 
 		// 极窄时每行一个，不会从组合中间断开。
-		joined.text = "👩‍💻👩‍💻👩‍💻";
+		label_set_text(&joined, "👩‍💻👩‍💻👩‍💻");
 		label_wrap_lines(&joined, 22);
 		assert(joined.line_nums == 3);
 		for (int i = 0; i < 3; i++) {
@@ -2735,7 +2739,7 @@ static void test_languages(void) {
 	Uint32 letter = 0xD55C;
 	const char *mixed = "中文 |한국어| text";
 	if (font_has_text_glyph(set, letter)) {
-		label.text = "中文 ไทย text";
+		label_set_text(&label, "中文 ไทย text");
 		mixed = "中文 |ไทย| text";
 		letter = 0x0E44;
 	}

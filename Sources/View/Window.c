@@ -84,10 +84,21 @@ static bool SDLCALL draw_while_resizing(void *userdata, SDL_Event *event) {
 	return true;
 }
 
+void window_set_delegate(Window *window, const WindowDelegate *delegate, void *context, void (SDLCALL *destroy_context)(void *)) {
+	void *old = window->context;
+	void (SDLCALL *destroy_old)(void *) = window->destroy_context;
+	window->delegate = delegate ? *delegate : (WindowDelegate){0};
+	window->context = context;
+	window->destroy_context = destroy_context;
+	if (destroy_old) destroy_old(old);
+}
+
 static void destroy_window(Window *window) {
 	Window **link = &windows;
 	while (*link && *link != window) link = &(*link)->next;
 	if (*link) *link = window->next;
+	// 外部可能仍然持有内容视图，不能把窗口安装的点击手势留给下一个窗口。
+	if (window->blank_click) window_set_ends_editing_on_click(window, false);
 	view_destroy(window->content_view); // 里面的控件会关闭自己的小窗口
 	for (Window *popup = windows, *next; popup; popup = next) { // SDL 销毁窗口时会连同小窗口一起销毁，需要在它之前
 		next = popup->next;
@@ -97,6 +108,7 @@ static void destroy_window(Window *window) {
 	}
 	renderer_destory(window->renderer);
 	if (window->handle) SDL_DestroyWindow(window->handle);
+	window_set_delegate(window, NULL, NULL, NULL);
 	free(window);
 }
 
@@ -120,6 +132,7 @@ static Window *attach(SDL_Window *handle, Window *parent) {
 	}
 	SDL_SetPointerProperty(SDL_GetWindowProperties(window->handle), WINDOW_PROPERTY, window);
 	window_set_content_view(window, content);
+	view_release(content);
 	return window;
 }
 
@@ -158,7 +171,7 @@ SDL_FPoint window_get_popup_origin(const Window *popup) {
 void window_close(Window *window) {
 	if (!window || window->closing || window->closed) return;
 	window->closing = true;
-	if (window->delegate && window->delegate->will_close) window->delegate->will_close(window);
+	if (window->delegate.will_close) window->delegate.will_close(window);
 	window->closing = false;
 	window->closed = window->released_when_closed;
 	SDL_HideWindow(window->handle);
@@ -238,7 +251,8 @@ void window_set_ends_editing_on_click(Window *window, bool ends) {
 void window_set_content_view(Window *window, View *view) {
 	View *old = window->content_view;
 	bool ends_editing = window->blank_click;
-	if (old == view || !view) return;
+	if (old == view || !view || view->internal.destroying || view->parent || view_get_window(view) || animation_is_leaving(view)) return;
+	view_retain(view);
 	if (old) window_set_ends_editing_on_click(window, false);
 	view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
 	window->content_view = view;
@@ -269,8 +283,7 @@ void window_set_content_max_size(Window *window, float width, float height) {
 
 // MARK: ---事件---
 static void notify(Window *window, Uint32 type) {
-	const WindowDelegate *delegate = window->delegate;
-	if (!delegate) return;
+	const WindowDelegate *delegate = &window->delegate;
 	void (SDLCALL *method)(Window *window) = NULL;
 	switch (type) {
 		case SDL_EVENT_WINDOW_RESIZED: method = delegate->did_resize; break;
@@ -286,10 +299,10 @@ static void notify(Window *window, Uint32 type) {
 
 void window_send_event(Window *window, const SDL_Event *event) {
 	if (window->closed) return;
-	if (window->delegate && window->delegate->handle_event && window->delegate->handle_event(window, event)) return;
+	if (window->delegate.handle_event && window->delegate.handle_event(window, event)) return;
 	if (window->closed) return;
 	if (event->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
-		bool refuses = window->delegate && window->delegate->should_close && !window->delegate->should_close(window);
+		bool refuses = window->delegate.should_close && !window->delegate.should_close(window);
 		if (!refuses) window_close(window);
 		return;
 	}

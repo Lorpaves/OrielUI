@@ -1,3 +1,4 @@
+#include "ControlText.h"
 #include "Label.h"
 #include "View/TextDraw.h"
 #include "View/View.h"
@@ -9,8 +10,8 @@
 
 // 文字或字体变化后重新测量，否则使用缓存。没有内容时返回 NULL。
 static TextLayout *measure(Label *label) {
-	if (!label->text || !*label->text || !label->font) return NULL;
-	label->layout = text_layout_measure(label->layout, label->text, NULL, label->font, NULL);
+	if (!label->storage || !*label->storage || !label->font) return NULL;
+	label->layout = text_layout_measure(label->layout, label->storage, NULL, label->font, NULL);
 	return label->layout;
 }
 
@@ -58,9 +59,9 @@ static float SDLCALL get_min_width(View *view) {
 // MARK: ---Draw---
 static bool SDLCALL label_draw(const View *view, ViewDrawContext *ctx) {
 	const Label *label = TO_VIEW(view, Label);
-	if (!label->text || !*label->text || (!label->text_color.a && !label->text_gradient)) return true;
+	if (!label->storage || !*label->storage || (!label->text_color.a && !label->text_gradient)) return true;
 	const TextBlock block = {
-		.text = label->text, .layout = label->layout, .lines = label->lines, .line_count = label->line_nums,
+		.text = label->storage, .layout = label->layout, .lines = label->lines, .line_count = label->line_nums,
 		.height = label->text_height, .font = label->font, .color = label->text_color, .gradient = label->text_gradient,
 		.shown_size = label->shown_size, .shown_weight = label->shown_weight
 	};
@@ -78,21 +79,34 @@ static void SDLCALL animatable(View *view, AnimatableList *list) {
 }
 
 // MARK: ---LifeCycle---
-Label *label_create(char *text) {
-
-	Label *label = calloc(1, sizeof(Label));
-
-	if (!label) { return NULL; }
-	label_init(label, text);
-	label->base.allocated = true;
+Label *label_create(const char *text) {
+	Label *label = calloc(1, sizeof *label);
+	if (!label) return NULL;
+	if (!label_init(label, text)) {
+		free(label);
+		return NULL;
+	}
+	view_manage_allocation(&label->base);
 	return label;
 }
 static void SDLCALL deinit_view(View *view) {
 	label_deinit(TO_VIEW(view, Label));
 }
 
+bool label_set_text(Label *label, const char *text) {
+	if (!label || !control_copy_text(&label->storage, text)) return false;
+	view_set_needs_layout(&label->base);
+	return true;
+}
+
+const char *label_get_text(const Label *label) {
+	return label ? label->storage : NULL;
+}
+
 void label_deinit(Label *label) {
 	if (!label) return;
+	SDL_free(label->storage);
+	label->storage = NULL;
 	text_layout_destroy(label->layout);
 	label->layout = NULL;
 	label->lines = NULL;
@@ -114,11 +128,12 @@ static const ViewClass label_class = {
 	.animatable = animatable, .deinit = deinit_view
 };
 
-void label_init(Label *label, char *text) {
-	*label = (Label){.text = text, .text_color = COLOR_TEXT};
+bool label_init(Label *label, const char *text) {
+	*label = (Label){.text_color = COLOR_TEXT};
 	view_init(&label->base);
 	label->base.view_class = &label_class;
 	label_set_font(label, 16.0f, FONT_WEIGHT_REGULAR);
 	label->base.sizing_rule_horizontal = SIZING_RULE_FIT;
 	label->base.sizing_rule_vertical = SIZING_RULE_FIT;
+	return label_set_text(label, text);
 }

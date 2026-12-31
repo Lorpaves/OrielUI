@@ -89,11 +89,12 @@ static void test_slider_drag(void) {
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 58, 40);
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, 58, 40);
 	assert(close_to(slider.value, 0.25));
-	view_remove_subview(&root, &slider.base);
+	view_remove_from_superview(&slider.base);
 	Slider *temporary = slider_create();
 	assert(temporary);
 	temporary->on_change = destroy_slider;
 	view_add_subview(&root, &temporary->base);
+	view_release(&temporary->base);
 	view_layout(&root);
 	slider_changes = 0;
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 90, 28);
@@ -413,7 +414,7 @@ static void test_range_accessibility(void) {
 		element = (AccessibilityElement){0};
 		indicator.base.view_class->get_accessibility(&indicator.base, &element);
 		assert(element.role == cases[i].role && element.value == cases[i].value && element.max_value == 100);
-		progress_indicator_deinit(&indicator);
+		view_destroy(progress_indicator_as_view(&indicator));
 	}
 	printf("PASS: %s\n", __func__);
 }

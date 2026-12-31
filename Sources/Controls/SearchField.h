@@ -10,7 +10,8 @@ typedef struct SearchField SearchField;
 //
 //	SearchField *search = search_field_create();
 //	search->on_search = search_files;
-//	view_add_subview(toolbar, &search->base);
+//	view_add_subview(toolbar, search_field_as_view(search));
+//	view_release(search_field_as_view(search));
 //
 // 停止输入后自动搜索：1 个字等 0.5 秒，每多一个字少 0.1 秒，最短 0.2 秒。按回车、清空或者不再输入时立即搜索。
 // 有内容时右边显示清除按钮，点它或者按 Esc 清空。
@@ -40,6 +41,7 @@ struct SearchField {
 };
 
 SearchField *search_field_create(void);
+static inline View *search_field_as_view(SearchField *control) { return control ? &control->base : NULL; }
 bool search_field_init(SearchField *search);
 void search_field_deinit(SearchField *search);
 void search_field_set_control_size(SearchField *search, ControlSize size);

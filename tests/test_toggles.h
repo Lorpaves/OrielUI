@@ -47,9 +47,77 @@ static void click_toggle(View *root, float x, float y) {
 
 static ControlState state_in_click;
 
-static void SDLCALL note_state(Button *button) {
+static void SDLCALL note_state(Button *button, void *context) {
 	state_in_click = button->state;
-	++*(int *)button->userdata;
+	++*(int *)context;
+}
+
+typedef struct ButtonActionTest {
+	int calls, releases;
+	ControlState state;
+} ButtonActionTest;
+
+static void SDLCALL note_button_action(Button *button, void *context) {
+	ButtonActionTest *test = context;
+	test->calls++;
+	test->state = button->state;
+}
+
+static void SDLCALL release_button_context(void *context) {
+	((ButtonActionTest *)context)->releases++;
+}
+
+static void SDLCALL clear_nested_action(Button *button, void *context) {
+	ButtonActionTest *test = context;
+	if (++test->calls == 1) button_perform_click(button);
+	else button_set_action(button, NULL, NULL, NULL);
+	assert(!test->releases); // 里面清除动作，外面仍然可以使用 context
+}
+
+static void SDLCALL destroy_action_button(Button *button, void *context) {
+	ButtonActionTest *test = context;
+	test->calls++;
+	view_destroy(button_as_view(button));
+	assert(!test->releases);
+}
+
+static void test_button_action(void) {
+	ButtonActionTest first = {0}, nested = {0}, last = {0};
+	Button *button = button_create_checkbox(NULL);
+	button_set_action(button, note_button_action, &first, release_button_context);
+	View *view = button_as_view(button);
+	view_layout(view);
+	assert(button_is_enabled(button));
+	click_toggle(view, 5, 5);
+	assert(first.calls == 1 && first.state == CONTROL_STATE_ON && !first.releases);
+	send_mouse(view, SDL_EVENT_MOUSE_BUTTON_DOWN, 5, 5);
+	assert(button->pressed);
+	button_set_enabled(button, false);
+	button_perform_click(button);
+	assert(!button_is_enabled(button) && !button->pressed && first.calls == 1 && button->state == CONTROL_STATE_ON);
+	button_set_enabled(button, true);
+	send_mouse(view, SDL_EVENT_MOUSE_BUTTON_UP, 5, 5); // 按住时关闭，重新开启后松开不算点击
+	assert(first.calls == 1);
+	button_perform_click(button);
+	assert(first.calls == 2 && first.state == CONTROL_STATE_OFF);
+
+	// 替换后立即释放旧的动作，递归调用中清除的动作在最外层返回时释放。
+	button_set_action(button, clear_nested_action, &nested, release_button_context);
+	assert(first.releases == 1 && !nested.releases);
+	button_perform_click(button);
+	assert(nested.calls == 2 && nested.releases == 1 && button->state == CONTROL_STATE_OFF);
+	button_perform_click(button); // 清除动作后点击只切换状态
+	assert(first.calls == 2 && nested.calls == 2 && button->state == CONTROL_STATE_ON);
+	button_set_action(button, destroy_action_button, &last, release_button_context);
+	button_perform_click(button);
+	assert(last.calls == 1 && last.releases == 1 && first.releases == 1 && nested.releases == 1);
+
+	ButtonActionTest unused = {0};
+	button = button_create(NULL);
+	button_set_action(button, note_button_action, &unused, release_button_context);
+	view_destroy(button_as_view(button));
+	assert(!unused.calls && unused.releases == 1);
+	printf("PASS: %s\n", __func__);
 }
 
 static void test_check_box(void) {
@@ -70,19 +138,18 @@ static void test_check_box(void) {
 
 	button_init(&box, "Title");
 	button_set_type(&box, BUTTON_TYPE_SWITCH);
-	box.on_click = note_state;
-	box.userdata = &clicks;
+	button_set_action(&box, note_state, &clicks, NULL);
 	view_add_subview(&root, &box.base);
 	view_layout(&root);
 	assert(box.label.base.x == box.base.x + 22 && box.base.height == 16 && box.state == CONTROL_STATE_OFF);
 
-	// 点击方框和标题都可以，调用 on_click 时已经改变。移到外面松开不改变。
+	// 点击方框和标题都可以，调用动作 时已经改变。移到外面松开不改变。
 	click_toggle(&root, 5, 5);
 	assert(clicks == 1 && box.state == CONTROL_STATE_ON && state_in_click == CONTROL_STATE_ON);
 	click_toggle(&root, 30, 5);
 	assert(clicks == 2 && box.state == CONTROL_STATE_OFF && state_in_click == CONTROL_STATE_OFF);
 	assert(press_and_release(&root, &clicks, (SDL_FPoint){5, 5}, (SDL_FPoint[]){{5, 60}}, 1) == 0 && box.state == CONTROL_STATE_OFF);
-	// 半选只由程序设置，点击之后为选中。程序设置时不调用 on_click。
+	// 半选只由程序设置，点击之后为选中。程序设置时不调用动作。
 	button_set_state(&box, CONTROL_STATE_MIXED);
 	assert(clicks == 2 && box.state == CONTROL_STATE_MIXED);
 	click_toggle(&root, 5, 5);
@@ -193,13 +260,9 @@ static void test_toggle_pixels(void) {
 	printf("PASS: %s\n", __func__);
 }
 
-static void SDLCALL note_other(Button *button) {
-	(void)button;
-}
-
-// 分组的结果与 NSButton 相同：同一个父视图，并且动作相同。
+// 只比较组的地址，不比较内容。相同的动作和上下文不隐含分组。
 static void test_radio_groups(void) {
-	int clicks = 0;
+	int clicks = 0, groups[2] = {0};
 	View root, group;
 	Button buttons[7];
 	init_box(&root, 200, 300);
@@ -207,14 +270,15 @@ static void test_radio_groups(void) {
 	for (int i = 0; i < 7; i++) {
 		button_init(&buttons[i], NULL);
 		button_set_type(&buttons[i], BUTTON_TYPE_RADIO);
-		buttons[i].on_click = i < 3 || i == 6 ? note_state : i == 3 ? note_other : NULL;
-		buttons[i].userdata = &clicks;
+		if (i != 2) button_set_action(&buttons[i], note_state, &clicks, NULL);
+		if (i < 3 || i == 6) button_set_radio_group(&buttons[i], &groups[0]);
+		else if (i == 3) button_set_radio_group(&buttons[i], &groups[1]);
 		view_add_subview(i == 6 ? &group : &root, &buttons[i].base);
 	}
 	view_add_subview(&root, &group);
 	view_layout(&root);
 	#define CLICK_RADIO(i) click_toggle(&root, buttons[i].base.x + 5, buttons[i].base.y + 5)
-	for (int i = 3; i < 7; i++) CLICK_RADIO(i); // 动作不同、没有动作和不同父视图的都不影响
+	for (int i = 3; i < 7; i++) CLICK_RADIO(i); // 不同组、未分组和不同父视图的都不影响
 	for (int i = 3; i < 7; i++) assert(buttons[i].state == CONTROL_STATE_ON);
 	clicks = 0;
 	CLICK_RADIO(0);
@@ -228,6 +292,22 @@ static void test_radio_groups(void) {
 	assert(!buttons[0].state && !buttons[1].state && !buttons[2].state);
 	for (int i = 3; i < 7; i++) assert(buttons[i].state == CONTROL_STATE_ON);
 	#undef CLICK_RADIO
+
+	// 替换或清除动作不会改变分组，没有动作的按钮也可以互斥。
+	ButtonActionTest action = {0};
+	button_set_action(&buttons[0], note_button_action, &action, NULL);
+	button_set_action(&buttons[1], NULL, NULL, NULL);
+	button_perform_click(&buttons[0]);
+	button_perform_click(&buttons[1]);
+	assert(action.calls == 1 && clicks == 3 && !buttons[0].state && buttons[1].state);
+
+	// 退出分组后互不影响，换组后只取消新组的选中状态。
+	button_set_radio_group(&buttons[1], NULL);
+	button_perform_click(&buttons[0]);
+	assert(buttons[0].state && buttons[1].state && buttons[3].state && buttons[6].state);
+	button_set_radio_group(&buttons[0], &groups[1]);
+	button_perform_click(&buttons[0]);
+	assert(buttons[0].state && buttons[1].state && !buttons[3].state && buttons[4].state && buttons[5].state && buttons[6].state);
 	for (int i = 0; i < 7; i++) button_deinit(&buttons[i]);
 	printf("PASS: %s\n", __func__);
 }
@@ -320,6 +400,7 @@ static void test_switch(void) {
 	assert(temporary);
 	temporary->on_change = destroy_switch;
 	view_add_subview(&root, &temporary->base);
+	view_release(&temporary->base);
 	view_layout(&root);
 	click_toggle(&root, temporary->base.x + 10, temporary->base.y + 10);
 	assert(switch_changes == 4 && root.last_child == &control.base);
@@ -449,7 +530,7 @@ static void test_window_state_redraw(void) {
 			bool redraws = view_handle_event(&root, &events[k]);
 			assert(redraws == (i > 0)); // 普通按钮不变
 		}
-		view_remove_subview(&root, views[i]);
+		view_remove_from_superview(views[i]);
 	}
 	button_deinit(&button);
 	renderer_deinit(&r);

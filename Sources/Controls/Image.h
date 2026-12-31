@@ -73,6 +73,7 @@ typedef struct Image {
 // HDR 图片在支持的屏幕上会显示超出普通白色的亮度。
 // 失败时返回 NULL，原因见 SDL_GetError。
 Image *image_create(const char *path);
+static inline View *image_as_view(Image *control) { return control ? &control->base : NULL; }
 
 // path 为 NULL 时创建空图片，之后可自行设置 surface。加载失败返回 false，image 仍可安全使用。
 bool image_init(Image *image, const char *path);

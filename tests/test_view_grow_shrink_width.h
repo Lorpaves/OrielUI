@@ -44,10 +44,10 @@ void test_horizontal_grow_width(void) {
     expect_eq("c3 (GROW)",  c3->width, 125.0f);
 
 		print_subviews(parent, 0);
-		free(parent);
-		free(c1);
-		free(c2);
-		free(c3);
+		view_release(c1);
+		view_release(c2);
+		view_release(c3);
+		view_release(parent);
 }
 
 // 用例 1：基础横向 Shrink（验证“削山头”拉平 + 保护 FIXED 不被压扁）

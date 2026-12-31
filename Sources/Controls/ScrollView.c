@@ -355,7 +355,7 @@ ScrollView *scroll_view_create(void) {
 	ScrollView *scroll = calloc(1, sizeof(ScrollView));
 	if (!scroll) return NULL;
 	scroll_view_init(scroll);
-	scroll->base.allocated = true;
+	view_manage_allocation(&scroll->base);
 	return scroll;
 }
 

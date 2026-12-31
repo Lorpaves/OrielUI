@@ -92,7 +92,7 @@ static void test_command_routing(void) {
 	assert(!context->is_context && commands_are("o?o?o!"));
 	menu_right_click(&root, inner.x + 5, inner.y + 5);
 	menu_key(&root, SDLK_DOWN, 0);
-	view_remove_subview(&outer, &inner); // 菜单打开时移除，改为从最外层开始
+	view_remove_from_superview(&inner); // 菜单打开时移除，改为从最外层开始
 	*command_calls = '\0';
 	menu_key(&root, SDLK_RETURN, 0);
 	assert(commands_are(""));

@@ -330,6 +330,6 @@ ProgressIndicator *progress_indicator_create(ProgressIndicatorStyle style) {
 	ProgressIndicator *indicator = calloc(1, sizeof *indicator);
 	if (!indicator) return NULL;
 	progress_indicator_init(indicator, style);
-	indicator->base.allocated = true;
+	view_manage_allocation(&indicator->base);
 	return indicator;
 }

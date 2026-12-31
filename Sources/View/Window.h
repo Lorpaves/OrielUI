@@ -42,8 +42,9 @@ struct Window {
 	SDL_Window *handle; // 需要 SDL 的其他功能时使用，如 SDL_SetWindowIcon
 	Renderer *renderer;
 	View *content_view; // 总是与窗口一样大。背景默认为系统窗口的颜色，换成自己的用 window_set_content_view
-	const WindowDelegate *delegate; // 借用，可以为 NULL
-	void *userdata;
+	WindowDelegate delegate; // 按值保存，未设置的方法为 NULL
+	void *context;
+	void (SDLCALL *destroy_context)(void *);
 	bool released_when_closed; // 关闭之后销毁，默认开启，与 isReleasedWhenClosed 相同。关闭后只是隐藏，可以再次显示
 
 	// 以下由 Window.c 管理。
@@ -59,6 +60,10 @@ struct Window {
 // 大小为内容的，逻辑单位，不包括标题栏。创建后还没有显示。第一个窗口居中，之后的与系统相同，依次错开一些。
 // 需要先 SDL_Init(SDL_INIT_VIDEO)，在 application_run 中已经完成。失败时返回 NULL。
 Window *window_create(const char *title, float width, float height, WindowStyle style);
+// 复制整份代理，允许传入局部变量；delegate 为 NULL 时清除。每次设置转交一份 context。
+// 替换、清除或窗口真正销毁时调用 destroy_context，不在临时隐藏窗口时释放。
+void window_set_delegate(Window *window, const WindowDelegate *delegate, void *context, void (SDLCALL *destroy_context)(void *));
+static inline void *window_get_context(const Window *window) { return window ? window->context : NULL; }
 // 关闭窗口，与 close 相同，不询问 should_close。调用 will_close，之后不能再使用 window，除非关闭了 released_when_closed。
 void window_close(Window *window);
 
@@ -71,7 +76,9 @@ bool window_is_visible(const Window *window); // 最小化或者被完全盖住�
 bool window_is_key(const Window *window);
 
 void window_set_title(Window *window, const char *title);
-void window_set_content_view(Window *window, View *view); // 销毁原来的，之后由 window 持有
+// 返回借用的内容视图。换掉内容或关闭窗口后仍要使用它时，先 view_retain。
+static inline View *window_get_content_view(const Window *window) { return window ? window->content_view : NULL; }
+void window_set_content_view(Window *window, View *view); // 持有新内容并释放旧内容。新内容须为独立的根视图
 // 点击空白处时是否取消输入，即没有视图响应的地方，包括普通的文字。默认为 false，与 AppKit 相同，输入框仍然是第一响应者。
 // 点击按钮等控件，或者用手指滚动时不受影响。自己写主循环时，给最外层的视图添加点击手势，在其中调用 view_end_editing。
 void window_set_ends_editing_on_click(Window *window, bool ends);

@@ -238,8 +238,8 @@ static void prepare_only(View *view) {
 static Button *stage_button;
 static int button_row;
 
-static void SDLCALL record_button_row(Button *button) {
-	button_row = table_view_get_row(&((TableStage *)button->userdata)->table, &button->base);
+static void SDLCALL record_button_row(Button *button, void *context) {
+	button_row = table_view_get_row(&((TableStage *)context)->table, &button->base);
 }
 
 static View *SDLCALL button_cell(TableView *table, int row) {
@@ -247,9 +247,9 @@ static View *SDLCALL button_cell(TableView *table, int row) {
 	if (!cell) {
 		cell = view_create();
 		Button *button = button_create("删除");
-		button->on_click = record_button_row;
-		button->userdata = table->userdata;
+		button_set_action(button, record_button_row, table->userdata, NULL);
 		view_add_subview(cell, &button->base);
+		view_release(&button->base);
 	}
 	if (row == 2) stage_button = TO_VIEW(cell->first_child, Button);
 	return cell;
@@ -323,7 +323,9 @@ static View *SDLCALL field_cell(TableView *table, int row) {
 	View *cell = table_view_dequeue(table, "field");
 	if (!cell) {
 		cell = view_create();
-		view_add_subview(cell, &text_field_create("")->base);
+		TextField *field = text_field_create("");
+		view_add_subview(cell, &field->base);
+		view_release(&field->base);
 	}
 	return cell;
 }

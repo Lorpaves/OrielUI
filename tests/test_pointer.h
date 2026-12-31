@@ -48,8 +48,7 @@ static void test_view_click(void) {
 	init_colored_box(&inner, 50, 50);
 	init_colored_box(&plain, 50, 50);
 	button_init(&button, "OK");
-	button.on_click = count_click;
-	button.userdata = &clicks;
+	button_set_action(&button, count_click, &clicks, NULL);
 	view_add_tap_gesture(&card, record_tap);
 	view_add_tap_gesture(&inner, record_tap);
 	view_add_subview(&root, &card);
@@ -94,7 +93,7 @@ static void test_view_click(void) {
 
 	// 按下之后视图移除或销毁，都不再调用。里面可以销毁自己。
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 10, 10);
-	view_remove_subview(&card, &inner);
+	view_remove_from_superview(&inner);
 	last_click = (ClickRecord){0};
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, 10, 10);
 	assert(!last_click.count);
@@ -104,6 +103,7 @@ static void test_view_click(void) {
 	temporary->width = temporary->height = 20;
 	view_add_tap_gesture(temporary, destroy_on_tap);
 	view_add_subview(&root, temporary);
+	view_release(temporary);
 	view_layout(&root);
 	assert(click_view(&root, temporary->x + 5, temporary->y + 5) == temporary && root.last_child == &card);
 	view_destroy(&root);
@@ -359,7 +359,7 @@ static void test_responder_touches(void) {
 	view_handle_event(&root, &moved);
 	assert(logged("bi ab ac "));
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, 10, 10);
-	view_remove_subview(&root, &a);
+	view_remove_from_superview(&a);
 	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, 20, 10);
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, 20, 10);
 	assert(logged("bi ab ac "));
@@ -391,8 +391,7 @@ static void test_responder_touches(void) {
 	Button button;
 	int clicks = 0, taps = 0;
 	button_init(&button, "OK");
-	button.on_click = count_click;
-	button.userdata = &clicks;
+	button_set_action(&button, count_click, &clicks, NULL);
 	view_add_subview(&root, &button.base);
 	view_layout(&root);
 	float x = button.base.x + 5, y = button.base.y + 5;
@@ -424,6 +423,7 @@ static View *SDLCALL create_button_cell(TableView *table, int row) {
 	Button *button = button_create("OK");
 	button->base.focus_rule = FOCUS_ALWAYS;
 	view_add_subview(cell, &button->base);
+	view_release(&button->base);
 	return cell;
 }
 

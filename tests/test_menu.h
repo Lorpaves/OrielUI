@@ -8,12 +8,12 @@
 #include <assert.h>
 #include <stdio.h>
 
-static char *last_choice;
+static const char *last_choice;
 static int choice_count, close_count;
 
 static void SDLCALL record_choice(MenuItem *item) {
 	assert(!item->menu->is_open); // 已经关闭
-	last_choice = item->title;
+	last_choice = menu_item_get_title(item);
 	choice_count++;
 }
 
@@ -76,8 +76,9 @@ static bool is_selected_row(const View *root, int level, int index) {
 	return SDL_memcmp(&get_menu_row(root, level, index)->background.color, &accent, sizeof accent) == 0;
 }
 
-static void SDLCALL count_menu_click(Button *button) {
-	(*(int *)button->userdata)++;
+static void SDLCALL count_menu_click(Button *button, void *context) {
+	(void)button;
+	(*(int *)context)++;
 }
 
 typedef struct MenuStage {
@@ -94,8 +95,7 @@ static void init_menu_stage(MenuStage *stage) {
 	init_box(&stage->root, 400, 300);
 	stage->root.alignment_x = stage->root.alignment_y = 0;
 	button_init(&stage->button, "按钮");
-	stage->button.on_click = count_menu_click;
-	stage->button.userdata = &stage->clicks;
+	button_set_action(&stage->button, count_menu_click, &stage->clicks, NULL);
 	view_add_subview(&stage->root, &stage->button.base);
 	Menu *menu = stage->menu = menu_create();
 	menu->did_close = record_close;
@@ -133,7 +133,7 @@ static void test_menu_pointer(void) {
 	menu_left_click(root, 220, 150);
 	assert(stage.menu->is_open && !choice_count);
 	menu_left_click(root, 220, 115);
-	assert(!stage.menu->is_open && choice_count == 1 && last_choice == stage.open->title && close_count == 1);
+	assert(!stage.menu->is_open && choice_count == 1 && last_choice == menu_item_get_title(stage.open) && close_count == 1);
 	assert(!get_menu_panel(root, 0));
 	// 在外面点击只是关闭菜单，不会点到下面的按钮。
 	menu_right_click(root, 200, 100);

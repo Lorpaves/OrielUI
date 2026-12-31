@@ -13,7 +13,7 @@ static View *shortcut_view;
 static int menu_update_count;
 
 static void SDLCALL record_shortcut(MenuItem *item) {
-	last_choice = item->title;
+	last_choice = menu_item_get_title(item);
 	shortcut_menu = item->menu;
 	shortcut_view = item->menu->view;
 	choice_count++;
@@ -214,8 +214,8 @@ static void test_standard_menus(void) {
 	Menu *menu = menu_create(), *file = menu_create(), *application = menu_create_application_menu(record_shortcut, record_shortcut), *windows = menu_create_windows_menu();
 	assert(application->role == MENU_ROLE_APPLICATION && windows->role == MENU_ROLE_WINDOWS);
 	const MenuItem *quit = find_action(application, application_terminate);
-	assert(quit && quit == application->last_item && quit->key_equivalent == SDLK_Q && SDL_strstr(quit->title, "Tester"));
-	assert(application->first_item->action == record_shortcut && SDL_strstr(application->first_item->title, "Tester"));
+	assert(quit && quit == application->last_item && quit->key_equivalent == SDLK_Q && SDL_strstr(menu_item_get_title(quit), "Tester"));
+	assert(application->first_item->action == record_shortcut && SDL_strstr(menu_item_get_title(application->first_item), "Tester"));
 #ifdef SDL_PLATFORM_MACOS
 	const MenuItem *others = find_action(application, application_hide_others);
 	assert(find_action(application, application_hide)->key_equivalent == SDLK_H && others->key_equivalent_modifiers & SDL_KMOD_ALT);

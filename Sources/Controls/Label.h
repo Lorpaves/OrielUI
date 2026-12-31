@@ -1,15 +1,12 @@
-#pragma  once
+#pragma once
 #include "Text/Font.h"
 #include "Text/TextLayout.h"
 #include "View/View.h"
 #include <SDL3_ttf/SDL_ttf.h>
 
-typedef struct Label Label ;
-
 // 显示一种样式的文字。需要多种样式、链接，或在文字中间插入视图时，使用 AttributedLabel。
 typedef struct Label {
 	View base;
-	char *text; // 借用 UTF-8 字符串，修改后重新 view_layout 和 view_draw
 
 	TTF_Font *font; // 一般用 label_set_font 设置。也可以借用自己打开的字体，但不会自动带上中文和 emoji
 	SDL_Color text_color;
@@ -23,17 +20,22 @@ typedef struct Label {
 	int line_nums;
 	float line_spacing;
 	float text_height;
+	char *storage; // 内部文字，只通过 label_get_text 和 label_set_text 访问
+} Label;
 
-} Label ;
+// 初始化和后续赋值都会复制 UTF-8 字符串，可以为 NULL。
+Label *label_create(const char *text);
+bool label_init(Label *label, const char *text);
+static inline View *label_as_view(Label *label) { return label ? &label->base : NULL; }
 
-
-Label *label_create(char *text);
-void label_init(Label *label, char *text);
+// 复制 UTF-8 字符串并标记布局，NULL 表示清空。复制失败时返回 false，保留原来的文字。
+bool label_set_text(Label *label, const char *text);
+const char *label_get_text(const Label *label); // 返回借用的文字，修改或释放 Label 后不再有效
 
 // 设置字号和粗细，中文和 emoji 会一起变化。默认为 16pt 常规体，修改后需要重新 view_layout。
 bool label_set_font(Label *label, float size, FontWeight weight);
 
-// 释放分行数据，不释放外部字符串、共享字体和 Label 本身。
+// 释放复制的文字和分行数据，不释放共享字体和 Label 本身。
 void label_deinit(Label *label);
 void label_wrap_lines(Label* label, float width);
 

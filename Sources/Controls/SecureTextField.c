@@ -82,6 +82,6 @@ SecureTextField *secure_text_field_create(void) {
 		free(secure);
 		return NULL;
 	}
-	secure->base.allocated = true;
+	view_manage_allocation(&secure->base);
 	return secure;
 }

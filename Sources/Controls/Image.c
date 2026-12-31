@@ -279,7 +279,7 @@ Image *image_create(const char *path) {
 		free(image);
 		return NULL;
 	}
-	image->base.allocated = true;
+	view_manage_allocation(&image->base);
 	return image;
 }
 

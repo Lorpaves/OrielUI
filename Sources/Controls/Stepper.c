@@ -238,6 +238,6 @@ Stepper *stepper_create(void) {
 	Stepper *stepper = calloc(1, sizeof *stepper);
 	if (!stepper) return NULL;
 	stepper_init(stepper);
-	stepper->base.allocated = true;
+	view_manage_allocation(&stepper->base);
 	return stepper;
 }

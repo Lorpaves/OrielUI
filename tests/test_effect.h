@@ -94,8 +94,9 @@ static void test_path_contains(void) {
 
 static int clipped_clicks;
 
-static void SDLCALL count_clipped_click(Button *button) {
+static void SDLCALL count_clipped_click(Button *button, void *context) {
 	(void)button;
+	(void)context;
 	clipped_clicks++;
 }
 
@@ -115,7 +116,7 @@ static void test_clip_path_events(void) {
 	box.clip_view_box = (SDL_FRect){0, 0, 24, 24};
 	Button button;
 	button_init(&button, "");
-	button.on_click = count_clipped_click;
+	button_set_action(&button, count_clipped_click, NULL, NULL);
 	button.base.sizing_rule_horizontal = button.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	button.base.width = button.base.height = 100;
 	view_add_subview(&root, &box);
@@ -276,7 +277,7 @@ static void test_overlay_events(void) {
 	scroll_view_init(&scroll);
 	Button button;
 	button_init(&button, "");
-	button.on_click = count_clipped_click;
+	button_set_action(&button, count_clipped_click, NULL, NULL);
 	button.base.sizing_rule_horizontal = button.base.sizing_rule_vertical = SIZING_RULE_FIXED;
 	button.base.width = 200;
 	button.base.height = 500;
@@ -465,8 +466,9 @@ static void send_button(View *root, float x, float y, bool down) {
 	view_handle_event(root, &event);
 }
 
-static void count_glass_click(Button *button) {
-	(*(int *)button->userdata)++;
+static void SDLCALL count_glass_click(Button *button, void *context) {
+	(void)button;
+	(*(int *)context)++;
 }
 
 // 按住时放大并变暗，松开后恢复。文字颜色跟随染色和深浅，并带动画。
@@ -480,8 +482,7 @@ static void test_glass_button(void) {
 	button_init(&button, ""); // 没有窗口时不能画文字
 	button_set_bezel_style(&button, BEZEL_STYLE_GLASS);
 	button.glass.tint_amount = 0;
-	button.on_click = count_glass_click;
-	button.userdata = &clicks;
+	button_set_action(&button, count_glass_click, &clicks, NULL);
 	View *view = &button.base;
 	view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
 	view->width = 100;

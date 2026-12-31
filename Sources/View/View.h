@@ -12,18 +12,7 @@
 #include "ViewClass.h"
 #include <stddef.h>
 
-// 控件和 View 之间的转换：AS_VIEW(button) 得到其中的 View，TO_VIEW(view, Button) 反过来。
-#if defined(_MSC_VER) && !defined(__clang__)
-// MSVC 没有下面的扩展，base 总是第一个成员，可以直接转换。
-#define AS_VIEW(ptr) ((View *)(ptr))
-#else
-#define AS_VIEW(ptr) __builtin_choose_expr( \
-		__builtin_types_compatible_p(__typeof__(ptr), View*), \
-		(ptr), \
-		(&(ptr)->base) \
-		)
-#endif
-
+// 控件转为 View 用各自的 *_as_view 函数。反向转换只在已知具体类型时使用。
 #define TO_VIEW(ptr, Type) \
 	((Type *)((char *)(ptr) - offsetof(Type, base)))
 
@@ -109,8 +98,12 @@ typedef struct ViewInternal {
 	Uint8 state;                  // 已经告诉过视图的状态，见 ViewState.c
 	bool needs_display;           // 只用于最外层的视图，所在的窗口需要重新绘制，见 ViewEvent.c
 	bool follows_window_state;    // 只用于最外层的视图，窗口激活或者不再激活时需要重新绘制，见 view_window_is_active
+	bool destroying;
 	SDL_WindowID window;          // 只用于最外层的视图，属于哪个窗口，没有时为 0
 	struct View *next_removed;
+	size_t references; // 堆对象的强引用数；栈上和嵌入的视图为 0
+	void *context;
+	void (SDLCALL *destroy_context)(void *);
 } ViewInternal;
 
 typedef struct View {
@@ -210,22 +203,53 @@ typedef struct View {
 	bool follows_parent; // 位置改变时直接到位，自己的 x 和 y 不带动画
 	SDL_FPoint shift;    // 显示的位置与布局的位置相差多少，如停在列表顶部的标题
 
-	bool allocated; // 由 *_create 创建，view_destroy 会释放它的内存
 	ViewInternal internal;
 } View;
 
 // MARK: ---LifeCycle---
 View *view_create(void);
 void view_init(View *view);
-// 释放 view 和它的全部子视图，并从父视图中移除。用 *_create 创建的连同内存一起释放，
+// *_create 返回一份强引用。父视图和窗口各自持有内容，不接管调用者的引用。
+// 不再使用时 view_release；最后一份引用释放后递归释放子视图。所有操作在 UI 线程进行。
+// *_init 的栈上或嵌入视图不可单独持有，retain 返回 NULL，release 不做操作。
+View *view_retain(View *view);
+void view_release(View *view);
+// 自定义控件用 malloc/calloc 分配、初始化后调用一次。View 必须是分配块的第一个成员。
+void view_manage_allocation(View *view);
+
+// 每个视图可关联一份上下文，供事件回调找回外部对象，不占用控件自己的 userdata。
+// 替换、清除或最终销毁时调用 destroy_context 一次。传 NULL 只借用，不负责释放。
+// 使用上下文的栈上控件也应调用 view_destroy，不能只调用控件的 *_deinit。
+void view_set_context(View *view, void *context, void (SDLCALL *destroy_context)(void *));
+static inline void *view_get_context(const View *view) { return view ? view->internal.context : NULL; }
+// 立即从树中移除并释放树持有的引用；独立的堆对象释放一份引用。外部引用请使用 view_release。
 // 用 *_init 初始化的只释放内容，之后需要重新 init 才能使用。
 void view_destroy(View *view);
 // 播放移除的动画后再释放，动画由 animation_begin 或父视图的 animation 决定，没有动画时立即释放。
 void view_destroy_animated(View *view);
-void view_remove_subview(View *self, View *subview);
-void view_add_subview(View *self, View *subview); // 已经在其他视图中时会先移除
+// 移除时释放父视图的引用（有动画时在结束后释放）。重新添加时在父视图之间转移引用。
+void view_remove_from_superview(View *view);
+void view_add_subview(View *self, View *subview);
+// 遍历时返回借用的视图，不修改引用计数。
+static inline View *view_get_superview(const View *view) { return view ? view->parent : NULL; }
+static inline View *view_get_first_subview(const View *view) { return view ? view->first_child : NULL; }
+static inline View *view_get_next_sibling(const View *view) { return view ? view->next_sibling : NULL; }
 void view_insert_subview_left(View *self,  View *subview, View *target_view);
 void view_insert_subview_right(View *self, View *subview, View* target_view);
+
+// 修改属性时自动标记布局或重绘。get_hidden 只读自己的 hidden，不同于命中测试用的 view_is_hidden。
+static inline bool view_get_hidden(const View *view) { return view->hidden; }
+static inline float view_get_opacity(const View *view) { return view->opacity; }
+static inline EdgeInset view_get_padding(const View *view) { return view->padding; }
+static inline float view_get_spacing(const View *view) { return view->spacing; }
+static inline enum Axis view_get_axis(const View *view) { return view->axis; }
+static inline CornerRadii view_get_corner_radii(const View *view) { return view->corner_radius; }
+void view_set_hidden(View *view, bool hidden);
+void view_set_opacity(View *view, float opacity);
+void view_set_padding(View *view, EdgeInset padding);
+void view_set_spacing(View *view, float spacing);
+void view_set_axis(View *view, enum Axis axis);
+void view_set_corner_radii(View *view, CornerRadii radii);
 
 // MARK: ---Layout---
 void view_fit_width(View *view);
@@ -238,8 +262,7 @@ void view_layout(View *view);
 
 // 只重新布局改变了的部分，适合视图很多的时候：修改之后标记，绘制之前调用一次 view_layout_if_needed。
 //
-//	label->text = "新的文字";
-//	view_set_needs_layout(&label->base);
+//	label_set_text(label, "新的文字");
 //	...
 //	if (view_layout_if_needed(root)) view_draw(root, renderer);
 //
@@ -257,11 +280,6 @@ Size view_default_layout_subviews(View *view, LayoutStep step, bool overflows_x,
 EdgeInset view_get_content_insets(const View *view);
 // 按指定的位置和大小布局 view 和它的子视图，不影响父视图。高度小于 0 时使用适合内容的高度。
 void view_layout_in(View *view, SDL_FRect frame);
-// 与 view_add_subview 和 view_remove_subview 相同，但不标记布局，也没有动画，由调用者自己布局。
-void view_attach_subview(View *self, View *subview);
-void view_detach_subview(View *subview);
-// 播放消失的动画后销毁 subview。现在没有动画时返回 false，subview 仍然是子视图。
-bool view_dismiss_subview(View *subview);
 
 // MARK: ---Transform---
 // 把父视图中的位置或位移，换算到 view 没有旋转和缩放时的坐标，用于判断点击位置。
