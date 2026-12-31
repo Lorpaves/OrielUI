@@ -191,6 +191,7 @@ void test(){
 	test_capture_state();
 	test_capture_table();
 	test_capture_effects();
+	test_capture_glass();
 	test_window_backdrop();
 	test_window_backdrop_pixels();
 	test_drag_local();

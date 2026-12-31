@@ -116,6 +116,7 @@ typedef struct {
 	LiquidUniform liquid;
 	Blur frost;             // 在 blur 的基础上继续模糊
 	SDL_GPUTexture *sharp, *frost_steps[2]; // Regular 的 sharp 就是缩小后的画面，与系统一样略微柔和
+	bool is_sharp;          // 只需要 sharp，不用模糊，没有 steps 和 frost_steps
 	bool is_blend;          // 只取景，不模糊，供混合模式使用
 } GlassItem;
 

@@ -141,7 +141,7 @@ static bool render_liquid(Renderer *r, RenderFrame *frame, const GlassItem *glas
 	const LiquidUniform *liquid = &glass->liquid;
 	bool own = liquid->prepared <= 0; // 清楚的画面单独一张
 	if (own && !capture_glass(r, frame, glass, canvas, glass->sharp, liquid->pixels >= 2 ? 0.5f : 1)) return false;
-	if (own && liquid->blur_far + liquid->blur_near + liquid->lighten + liquid->darken + liquid->frost <= 0) return true;
+	if (glass->is_sharp) return true;
 	int width, height;
 	get_glass_size(glass, &width, &height);
 	if (!capture_glass(r, frame, glass, canvas, glass->steps[0], blur->levels ? 0.5f : 1)) return false;
@@ -174,8 +174,11 @@ static void draw_liquid(Renderer *r, const RenderFrame *frame, const GlassItem *
 	SDL_BindGPUGraphicsPipeline(frame->pass, r->shared->liquid_pipelines[r->deep_color]);
 	SDL_BindGPUVertexStorageBuffers(frame->pass, 0, &r->text_buffer, 1);
 	SDL_BindGPUFragmentStorageBuffers(frame->pass, 0, (SDL_GPUBuffer *[]){r->clip_buffer, r->gradient_buffer}, 2);
+	// 不用模糊时，着色器仍然会读取另外两张，再乘以 0。不能使用没有画过的纹理，其中可能有 NaN，乘以 0 还是 NaN，玻璃会变黑。
+	SDL_GPUTexture *soft = glass->is_sharp ? glass->sharp : glass->steps[SDL_max(glass->blur.levels, 1) + 1];
+	SDL_GPUTexture *frost = glass->is_sharp ? glass->sharp : glass->frost_steps[1];
 	SDL_BindGPUFragmentSamplers(frame->pass, 0, (SDL_GPUTextureSamplerBinding[]){
-		{glass->sharp, r->shared->text_sampler}, {glass->steps[SDL_max(glass->blur.levels, 1) + 1], r->shared->text_sampler}, {glass->frost_steps[1], r->shared->text_sampler}
+		{glass->sharp, r->shared->text_sampler}, {soft, r->shared->text_sampler}, {frost, r->shared->text_sampler}
 	}, 3);
 	SDL_DrawGPUPrimitives(frame->pass, 6, 1, 0, 0);
 }

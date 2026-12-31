@@ -280,6 +280,39 @@ static void test_capture_table(void) {
 	printf("PASS: %s\n", __func__);
 }
 
+// 不用模糊的液态玻璃铺满整个画布，折射会取到画布以外。底色是均匀的灰色，所以任何位置都不应该明显变暗。
+static void test_capture_glass(void) {
+	Renderer *r = create_offscreen();
+	if (!r) {
+		printf("SKIP: %s，没有可用的显卡\n", __func__);
+		return;
+	}
+	View root, glass;
+	init_box(&root, 61, 41);
+	init_box(&glass, 61, 41);
+	root.background = background_color((SDL_Color){180, 180, 180, 255});
+	root.appearance = APPEARANCE_LIGHT;
+	glass.corner_radius = (CornerRadii){20, 20, 20, 20};
+	view_add_subview(&root, &glass);
+	view_layout(&root);
+	const GlassStyle styles[] = {GLASS_STYLE_LENS, GLASS_STYLE_CLEAR};
+	for (size_t i = 0; i < SDL_arraysize(styles); i++) {
+		const GlassEffect effect = {.style = styles[i]};
+		glass.background = background_glass(&effect);
+		for (int scale = 1; scale <= 3; scale++) { // 3 倍时宽和高为奇数
+			SDL_Surface *image = view_cache_display(&root, r, (float)scale);
+			assert(image && image->w == 61 * scale && image->h == 41 * scale);
+			for (int y = 0; y < image->h; y++) {
+				for (int x = 0; x < image->w; x++) assert(get_pixel(image, x, y).r * 255 > 140);
+			}
+			SDL_DestroySurface(image);
+		}
+	}
+	view_destroy(&root);
+	destroy_offscreen(r);
+	printf("PASS: %s\n", __func__);
+}
+
 static void test_capture_effects(void) {
 	Renderer *r = create_offscreen();
 	if (!r) {

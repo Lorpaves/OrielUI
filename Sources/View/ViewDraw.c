@@ -591,6 +591,10 @@ static bool add_liquid(const View *view, ViewDrawContext *ctx, Uint32 *glass) {
 	int margin = (int)SDL_ceilf(GLASS_FROST_BLUR * 2 * ctx->scale);
 	item.region = (SDL_Rect){item.bounds.x - margin, item.bounds.y - margin, item.bounds.w + margin * 2, item.bounds.h + margin * 2};
 	SDL_GetRectIntersection(&item.region, &ctx->limit, &item.region);
+	if (ctx->scale >= 2) { // 取一半的精度，宽和高为偶数时，边缘的像素才是完整的
+		item.region.w -= item.region.w > 1 && item.region.w % 2;
+		item.region.h -= item.region.h > 1 && item.region.h % 2;
+	}
 	SDL_FPoint corners[4];
 	get_window_corners(ctx, item.region, corners);
 	const float sigma[2] = {GLASS_BLUR * ctx->scale, GLASS_FROST_BLUR * ctx->scale};

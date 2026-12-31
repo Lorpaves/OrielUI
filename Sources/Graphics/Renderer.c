@@ -874,14 +874,17 @@ static bool prepare_glass(Renderer *r, GlassItem *glass) {
 	const Blur *blur = &glass->blur;
 	int size = 1 << blur->levels, last = SDL_max(blur->levels, 1) + 2;
 	int width = (glass->region.w + blur->margin * 2 + size - 1) / size * size, height = (glass->region.h + blur->margin * 2 + size - 1) / size * size;
-	if (!blur_prepare(blur, r, width, height, glass->steps)) return false;
-
-	// 另外需要两张：调整颜色后的结果，以及模糊之前换到 P3 的画面。
-	for (int i = 0; i < 2; i++) {
-		glass->steps[last + i] = renderer_acquire_target(r, RENDER_FLOAT_FORMAT, width >> blur->levels, height >> blur->levels);
-		if (!glass->steps[last + i]) return false;
+	if (glass->is_sharp) {
+		if (!renderer_prepare_float_pipelines(r)) return false;
+	} else {
+		if (!blur_prepare(blur, r, width, height, glass->steps)) return false;
+		// 另外需要两张：调整颜色后的结果，以及模糊之前换到 P3 的画面。
+		for (int i = 0; i < 2; i++) {
+			glass->steps[last + i] = renderer_acquire_target(r, RENDER_FLOAT_FORMAT, width >> blur->levels, height >> blur->levels);
+			if (!glass->steps[last + i]) return false;
+		}
+		glass->texture = glass->steps[last];
 	}
-	glass->texture = glass->steps[last];
 	if (glass->is_liquid) {
 		if (glass->liquid.prepared > 0) {
 			glass->sharp = glass->steps[last + 1]; // 换到 P3 的画面
@@ -890,7 +893,7 @@ static bool prepare_glass(Renderer *r, GlassItem *glass) {
 			glass->sharp = renderer_acquire_target(r, RENDER_FLOAT_FORMAT, width >> half, height >> half);
 		}
 		if (!glass->sharp) return false;
-		for (int i = 0; i < 2; i++) {
+		for (int i = 0; i < 2 && !glass->is_sharp; i++) {
 			glass->frost_steps[i] = renderer_acquire_target(r, RENDER_FLOAT_FORMAT, width >> blur->levels, height >> blur->levels);
 			if (!glass->frost_steps[i]) return false;
 		}
@@ -1244,8 +1247,16 @@ bool renderer_add_glass(Renderer *r, GlassItem glass, float sigma, const SDL_FPo
 
 bool renderer_add_liquid(Renderer *r, GlassItem glass, const float sigma[2], const SDL_FPoint corners[4], Uint32 *index) {
 	RenderList *list = &r->list;
+	const LiquidUniform *liquid = &glass.liquid;
 	glass.is_liquid = true;
+	glass.is_sharp = liquid->prepared <= 0 && liquid->blur_near + liquid->blur_far + liquid->lighten + liquid->darken + liquid->frost <= 0;
 	if (!add_glass_item(list, &glass, corners, 1)) return false;
+	if (glass.is_sharp) {
+		if (!blur_init(&glass.blur, list, 0, liquid->pixels >= 2, true)) return false;
+		glass.blur.margin = 0; // 四周不留空白，折射取到画布以外时得到边缘的颜色，不会变黑
+		finish_glass_item(list, &glass, index);
+		return true;
+	}
 	int levels = blur_get_levels(sigma[0]);
 	if (!blur_init(&glass.blur, list, sigma[0] * sigma[0], levels, true) ||
 		!blur_init(&glass.frost, list, sigma[1] * sigma[1] - sigma[0] * sigma[0], levels, true)) return false;

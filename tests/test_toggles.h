@@ -185,6 +185,7 @@ static void test_toggle_pixels(void) {
 	SDL_FColor center = get_pixel(surface, 20 + 36, 80 + 24), above = get_pixel(surface, 20 + 36, 80 + 2);
 	assert(is_close(center.r * 255, gray, 3) && above.r > 0.97f); // 轨道的上边缘在玻璃中移到了下面
 	if (renderer_supports_liquid(r)) assert(get_pixel(surface, 20 + 100, 80 + 24).r * 255 < gray + 2);
+	assert(get_pixel(surface, 8, 80 + 24).r > 0.97f); // 靠近窗口的边缘，折射取到窗口以外时为边缘的颜色，不是黑色
 	SDL_DestroySurface(surface);
 	button_deinit(&box);
 	view_destroy(&root);
