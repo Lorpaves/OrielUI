@@ -21,6 +21,41 @@ typedef struct Child {
 	Size size;
 } Child;
 
+// MARK: ---复制---
+static size_t count_items(const GridItem *item) {
+	size_t count = 1;
+	for (int i = 0; i < GRID_MAX_SUBITEMS && item->subitems[i]; i++) count += count_items(item->subitems[i]);
+	return count;
+}
+
+// 依次放到 *next 开始的数组中，返回 item 的副本。
+static const GridItem *copy_item(const GridItem *item, GridItem **next) {
+	GridItem *copy = (*next)++;
+	*copy = *item;
+	for (int i = 0; i < GRID_MAX_SUBITEMS && item->subitems[i]; i++) copy->subitems[i] = copy_item(item->subitems[i], next);
+	return copy;
+}
+
+typedef struct SectionCopy {
+	GridSection section; // 第一个成员，与 GridSection 的地址相同
+	GridItem items[];
+} SectionCopy;
+
+GridSection *grid_section_copy(const GridSection *section) {
+	if (!section) return NULL;
+	SectionCopy *copy = SDL_malloc(sizeof *copy + (section->group ? count_items(section->group) : 0) * sizeof copy->items[0]);
+	if (!copy) return NULL;
+	copy->section = *section;
+	GridItem *next = copy->items;
+	if (section->group) copy->section.group = copy_item(section->group, &next);
+	return &copy->section;
+}
+
+void grid_section_destroy(GridSection *section) {
+	SDL_free(section);
+}
+
+// MARK: ---计算---
 static bool is_group(const GridItem *item) {
 	return item->subitems[0] != NULL;
 }

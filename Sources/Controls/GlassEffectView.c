@@ -73,4 +73,11 @@ GlassEffectContainerView *glass_effect_container_view_create(void) {
 
 void glass_effect_container_view_set_spacing(GlassEffectContainerView *container, float spacing) {
 	container->base.background.glass_spacing = SDL_max(0, spacing);
+	view_set_needs_display(&container->base);
+}
+
+void glass_effect_view_set_effect(GlassEffectView *glass, GlassEffect effect) {
+	effect.press = glass->effect.press;
+	glass->effect = effect;
+	view_set_needs_display(&glass->base);
 }

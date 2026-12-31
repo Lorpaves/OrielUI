@@ -13,13 +13,13 @@
 //	icon->stroke.width = 2;
 typedef struct Shape {
 	View base;
-	Path *path; // 借用，多个 Shape 可以共用。修改后重新 view_draw，大小由内容决定时还要重新布局
+	Path *path; // 多个 Shape 可以共用。创建时和 shape_set_path 会持有它，直接修改时为借用。它的内容改变后重新 view_draw，大小由内容决定时还要重新布局
 	// 宽和高不为 0 时，把 path 中的这个范围等比例缩放到整个视图，线宽一起缩放。
 	// 否则 path 的坐标从视图的左上角算起，不缩放。
 	SDL_FRect view_box;
 
 	SDL_Color fill_color; // 默认黑色，深色外观为白色
-	// 渐变，设置后代替上面的颜色。借用，可以由多个视图共用，start 和 end 相对于视图的大小。
+	// 渐变，设置后代替上面的颜色。直接修改时为借用，可以由多个视图共用。start 和 end 相对于视图的大小。
 	const Gradient *fill_gradient;
 	bool even_odd;        // 重叠奇数次的部分才填充，默认重叠的部分都填充
 	SDL_Color stroke_color; // 默认透明，不描边
@@ -33,6 +33,16 @@ typedef struct Shape {
 Shape *shape_create(Path *path);
 static inline View *shape_as_view(Shape *control) { return control ? &control->base : NULL; }
 void shape_init(Shape *shape, Path *path);
+// 换成 path 并持有它，返回之后调用者可以立即 path_destroy。可以为 NULL。
+void shape_set_path(Shape *shape, Path *path);
+// 复制渐变，NULL 表示使用对应的颜色。
+void shape_set_fill_gradient(Shape *shape, const Gradient *gradient);
+void shape_set_stroke_gradient(Shape *shape, const Gradient *gradient);
+void shape_set_view_box(Shape *shape, SDL_FRect view_box);
+void shape_set_fill_color(Shape *shape, SDL_Color fill_color);
+void shape_set_even_odd(Shape *shape, bool even_odd);
+void shape_set_stroke_color(Shape *shape, SDL_Color stroke_color);
+void shape_set_stroke(Shape *shape, StrokeStyle stroke);
 void shape_deinit(Shape *shape);
 
 // 由 View 调用，画出的范围，可能超出视图。

@@ -1430,6 +1430,30 @@ bool renderer_handle_event(Renderer *r, const SDL_Event *event) {
 	}
 }
 
+static bool waiting; // 正在 renderer_wait_event 中
+
+Uint32 renderer_get_wake_event(void) {
+	static SDL_AtomicU32 type;
+	Uint32 registered = SDL_GetAtomicU32(&type);
+	if (registered) return registered;
+	registered = SDL_RegisterEvents(1);
+	return SDL_CompareAndSwapAtomicU32(&type, 0, registered) ? registered : SDL_GetAtomicU32(&type); // 可能同时在另一个线程中登记
+}
+
+bool renderer_wait_event(Sint32 milliseconds) {
+	waiting = true;
+	bool received = SDL_WaitEventTimeout(NULL, milliseconds);
+	waiting = false;
+	if (received) SDL_FlushEvent(renderer_get_wake_event());
+	return received;
+}
+
+void renderer_wake(void) {
+	if (!waiting) return;
+	waiting = false; // 只需要发送一次
+	SDL_PushEvent(&(SDL_Event){.type = renderer_get_wake_event()});
+}
+
 Uint64 renderer_wait_frame(Renderer *r, Uint64 next_update) {
 	if (!r || !r->window) return SDL_GetTicksNS();
 	if (r->animating) next_update = 0; // 刚开始的动画，view_update 还不知道
@@ -1439,7 +1463,7 @@ Uint64 renderer_wait_frame(Renderer *r, Uint64 next_update) {
 	for (Uint64 now = SDL_GetTicksNS(); next_update > now && next_update - now > margin; now = SDL_GetTicksNS()) {
 		// 每半秒检查一次，否则在终端按 Ctrl+C 时，要等到下一个输入才会退出。
 		Uint64 remaining = SDL_NS_TO_MS(next_update - now - margin) + 1;
-		if (SDL_WaitEventTimeout(NULL, (Sint32)SDL_min(remaining, (Uint64)500))) break;
+		if (renderer_wait_event((Sint32)SDL_min(remaining, (Uint64)500))) break;
 	}
 	if (!r->clock) r->clock = frame_clock_create();
 	return frame_clock_wait(r->clock, r->window);

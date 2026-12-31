@@ -13,7 +13,7 @@
 
 typedef struct TableCell {
 	View *view;
-	const char *identifier; // 为 NULL 时不能重复使用
+	const char *identifier; // 指向 identifiers 中的一项，为 NULL 时不能重复使用
 	int row;      // -1 表示等待重复使用
 	int last_row; // 上次显示的是哪一行
 	bool moving;  // 刚刚增删过行，移动的动画还没有开始
@@ -335,11 +335,11 @@ static void recycle(TableView *table, int index) {
 }
 
 View *table_view_dequeue(TableView *table, const char *identifier) {
-	table->requested = identifier;
+	table->requested = identifier = string_pool_add(&table->identifiers, identifier); // 相同的内容得到同一个指针
 	View *found = NULL;
 	for (int i = 0; identifier && i < table->cell_count; i++) {
 		const TableCell *cell = &table->cells[i];
-		if (cell->row >= 0 || !cell->identifier || SDL_strcmp(cell->identifier, identifier) != 0) continue;
+		if (cell->row >= 0 || !cell->identifier || cell->identifier != identifier) continue;
 		if (cell->last_row == table->showing_row) return cell->view; // 重新读取同一行时，仍然使用原来的视图
 		if (!found) found = cell->view;
 	}
@@ -1298,6 +1298,16 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 }
 
 // MARK: ---Public---
+void table_view_set_dragging(TableView *table, const TableDragging *dragging) {
+	table->dragging = view_copy_associated_value(&table->base, &table->dragging, dragging, sizeof *dragging);
+}
+
+void table_view_set_selected_style(TableView *table, SDL_Color color, float corner_radius) {
+	table->selected_color = color;
+	table->selected_corner_radius = corner_radius;
+	view_set_needs_display(&table->base);
+}
+
 void table_view_reload(TableView *table) {
 	table->loaded = false;
 	clear_drag(table);
@@ -1414,6 +1424,7 @@ static void SDLCALL deinit_view(View *view) {
 	SDL_free(table->headers);
 	SDL_free(table->selected);
 	SDL_free(table->cells);
+	string_pool_clear(&table->identifiers);
 	table->headers = NULL;
 	table->selected = NULL;
 	table->header_count = table->selected_count = 0;

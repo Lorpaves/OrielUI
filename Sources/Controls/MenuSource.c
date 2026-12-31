@@ -96,7 +96,7 @@ static void finish_popup(void) {
 	if (!popped.menu || !popped.menu->is_open) return;
 	popped.menu->is_open = false;
 	view_set_needs_display(NULL);
-	if (popped.menu->did_close) popped.menu->did_close(popped.menu);
+	menu_notify(popped.menu, popped.menu->did_close);
 }
 
 static bool SDLCALL handle_event(View *responder, const SDL_Event *event) {

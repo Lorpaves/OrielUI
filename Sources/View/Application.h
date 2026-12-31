@@ -39,6 +39,16 @@ typedef struct ApplicationDelegate {
 // 返回之前关闭并销毁全部窗口。返回值用作 main 的返回值，delegate 为借用。
 int application_run(const ApplicationDelegate *delegate);
 
+// 在主线程执行 method(context)，与 performSelectorOnMainThread:withObject:waitUntilDone: 的 wait 为 false 时相同。
+// 可以在任何线程调用，其他线程得到结果之后用它更新界面，视图和窗口只能在主线程使用：
+//
+//	application_perform_on_main_thread(show_result, result, free);
+//
+// 回到主循环之后按调用的顺序执行，在主线程中调用时也一样，所以里面可以增删视图。打开系统的菜单时等到它关闭。
+// 每次调用都转交一份 context，执行之后，以及退出时还没有执行的，都会在主线程调用 destroy_context。
+// 内存不足时返回 false，这时立即调用 destroy_context。
+bool application_perform_on_main_thread(void (SDLCALL *method)(void *context), void *context, void (SDLCALL *destroy_context)(void *context));
+
 Window *application_get_key_window(void); // 正在接收键盘的窗口，没有激活时为 NULL。全部窗口见 window_get_first
 bool application_is_active(void);
 

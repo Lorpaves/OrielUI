@@ -12,7 +12,8 @@
 //	};
 //	static const GridSection photos = {.group = &row, .content_insets = {.left = 16, .right = 16}};
 //
-// 都是普通的结构体，可以由多个分区和 GridView 共用。GridView 只是借用，显示期间需要一直有效，一般声明为 static。
+// 都是普通的结构体，可以由多个分区和 GridView 共用。直接赋给 grid.layout 时为借用，显示期间需要一直有效，一般声明为 static。
+// 在运行时生成的用 grid_view_set_layout 设置，会复制一份。
 // 修改之后调用 grid_view_invalidate_layout。
 
 // MARK: ---尺寸---
@@ -38,6 +39,11 @@ typedef struct GridDimension {
 #define GRID_FRACTIONAL_HEIGHT(fraction) {GRID_DIMENSION_FRACTIONAL_HEIGHT, (fraction)}
 // 由内容决定。points 为显示之前的估计，越接近实际，滚动条的位置越准。这个方向的 content_insets 不起作用，改用间距。
 #define GRID_ESTIMATED(points) {GRID_DIMENSION_ESTIMATED, (points)}
+// 与以上几个宏相同，用于赋值和其他语言。
+static inline GridDimension grid_absolute(float points) { return (GridDimension)GRID_ABSOLUTE(points); }
+static inline GridDimension grid_fractional_width(float fraction) { return (GridDimension)GRID_FRACTIONAL_WIDTH(fraction); }
+static inline GridDimension grid_fractional_height(float fraction) { return (GridDimension)GRID_FRACTIONAL_HEIGHT(fraction); }
+static inline GridDimension grid_estimated(float points) { return (GridDimension)GRID_ESTIMATED(points); }
 
 // 与 NSCollectionLayoutSpacing 相同。flexible 为真时平分剩余的空间，value 为计算一排放几个时至少留出的距离。
 typedef struct GridSpacing {
@@ -96,6 +102,10 @@ typedef struct GridSection {
 	bool has_background;
 	EdgeInset background_insets;
 } GridSection;
+
+// 复制 section 和其中的全部组和项，之后与原来的无关，用 grid_section_destroy 释放。section 为 NULL 或者内存不足时返回 NULL。
+GridSection *grid_section_copy(const GridSection *section);
+void grid_section_destroy(GridSection *section);
 
 // MARK: ---计算---
 // 以下由 GridView 使用。

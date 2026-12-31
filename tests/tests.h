@@ -35,6 +35,7 @@
 #include "test_slider.h"
 #include "test_buttons.h"
 #include "test_fields.h"
+#include "test_ownership.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -284,5 +285,16 @@ void test(){
 	test_combo_box_list();
 	test_combo_box_typing();
 	test_combo_box_window();
+	test_menu_context();
+	test_menu_ownership();
+	test_gesture_context();
+	test_monitor_context();
+	test_animation_context();
+	test_owned_values();
+	test_associated_objects();
+	test_copied_identifiers();
+	test_copied_layout();
+	test_perform_on_main_thread();
+	test_setters_mark_changes();
 	test_color_capacity();
 }

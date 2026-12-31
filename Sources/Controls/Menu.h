@@ -29,6 +29,7 @@ struct MenuItem {
 	// enabled 会自动更新，没有控件响应时关闭，见 ViewResponder 的 validate_command。
 	Command command;
 	void *userdata;
+	struct CallbackContext *context; // 用 menu_item_set_context 设置
 	// 快捷键，没有时为 0。默认配合 Command（其他系统为 Ctrl），修饰键需要完全相同，不区分左右，忽略大写锁定。
 	// 也可以是需要按住 Shift 才能输入的字符，如 SDLK_PLUS，这时不需要加上 SDL_KMOD_SHIFT。大写字母如 'N' 相当于加上了 Shift。
 	SDL_Keycode key_equivalent;
@@ -50,6 +51,8 @@ struct Menu {
 	void (SDLCALL *needs_update)(Menu *menu);
 	void (SDLCALL *did_close)(Menu *menu);    // 与 menuDidClose: 相同，在菜单项的 action 之前调用
 	void *userdata;
+	struct CallbackContext *context; // 用 menu_set_context 设置
+	int references; // menu_retain 的次数
 	float minimum_width; // 弹出时至少多宽，与 NSMenu 的 minimumWidth 相同，默认为 0。Windows 的系统菜单不支持
 	MenuRole role; // 在主菜单中的用途，由系统补充内容，见 MainMenu.h
 	View *view;    // 在哪个视图上弹出的。由快捷键触发时为第一响应者，没有时为窗口最外层的视图
@@ -58,7 +61,17 @@ struct Menu {
 };
 
 Menu *menu_create(void);
-void menu_destroy(Menu *menu); // 不能在 needs_update 中调用
+// 多持有一份引用，之后多调用一次 menu_destroy。返回 menu。
+Menu *menu_retain(Menu *menu);
+void menu_destroy(Menu *menu); // 归还一份引用，最后一份归还时销毁。不能在 needs_update 中调用
+// 设置 view 的 menu 并持有它，直到换成别的或者 view 销毁，传入 NULL 时清除。直接修改 view->menu 时只是借用。
+void view_set_menu(View *view, Menu *menu);
+// 供 action、needs_update 和 did_close 找回外部的对象，不影响 userdata。替换、清除，以及移除这一项或者销毁菜单时调用 destroy_context，
+// 正在执行回调时等到它返回。传 NULL 只借用。
+void menu_set_context(Menu *menu, void *context, void (SDLCALL *destroy_context)(void *context));
+void *menu_get_context(const Menu *menu);
+void menu_item_set_context(MenuItem *item, void *context, void (SDLCALL *destroy_context)(void *context));
+void *menu_item_get_context(const MenuItem *item);
 // 复制 title 的 UTF-8 字符串。返回的项在菜单销毁或移除之前有效。
 MenuItem *menu_add_item(Menu *menu, const char *title, void (SDLCALL *action)(MenuItem *item), SDL_Keycode key_equivalent);
 MenuItem *menu_add_command(Menu *menu, const char *title, Command command, SDL_Keycode key_equivalent);

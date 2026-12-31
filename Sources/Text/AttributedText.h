@@ -18,6 +18,7 @@ typedef struct TextRange {
 } TextRange;
 
 #define TEXT_RANGE_ALL ((TextRange){0, SIZE_MAX})
+static inline TextRange text_range_all(void) { return TEXT_RANGE_ALL; }
 
 // TextStyle 中设置了哪些属性，用 | 组合。
 typedef enum TextAttribute {
@@ -104,7 +105,9 @@ struct TextAttachment {
 AttributedText *attributed_text_create(const char *string);
 // 解析行内的 Markdown：**粗体**、*斜体*、~~删除线~~、`代码`、[链接](地址)，用反斜杠表示符号本身。
 AttributedText *attributed_text_create_markdown(const char *markdown);
-void attributed_text_destroy(AttributedText *text);
+// 多持有一份引用，之后多调用一次 attributed_text_destroy。返回 text。
+AttributedText *attributed_text_retain(AttributedText *text);
+void attributed_text_destroy(AttributedText *text); // 归还一份引用，最后一份归还时释放
 
 const char *attributed_text_get_string(const AttributedText *text);
 // 第一次出现 string 的范围，没有时长度为 0，对它设置样式没有效果。

@@ -971,6 +971,36 @@ void text_field_set_control_size(TextField *field, ControlSize size) {
 	view_set_needs_layout(&field->base);
 }
 
+void text_field_set_enabled(TextField *field, bool enabled) {
+	field->enabled = enabled;
+	view_set_needs_display(&field->base);
+}
+
+void text_field_set_text_color(TextField *field, SDL_Color text_color) {
+	field->label.text_color = text_color;
+	view_set_needs_display(&field->base);
+}
+
+void text_field_set_placeholder_color(TextField *field, SDL_Color placeholder_color) {
+	field->placeholder_color = placeholder_color;
+	view_set_needs_display(&field->base);
+}
+
+void text_field_set_border_color(TextField *field, SDL_Color border_color) {
+	field->border_color = border_color;
+	view_set_needs_display(&field->base);
+}
+
+void text_field_set_caret_color(TextField *field, SDL_Color caret_color) {
+	field->caret_color = caret_color;
+	view_set_needs_display(&field->base);
+}
+
+void text_field_set_selection_color(TextField *field, SDL_Color selection_color) {
+	field->selection_color = selection_color;
+	view_set_needs_display(&field->base);
+}
+
 bool text_field_set_placeholder(TextField *field, const char *text) {
 	if (!control_copy_text(&field->placeholder_storage, text)) return false;
 	view_set_needs_display(&field->base);

@@ -107,7 +107,9 @@ static void SDLCALL redraw(Menu *menu) {
 }
 
 static void SDLCALL choose_item(MenuItem *item) {
-	PopUpButton *button = TO_VIEW((View *)item->menu->userdata, PopUpButton);
+	View *view = item->menu->userdata;
+	if (!view) return; // 按钮已经销毁，菜单还被别处持有
+	PopUpButton *button = TO_VIEW(view, PopUpButton);
 	pop_up_button_select_item(button, item);
 	if (button->on_change) button->on_change(button); // 里面可能释放 button
 }
@@ -236,10 +238,19 @@ void pop_up_button_set_control_size(PopUpButton *button, ControlSize size) {
 	update_style(button);
 }
 
+void pop_up_button_set_enabled(PopUpButton *button, bool enabled) {
+	button->enabled = enabled;
+	view_set_needs_display(&button->base);
+}
+
 // MARK: ---LifeCycle---
 void pop_up_button_deinit(PopUpButton *button) {
 	if (!button) return;
-	if (button->menu) button->menu->did_close = NULL; // 可能正打开着
+	if (button->menu) {
+		button->menu->did_close = NULL;
+		if (button->menu->is_open) menu_cancel_tracking(); // 菜单可能还被别处持有，不会随按钮销毁
+		button->menu->userdata = NULL;
+	}
 	menu_destroy(button->menu);
 	button->menu = NULL;
 	button->selected_item = NULL;

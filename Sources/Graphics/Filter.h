@@ -34,7 +34,17 @@ typedef struct Filter {
 #define FILTER_COLOR_INVERT {.type = FILTER_TYPE_COLOR_INVERT}
 #define FILTER_COLOR_MULTIPLY(...) {.type = FILTER_TYPE_COLOR_MULTIPLY, .color = __VA_ARGS__} // 如 FILTER_COLOR_MULTIPLY({255, 200, 120, 255})
 
-// 一组滤镜，借用，可以由多个视图共用。count 为 0 时没有。
+// 与以上几个宏相同，用于赋值和看不到宏的其他语言。
+static inline Filter filter_blur(float radius) { return (Filter)FILTER_BLUR(radius); }
+static inline Filter filter_brightness(float value) { return (Filter)FILTER_BRIGHTNESS(value); }
+static inline Filter filter_contrast(float value) { return (Filter)FILTER_CONTRAST(value); }
+static inline Filter filter_saturation(float value) { return (Filter)FILTER_SATURATION(value); }
+static inline Filter filter_grayscale(float value) { return (Filter)FILTER_GRAYSCALE(value); }
+static inline Filter filter_hue_rotation(float degrees) { return (Filter)FILTER_HUE_ROTATION(degrees); }
+static inline Filter filter_color_invert(void) { return (Filter)FILTER_COLOR_INVERT; }
+static inline Filter filter_color_multiply(SDL_Color color) { return (Filter){.type = FILTER_TYPE_COLOR_MULTIPLY, .color = color}; }
+
+// 一组滤镜，借用，可以由多个视图共用。count 为 0 时没有。在运行时生成的用 view_set_content_filters 设置，会复制一份。
 typedef struct FilterList {
 	const Filter *items;
 	int count;

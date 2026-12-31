@@ -455,7 +455,7 @@ static void create_segments(View *panel) {
 	control = add_segments(panel, SEGMENT_SWITCH_TRACKING_SELECT_ONE, views, icons, 3); // 图标和文字，占满宽度
 	control->base.sizing_rule_horizontal = SIZING_RULE_GROW;
 	control = add_segments(panel, SEGMENT_SWITCH_TRACKING_SELECT_ONE, views, NULL, 3); // 单独关闭一段
-	segmented_control_set_enabled(control, 1, false);
+	segmented_control_set_segment_enabled(control, 1, false);
 	add_segments(panel, SEGMENT_SWITCH_TRACKING_SELECT_ONE, views, NULL, 3)->enabled = false;
 	for (size_t i = 0; i < SDL_arraysize(all); i++) {
 		row = add_button_row(panel);

@@ -24,6 +24,7 @@ typedef struct GlassEffectView {
 GlassEffectView *glass_effect_view_create(void);
 static inline View *glass_effect_view_as_view(GlassEffectView *control) { return control ? &control->base : NULL; }
 void glass_effect_view_init(GlassEffectView *glass);
+void glass_effect_view_set_effect(GlassEffectView *glass, GlassEffect effect); // 忽略 effect.press，它由控件填写
 
 // 与 NSGlassEffectContainerView 相同：里面的几块玻璃画成一个整体，靠近时像水滴一样连在一起，绘制也更快。
 // 最多合并 8 块，样式以第一块为准。

@@ -81,6 +81,13 @@ bool image_init(Image *image, const char *path);
 // 解码时直接把最长边缩小到 max_size 像素以内，适合缩略图，排版仍使用原图尺寸。
 // 清晰显示需要的像素数是显示尺寸乘以屏幕缩放比例。
 bool image_init_scaled(Image *image, const char *path, int max_size);
+// 换成 surface，多持有一份引用，返回之后调用者可以立即 SDL_DestroySurface。动图停止播放，大小改为 surface 的尺寸。可以为 NULL。
+void image_set_surface(Image *image, SDL_Surface *surface);
+void image_set_natural_size(Image *image, int width, int height); // 排版使用的尺寸，如高分屏图片的一半。为 0 时使用 surface 的尺寸
+void image_set_tint_color(Image *image, SDL_Color color);         // 同时打开 tinted，a 为 0 时关闭
+void image_set_fit(Image *image, ImageFit fit);
+void image_set_cap_insets(Image *image, EdgeInset cap_insets);
+void image_set_resizing_mode(Image *image, ImageResizingMode resizing_mode);
 
 // 释放画面和动画，不释放 Image 本身。
 void image_deinit(Image *image);

@@ -14,6 +14,7 @@ typedef struct Transform {
 } Transform;
 
 #define TRANSFORM_IDENTITY ((Transform){.scale_x = 1, .scale_y = 1}) // 没有变换，view_init 默认使用
+static inline Transform transform_identity(void) { return TRANSFORM_IDENTITY; }
 
 // MARK: ---矩阵---
 // 以下由 View 使用，相当于 CATransform3D 作用于 z 为 0 的内容，只有计算。坐标都相对于锚点。

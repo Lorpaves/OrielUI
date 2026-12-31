@@ -180,7 +180,7 @@ static void test_finger_tap(void) {
 
 	// 按下和拖动都等于鼠标的左键，可以拦截。
 	int swallowed = 0;
-	EventMonitor *monitor = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN, swallow_event, &swallowed);
+	EventMonitor *monitor = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN, swallow_event, &swallowed, NULL);
 	finger_tap(root, 50, 150);
 	assert(fingers.began == began + 2 && !view_has_fingers() && swallowed == 1);
 	event_remove_monitor(monitor);

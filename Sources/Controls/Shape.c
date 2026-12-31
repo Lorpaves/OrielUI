@@ -83,9 +83,57 @@ static void SDLCALL animatable(View *view, AnimatableList *list) {
 	animatable_add_gradient(list, &shape->stroke_gradient, shape->stroke_color);
 }
 
+void shape_set_view_box(Shape *shape, SDL_FRect view_box) {
+	shape->view_box = view_box;
+	view_set_needs_layout(&shape->base);
+}
+
+void shape_set_fill_color(Shape *shape, SDL_Color fill_color) {
+	shape->fill_color = fill_color;
+	view_set_needs_display(&shape->base);
+}
+
+void shape_set_even_odd(Shape *shape, bool even_odd) {
+	shape->even_odd = even_odd;
+	view_set_needs_display(&shape->base);
+}
+
+void shape_set_stroke_color(Shape *shape, SDL_Color stroke_color) {
+	shape->stroke_color = stroke_color;
+	view_set_needs_display(&shape->base);
+}
+
+void shape_set_stroke(Shape *shape, StrokeStyle stroke) {
+	shape->stroke = stroke;
+	view_set_needs_display(&shape->base);
+}
+
+static void SDLCALL release_path(void *path) {
+	path_destroy(path);
+}
+
+void shape_set_path(Shape *shape, Path *path) {
+	shape->path = view_set_associated_object(&shape->base, &shape->path, path_retain(path), release_path) ? path : NULL;
+	view_set_needs_layout(&shape->base);
+}
+
+void shape_set_fill_gradient(Shape *shape, const Gradient *gradient) {
+	shape->fill_gradient = view_copy_associated_value(&shape->base, &shape->fill_gradient, gradient, sizeof *gradient);
+	view_set_needs_display(&shape->base);
+}
+
+void shape_set_stroke_gradient(Shape *shape, const Gradient *gradient) {
+	shape->stroke_gradient = view_copy_associated_value(&shape->base, &shape->stroke_gradient, gradient, sizeof *gradient);
+	view_set_needs_display(&shape->base);
+}
+
 // MARK: ---LifeCycle---
 void shape_deinit(Shape *shape) {
 	if (!shape) return;
+	const void *keys[] = {&shape->path, &shape->fill_gradient, &shape->stroke_gradient};
+	for (size_t i = 0; i < SDL_arraysize(keys); i++) view_set_associated_object(&shape->base, keys[i], NULL, NULL);
+	shape->path = NULL;
+	shape->fill_gradient = shape->stroke_gradient = NULL;
 	path_cache_clear(&shape->fill_mask);
 	path_cache_clear(&shape->stroke_mask);
 }
@@ -103,7 +151,7 @@ void shape_init(Shape *shape, Path *path) {
 	SDL_zerop(shape);
 	view_init(&shape->base);
 	shape->base.view_class = &shape_class;
-	shape->path = path;
+	shape_set_path(shape, path);
 	shape->fill_color = COLOR_TEXT;
 	shape->stroke = (StrokeStyle){.width = 1, .trim_end = 1};
 }

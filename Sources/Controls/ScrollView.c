@@ -359,6 +359,37 @@ ScrollView *scroll_view_create(void) {
 	return scroll;
 }
 
+void scroll_view_set_axes(ScrollView *scroll, bool horizontal, bool vertical) {
+	scroll->horizontal = horizontal;
+	scroll->vertical = vertical;
+	view_set_needs_layout(&scroll->base);
+}
+
+void scroll_view_set_shows_bars(ScrollView *scroll, bool shows_bars) {
+	scroll->shows_bars = shows_bars;
+	view_set_needs_layout(&scroll->base);
+}
+
+void scroll_view_set_bar_color(ScrollView *scroll, SDL_Color bar_color) {
+	scroll->bar_color = bar_color;
+	view_set_needs_display(&scroll->base);
+}
+
+void scroll_view_set_bar_style(ScrollView *scroll, ScrollBarStyle bar_style) {
+	scroll->bar_style = bar_style;
+	view_set_needs_layout(&scroll->base);
+}
+
+void scroll_view_set_bar_size(ScrollView *scroll, ControlSize bar_size) {
+	scroll->bar_size = bar_size;
+	view_set_needs_layout(&scroll->base);
+}
+
+void scroll_view_set_edge_fade(ScrollView *scroll, float edge_fade) {
+	scroll->edge_fade = edge_fade;
+	view_set_needs_display(&scroll->base);
+}
+
 // MARK: ---Position---
 // 放大之后，两个方向都可以滚动。
 static bool is_enabled(const ScrollView *scroll, bool vertical) {

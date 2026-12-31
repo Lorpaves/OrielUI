@@ -212,6 +212,26 @@ void stepper_set_control_size(Stepper *stepper, ControlSize size) {
 	view_set_needs_layout(&stepper->base);
 }
 
+void stepper_set_min_value(Stepper *stepper, double min_value) {
+	stepper->min_value = min_value;
+	view_set_needs_display(&stepper->base);
+}
+
+void stepper_set_max_value(Stepper *stepper, double max_value) {
+	stepper->max_value = max_value;
+	view_set_needs_display(&stepper->base);
+}
+
+void stepper_set_value_wraps(Stepper *stepper, bool value_wraps) {
+	stepper->value_wraps = value_wraps;
+	view_set_needs_display(&stepper->base);
+}
+
+void stepper_set_enabled(Stepper *stepper, bool enabled) {
+	stepper->enabled = enabled;
+	view_set_needs_display(&stepper->base);
+}
+
 void stepper_deinit(Stepper *stepper) {
 	if (!stepper) return;
 	for (int i = 0; i < 2; i++) control_clear_symbol(&stepper->arrow_caches[i]);

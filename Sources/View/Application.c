@@ -17,6 +17,48 @@ bool application_is_active(void) {
 	return SDL_GetKeyboardFocus() != NULL;
 }
 
+// MARK: ---在主线程执行---
+typedef struct PerformRequest {
+	void (SDLCALL *method)(void *context);
+	void *context;
+	void (SDLCALL *destroy_context)(void *context);
+	struct PerformRequest *next;
+} PerformRequest;
+
+static SDL_SpinLock requests_lock;
+static PerformRequest *requests, **last_request = &requests;
+
+bool application_perform_on_main_thread(void (SDLCALL *method)(void *context), void *context, void (SDLCALL *destroy_context)(void *context)) {
+	PerformRequest *request = method ? SDL_malloc(sizeof *request) : NULL;
+	if (!request) {
+		if (destroy_context) destroy_context(context);
+		return false;
+	}
+	*request = (PerformRequest){method, context, destroy_context, NULL};
+	SDL_LockSpinlock(&requests_lock);
+	*last_request = request;
+	last_request = &request->next;
+	SDL_UnlockSpinlock(&requests_lock);
+	SDL_PushEvent(&(SDL_Event){.type = renderer_get_wake_event()}); // 先放进队列再唤醒，不会漏掉
+	return true;
+}
+
+// 只执行现在已有的，其中新添加的等到下一次。performs 为假时只释放。
+static void take_requests(bool performs) {
+	SDL_LockSpinlock(&requests_lock);
+	PerformRequest *request = requests;
+	requests = NULL;
+	last_request = &requests;
+	SDL_UnlockSpinlock(&requests_lock);
+	while (request) {
+		const PerformRequest taken = *request;
+		SDL_free(request);
+		request = taken.next;
+		if (performs) taken.method(taken.context);
+		if (taken.destroy_context) taken.destroy_context(taken.context);
+	}
+}
+
 // MARK: ---事件---
 // 之后可能执行了应用的代码，如按钮的动作、菜单项和快捷键。它可能改变了其他窗口，全部重新绘制。
 static bool may_run_actions(Uint32 type) {
@@ -25,6 +67,7 @@ static bool may_run_actions(Uint32 type) {
 }
 
 bool application_send_event(const SDL_Event *event) {
+	if (event->type == renderer_get_wake_event()) return true;
 	SDL_Window *handle = SDL_GetWindowFromEvent(event);
 	Window *window = window_find(handle);
 	if (window) {
@@ -46,6 +89,7 @@ bool application_send_event(const SDL_Event *event) {
 }
 
 void application_update_windows(Uint64 now, Uint64 *next) {
+	take_requests(true);
 	window_release_closed();
 	for (Window *window = window_get_first(); window; window = window_get_next(window)) window_update(window, now, next);
 	for (Window *window = window_get_first(); window; window = window_get_next(window)) {
@@ -96,6 +140,7 @@ static void update_active(void) {
 }
 
 static void process(const SDL_Event *event) {
+	if (event->type == renderer_get_wake_event()) return;
 	if (delegate->handle_event && delegate->handle_event(event, delegate->context)) return;
 	if (event->type == SDL_EVENT_QUIT) {
 		if (!delegate->should_terminate || delegate->should_terminate(delegate->context)) running = false;
@@ -116,7 +161,7 @@ static Uint64 wait_frame(Uint64 next) {
 	if (window) return renderer_wait_frame(window->renderer, next);
 	Uint64 now = SDL_GetTicksNS();
 	Uint64 remaining = next > now ? SDL_min(SDL_NS_TO_MS(next - now) + 1, 500) : 0;
-	SDL_WaitEventTimeout(NULL, (Sint32)remaining);
+	renderer_wait_event((Sint32)remaining);
 	return SDL_GetTicksNS();
 }
 
@@ -148,6 +193,7 @@ int application_run(const ApplicationDelegate *new_delegate) {
 		window_close(window);
 	}
 	window_release_closed();
+	take_requests(false);
 	system_application_set_reopen_handler(NULL);
 	delegate = &no_delegate;
 	font_manager_deinit();

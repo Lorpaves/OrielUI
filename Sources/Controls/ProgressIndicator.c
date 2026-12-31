@@ -303,6 +303,21 @@ void progress_indicator_set_control_size(ProgressIndicator *indicator, ControlSi
 	view_set_needs_layout(&indicator->base);
 }
 
+void progress_indicator_set_min_value(ProgressIndicator *indicator, double min_value) {
+	indicator->min_value = min_value;
+	view_set_needs_display(&indicator->base);
+}
+
+void progress_indicator_set_max_value(ProgressIndicator *indicator, double max_value) {
+	indicator->max_value = max_value;
+	view_set_needs_display(&indicator->base);
+}
+
+void progress_indicator_set_displayed_when_stopped(ProgressIndicator *indicator, bool displayed_when_stopped) {
+	indicator->displayed_when_stopped = displayed_when_stopped;
+	view_set_needs_display(&indicator->base);
+}
+
 static void set_animating(ProgressIndicator *indicator, bool animating) {
 	if (animating == indicator->animating) return;
 	indicator->animating = animating;

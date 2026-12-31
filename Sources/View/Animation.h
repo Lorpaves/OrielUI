@@ -52,6 +52,19 @@ typedef struct Animation {
 #define ANIMATION_EASE_OUT(seconds) ANIMATION_CURVE(seconds, 0, 0, 0.58f, 1)
 #define ANIMATION_EASE_IN_OUT(seconds) ANIMATION_CURVE(seconds, 0.42f, 0, 0.58f, 1)
 
+// 与以上几个宏相同，用于看不到宏的其他语言。
+static inline Animation animation_none(void) { return ANIMATION_NONE; }
+static inline Animation animation_spring(float seconds, float bounce) { return ANIMATION_SPRING(seconds, bounce); }
+static inline Animation animation_default(void) { return ANIMATION_DEFAULT; }
+static inline Animation animation_smooth(void) { return ANIMATION_SMOOTH; }
+static inline Animation animation_snappy(void) { return ANIMATION_SNAPPY; }
+static inline Animation animation_bouncy(void) { return ANIMATION_BOUNCY; }
+static inline Animation animation_curve(float seconds, float x1, float y1, float x2, float y2) { return ANIMATION_CURVE(seconds, x1, y1, x2, y2); }
+static inline Animation animation_linear(float seconds) { return ANIMATION_LINEAR(seconds); }
+static inline Animation animation_ease_in(float seconds) { return ANIMATION_EASE_IN(seconds); }
+static inline Animation animation_ease_out(float seconds) { return ANIMATION_EASE_OUT(seconds); }
+static inline Animation animation_ease_in_out(float seconds) { return ANIMATION_EASE_IN_OUT(seconds); }
+
 // 在动画中添加和移除视图时的效果，用 | 组合。
 typedef enum ViewTransition {
 	TRANSITION_NONE = 0,
@@ -72,7 +85,8 @@ void animation_begin(View *view, Animation animation);
 void animation_end(void);
 // 在 animation_begin 和 animation_end 之间调用。动画全部结束后，在 view_update 中调用 on_complete，
 // 里面可以增删视图。动画途中有视图被 view_destroy 时可能不会调用。
-void animation_on_complete(void (SDLCALL *on_complete)(void *userdata), void *userdata);
+// 转交一份 context，调用 on_complete 之后，或者确定不会调用时，都在 view_update 中调用 destroy_context（可以为 NULL）。
+void animation_on_complete(void (SDLCALL *on_complete)(void *context), void *context, void (SDLCALL *destroy_context)(void *context));
 
 // 开始 seconds 秒后完成的比例，0 为起点，1 为终点，回弹时会超过 1。
 float animation_get_progress(Animation animation, double seconds);

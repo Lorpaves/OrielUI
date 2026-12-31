@@ -1,4 +1,5 @@
 #include "Platform/ScrollGesture.h"
+#include "Foundation/CallbackContext.h"
 #include "Platform/SystemMenu.h"
 #include "Platform/SystemMouse.h"
 #include "Graphics/Renderer.h"
@@ -36,6 +37,7 @@ static View *get_root(View *view) {
 // 每个窗口分别记录。view 为 NULL 或者不在窗口中时，不知道影响到哪里，全部重新绘制。
 void view_set_needs_display(View *view) {
 	View *root = get_root(view);
+	renderer_wake();
 	if (root && root->internal.window) {
 		root->internal.needs_display = true;
 		return;
@@ -213,7 +215,17 @@ void view_remove_gesture(View *view, GestureRecognizer *gesture) {
 	while (*link && *link != gesture) link = &(*link)->next;
 	if (!*link) return;
 	*link = gesture->next;
+	CallbackContext *context = gesture->context;
 	free(gesture);
+	callback_context_release(context);
+}
+
+void gesture_set_context(GestureRecognizer *gesture, void *context, void (SDLCALL *destroy_context)(void *context)) {
+	callback_context_replace(&gesture->context, context, destroy_context);
+}
+
+void *gesture_get_context(const GestureRecognizer *gesture) {
+	return gesture ? callback_context_get_value(gesture->context) : NULL;
 }
 
 // button 为按下的键，与它无关的手势为 0。
@@ -261,7 +273,9 @@ static bool perform(GestureRecognizer *gesture, GestureState state, SDL_FPoint l
 	gesture->modifiers = touch->modifiers;
 	view_set_needs_display(view);
 	view_guard(view);
+	CallbackContext *context = callback_context_retain(gesture->context);
 	gesture->action(gesture);
+	callback_context_release(context); // 里面也可能销毁 view，所以在 view_is_guarded 之前
 	return view_is_guarded();
 }
 

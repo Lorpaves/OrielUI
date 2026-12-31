@@ -16,7 +16,9 @@ find_package(SDL3_image REQUIRED)
 # 需要系统接口的功能放在 Sources/Platform，在下面各平台的部分添加，三个平台都要有实现。
 add_library(
 	cview STATIC
+	Sources/Foundation/CallbackContext.c
 	Sources/Foundation/math.c
+	Sources/Foundation/StringPool.c
 	Sources/Foundation/utils.c
 	Sources/Platform/SystemImage.c
 	Sources/Text/AttributedText.c

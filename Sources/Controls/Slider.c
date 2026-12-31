@@ -291,6 +291,36 @@ void slider_set_control_size(Slider *slider, ControlSize size) {
 	view_set_needs_layout(&slider->base);
 }
 
+void slider_set_min_value(Slider *slider, double min_value) {
+	slider->min_value = min_value;
+	view_set_needs_display(&slider->base);
+}
+
+void slider_set_max_value(Slider *slider, double max_value) {
+	slider->max_value = max_value;
+	view_set_needs_display(&slider->base);
+}
+
+void slider_set_neutral_value(Slider *slider, double neutral_value) {
+	slider->neutral_value = neutral_value;
+	view_set_needs_display(&slider->base);
+}
+
+void slider_set_track_fill_color(Slider *slider, SDL_Color track_fill_color) {
+	slider->track_fill_color = track_fill_color;
+	view_set_needs_display(&slider->base);
+}
+
+void slider_set_enabled(Slider *slider, bool enabled) {
+	slider->enabled = enabled;
+	view_set_needs_display(&slider->base);
+}
+
+void slider_set_tick_mark_count(Slider *slider, int tick_mark_count) {
+	slider->tick_mark_count = tick_mark_count;
+	view_set_needs_layout(&slider->base);
+}
+
 void slider_init(Slider *slider) {
 	*slider = (Slider){.max_value = 1, .neutral_value = -DBL_MAX, .continuous = true, .enabled = true};
 	view_init(&slider->base);

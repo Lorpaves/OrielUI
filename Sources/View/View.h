@@ -104,6 +104,7 @@ typedef struct ViewInternal {
 	size_t references; // 堆对象的强引用数；栈上和嵌入的视图为 0
 	void *context;
 	void (SDLCALL *destroy_context)(void *);
+	struct ViewAssociation *associations; // 见 view_set_associated_object
 } ViewInternal;
 
 typedef struct View {
@@ -191,7 +192,7 @@ typedef struct View {
 	bool shows_focus_ring;            // 为第一响应者时在边缘外显示焦点框，view_init 默认开启
 	Menu *menu;                       // 在自己或子视图上点右键时弹出，macOS 上包括按住 Control 点击。用 menu_create 创建，借用
 	SDL_SystemCursor cursor;          // 指针在上面时的形状，如 SDL_SYSTEM_CURSOR_POINTER，自己的图片见 Cursor.h。里面的视图优先
-	// 指针停一会儿之后显示的提示，与 NSView 的 toolTip 相同，借用。里面的视图优先，内容会变化时使用 string_for_tool_tip。
+	// 指针停一会儿之后显示的提示，与 NSView 的 toolTip 相同，借用，需要复制时用 view_set_tool_tip 设置。里面的视图优先，内容会变化时使用 string_for_tool_tip。
 	// 画在窗口以内，在指针的下面，放不下时在上面。很长时自动换行。
 	const char *tool_tip;
 	bool is_first_responder;          // 只读，正在接收键盘，用 view_become_first_responder 修改
@@ -222,6 +223,12 @@ void view_manage_allocation(View *view);
 // 使用上下文的栈上控件也应调用 view_destroy，不能只调用控件的 *_deinit。
 void view_set_context(View *view, void *context, void (SDLCALL *destroy_context)(void *));
 static inline void *view_get_context(const View *view) { return view ? view->internal.context : NULL; }
+// 让 view 持有一个对象，与 objc_setAssociatedObject 相同，用于控件复制的数据和需要保活的对象。key 只比较地址，一般用所在字段的地址。
+// 替换时立即用 destroy 释放旧的，最终销毁时释放全部。value 为 NULL 时只释放旧的。内存不足，或者 view 正在销毁时，释放 value 并返回 false。
+bool view_set_associated_object(View *view, const void *key, void *value, void (SDLCALL *destroy)(void *value));
+void *view_get_associated_object(const View *view, const void *key); // 没有时为 NULL
+// 复制 value 的 size 个字节并持有，返回副本。大小相同时覆盖原来的副本，地址不变。value 为 NULL 或者内存不足时返回 NULL，不再持有。
+void *view_copy_associated_value(View *view, const void *key, const void *value, size_t size);
 // 立即从树中移除并释放树持有的引用；独立的堆对象释放一份引用。外部引用请使用 view_release。
 // 用 *_init 初始化的只释放内容，之后需要重新 init 才能使用。
 void view_destroy(View *view);
@@ -250,6 +257,27 @@ void view_set_padding(View *view, EdgeInset padding);
 void view_set_spacing(View *view, float spacing);
 void view_set_axis(View *view, enum Axis axis);
 void view_set_corner_radii(View *view, CornerRadii radii);
+void view_set_size(View *view, float width, float height); // 这个方向为 SIZING_RULE_FIXED 时才起作用
+void view_set_min_size(View *view, float width, float height);
+void view_set_max_size(View *view, float width, float height); // 0 表示不限制
+void view_set_sizing_rules(View *view, SizingRule horizontal, SizingRule vertical);
+void view_set_alignment(View *view, float x, float y); // 子视图的位置，0–1
+void view_set_border(View *view, Border border);
+void view_set_shadow(View *view, Shadow shadow);
+void view_set_inner_shadow(View *view, Shadow shadow);
+void view_set_clip_to_bounds(View *view, bool clips);
+void view_set_appearance(View *view, Appearance appearance);
+void view_set_blend_mode(View *view, BlendMode mode);
+void view_set_blur_radius(View *view, float radius);
+void view_set_transform(View *view, Transform transform);
+void view_set_anchor_point(View *view, SDL_FPoint point);
+// 以下几项中的渐变、材质、玻璃、滤镜和文字都会复制，path 会多持有一份引用，返回之后调用者可以立即释放自己的。
+// 直接修改 View 中同名的字段时仍然是借用，适合 static 的数据。view->menu 用 Menu.h 中的 view_set_menu 设置。
+void view_set_background(View *view, Background background);
+void view_set_mask_gradient(View *view, const Gradient *gradient); // NULL 表示没有，以下相同
+void view_set_content_filters(View *view, const Filter *filters, int count);
+void view_set_clip_path(View *view, Path *path, SDL_FRect view_box, bool even_odd);
+bool view_set_tool_tip(View *view, const char *text); // 内存不足时返回 false，保留原来的
 
 // MARK: ---Layout---
 void view_fit_width(View *view);
@@ -351,7 +379,7 @@ bool view_draw_tree(const View *view, ViewDrawContext *ctx);
 // next 返回下次需要更新的时间，传给 renderer_wait_frame。没有动画时为 VIEW_UPDATE_NEVER。
 bool view_update(View *root, Uint64 now, Uint64 *next);
 
-#define VIEW_UPDATE_NEVER SDL_MAX_UINT64
+#define VIEW_UPDATE_NEVER 0xFFFFFFFFFFFFFFFFull
 
 // 请求在 time 时再次更新。传入 now 表示下一次屏幕刷新就要更新。
 static inline void view_request_update(Uint64 *next, Uint64 time) {

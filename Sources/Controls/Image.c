@@ -244,6 +244,42 @@ static bool SDLCALL image_update(View *view, Uint64 now, Uint64 *next) {
 	return true;
 }
 
+void image_set_surface(Image *image, SDL_Surface *surface) {
+	if (surface) surface->refcount++;
+	SDL_DestroySurface(image->surface);
+	image->surface = surface;
+	image_animation_destroy(image->animation);
+	image->animation = NULL;
+	image_set_natural_size(image, 0, 0);
+}
+
+void image_set_natural_size(Image *image, int width, int height) {
+	image->natural_width = width;
+	image->natural_height = height;
+	view_set_needs_layout(&image->base);
+}
+
+void image_set_tint_color(Image *image, SDL_Color color) {
+	image->tinted = color.a != 0;
+	if (image->tinted) image->tint_color = color;
+	view_set_needs_display(&image->base);
+}
+
+void image_set_fit(Image *image, ImageFit fit) {
+	image->fit = fit;
+	view_set_needs_display(&image->base);
+}
+
+void image_set_cap_insets(Image *image, EdgeInset cap_insets) {
+	image->cap_insets = cap_insets;
+	view_set_needs_layout(&image->base);
+}
+
+void image_set_resizing_mode(Image *image, ImageResizingMode resizing_mode) {
+	image->resizing_mode = resizing_mode;
+	view_set_needs_layout(&image->base);
+}
+
 bool image_init(Image *image, const char *path) {
 	return image_init_scaled(image, path, 0);
 }

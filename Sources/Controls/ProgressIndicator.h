@@ -26,7 +26,7 @@ typedef struct ProgressIndicator {
 	// 不知道进度，默认为 true，与 NSProgressIndicator 相同。这时不显示 value，用 progress_indicator_start_animation 开始动。
 	bool indeterminate;
 	double value;                // 用 progress_indicator_set_value 修改
-	double min_value, max_value; // 默认为 0 和 100，直接修改，之后调用 view_set_needs_display
+	double min_value, max_value; // 默认为 0 和 100，用同名的 progress_indicator_set_* 修改
 	// 停止之后是否仍然显示，默认为 true。为 false 时留出位置但是不显示。只用于不知道进度的时候。
 	bool displayed_when_stopped;
 
@@ -50,5 +50,8 @@ void progress_indicator_deinit(ProgressIndicator *indicator); // 不释放 Progr
 void progress_indicator_set_value(ProgressIndicator *indicator, double value);
 void progress_indicator_set_indeterminate(ProgressIndicator *indicator, bool indeterminate);
 void progress_indicator_set_control_size(ProgressIndicator *indicator, ControlSize size);
+void progress_indicator_set_min_value(ProgressIndicator *indicator, double min_value);
+void progress_indicator_set_max_value(ProgressIndicator *indicator, double max_value);
+void progress_indicator_set_displayed_when_stopped(ProgressIndicator *indicator, bool displayed_when_stopped);
 void progress_indicator_start_animation(ProgressIndicator *indicator);
 void progress_indicator_stop_animation(ProgressIndicator *indicator);

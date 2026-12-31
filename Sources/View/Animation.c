@@ -365,8 +365,9 @@ typedef struct Transaction {
 	Uint64 start;  // 第一次 view_update 的时间，0 表示还没有开始
 	int references;
 	View *root; // 正在进行时，修改的是哪一棵树
-	void (SDLCALL *on_complete)(void *userdata);
-	void *userdata;
+	void (SDLCALL *on_complete)(void *context); // 不需要调用时为 NULL
+	void *context;
+	void (SDLCALL *destroy_context)(void *context);
 	struct Transaction *next; // 外层的，或下一个等待调用 on_complete 的
 } Transaction;
 
@@ -385,7 +386,9 @@ static Transaction *create_transaction(Animation animation) {
 
 static void release(Transaction *transaction, bool finished) {
 	if (!transaction || --transaction->references) return;
-	if (finished && transaction->on_complete) {
+	if (!finished) transaction->on_complete = NULL;
+	// 这时可能正在遍历视图，回到 view_update 再调用。
+	if (transaction->on_complete || transaction->destroy_context) {
 		transaction->next = state.completed;
 		state.completed = transaction;
 	} else {
@@ -401,7 +404,8 @@ bool animation_run_completions(void) {
 		Transaction transaction = *completed;
 		SDL_free(completed);
 		completed = transaction.next;
-		transaction.on_complete(transaction.userdata);
+		if (transaction.on_complete) transaction.on_complete(transaction.context);
+		if (transaction.destroy_context) transaction.destroy_context(transaction.context);
 	}
 	return any;
 }
@@ -817,10 +821,18 @@ void animation_end(void) {
 	release(transaction, true);
 }
 
-void animation_on_complete(void (SDLCALL *on_complete)(void *userdata), void *userdata) {
-	if (!state.current) return;
-	state.current->on_complete = on_complete;
-	state.current->userdata = userdata;
+void animation_on_complete(void (SDLCALL *on_complete)(void *context), void *context, void (SDLCALL *destroy_context)(void *context)) {
+	Transaction *transaction = state.current;
+	if (!transaction) {
+		if (destroy_context) destroy_context(context);
+		return;
+	}
+	void *old = transaction->context;
+	void (SDLCALL *destroy_old)(void *) = transaction->destroy_context;
+	transaction->on_complete = on_complete;
+	transaction->context = context;
+	transaction->destroy_context = destroy_context;
+	if (destroy_old) destroy_old(old);
 }
 
 // MARK: ---Transition---

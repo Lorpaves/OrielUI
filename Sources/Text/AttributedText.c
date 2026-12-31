@@ -10,6 +10,7 @@ struct AttributedText {
 	char **links; // 样式中的地址指向这里
 	int link_count;
 	Uint32 version;
+	int references; // attributed_text_retain 的次数
 };
 
 // MARK: ---Storage---
@@ -301,8 +302,17 @@ static bool parse_markdown(AttributedText *text, const char *p, const char *end,
 }
 
 // MARK: ---LifeCycle---
+AttributedText *attributed_text_retain(AttributedText *text) {
+	if (text) text->references++;
+	return text;
+}
+
 void attributed_text_destroy(AttributedText *text) {
 	if (!text) return;
+	if (text->references) {
+		text->references--;
+		return;
+	}
 	for (int i = 0; i < text->run_count; i++) SDL_DestroySurface(text->runs[i].attachment.image);
 	for (int i = 0; i < text->link_count; i++) SDL_free(text->links[i]);
 	SDL_free(text->links);

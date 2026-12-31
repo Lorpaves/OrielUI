@@ -3119,8 +3119,8 @@ static void create_monitors(ReviewDemo *review) {
 	panel->spacing = 14;
 	view_add_subview(panel, &create_text(review, "点外面会关闭", 15, COLOR_LABEL)->base);
 	view_add_subview(panel, &review->buttons[2].base);
-	watching.clicks = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN, close_outside, panel);
-	watching.keys = event_add_local_monitor(EVENT_MASK_KEY_DOWN, block_digits, NULL);
+	watching.clicks = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN, close_outside, panel, NULL);
+	watching.keys = event_add_local_monitor(EVENT_MASK_KEY_DOWN, block_digits, NULL, NULL);
 	add_control(review, "拦住外面的点击：关", toggle_blocking);
 	add_info(review, 0, 392);
 	show_watching("面板已经打开");
@@ -3357,7 +3357,7 @@ static void create_touch_screen(ReviewDemo *review) {
 	add_info(review, 0, 392);
 	for (int i = 0; i < 2; i++) place(review, &review->stage, &review->boxes[i], 0, 0); // 在最上面
 	touching.enabled = true;
-	touching.monitor = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN | EVENT_MASK_MOUSE_MOVED, press_finger, NULL);
+	touching.monitor = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN | EVENT_MASK_MOUSE_MOVED, press_finger, NULL, NULL);
 	add_control(review, "用鼠标当手指：开", toggle_replacing);
 }
 

@@ -209,9 +209,9 @@ static void test_event_monitor(void) {
 	view_layout(&root);
 	float x = button.base.x + 5, y = button.base.y + 5;
 
-	EventMonitor *all = event_add_local_monitor(EVENT_MASK_ANY, log_event, "a");
-	EventMonitor *presses = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN | EVENT_MASK_KEY_DOWN, log_event, "p");
-	assert(!event_add_local_monitor(EVENT_MASK_ANY, NULL, NULL));
+	EventMonitor *all = event_add_local_monitor(EVENT_MASK_ANY, log_event, "a", NULL);
+	EventMonitor *presses = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN | EVENT_MASK_KEY_DOWN, log_event, "p", NULL);
+	assert(!event_add_local_monitor(EVENT_MASK_ANY, NULL, NULL, NULL));
 	send_mouse(&root, SDL_EVENT_MOUSE_MOTION, x, y);
 	click_at(&root, x, y);
 	send_other_button(&root, SDL_BUTTON_RIGHT, 5, 190, true);
@@ -232,8 +232,8 @@ static void test_event_monitor(void) {
 	event_remove_monitor(NULL);
 
 	// 返回 false 时不再处理，也不交给之后添加的。
-	EventMonitor *blocker = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN | EVENT_MASK_KEY_DOWN, swallow_event, &swallowed);
-	EventMonitor *last = event_add_local_monitor(EVENT_MASK_ANY, log_event, "z");
+	EventMonitor *blocker = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN | EVENT_MASK_KEY_DOWN, swallow_event, &swallowed, NULL);
+	EventMonitor *last = event_add_local_monitor(EVENT_MASK_ANY, log_event, "z", NULL);
 	click_at(&root, x, y);
 	assert(clicks == 1 && swallowed == 1 && !button.pressed && events_are("a0 a1 z1 "));
 	// 按键对应的文字也不输入，松开之后恢复。
@@ -262,13 +262,13 @@ static void test_event_monitor(void) {
 	menu_cancel_tracking();
 
 	// 可以在里面移除自己、销毁窗口的内容。
-	own_monitor = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN, remove_itself, NULL);
+	own_monitor = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN, remove_itself, NULL, NULL);
 	click_at(&root, x, y);
 	click_at(&root, x, y);
 	assert(clicks == 3);
 	event_remove_monitor(all);
 	event_remove_monitor(last);
-	EventMonitor *closer = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN | EVENT_MASK_KEY_DOWN, destroy_root, NULL);
+	EventMonitor *closer = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN | EVENT_MASK_KEY_DOWN, destroy_root, NULL, NULL);
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y);
 	assert(!root.first_child && clicks == 3);
 	init_box(&root, 100, 100);

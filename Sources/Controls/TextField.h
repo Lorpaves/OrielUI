@@ -14,7 +14,7 @@ typedef struct TextFieldBehavior {
 } TextFieldBehavior;
 
 // 单行输入框。默认外观、光标和键盘操作与 macOS 的输入框一致，支持输入法、复制粘贴和撤销。
-// 大小、背景、圆角直接修改 base，默认占满可用的宽度。字体和文字颜色修改 label，它只用来绘制，text 由输入框管理。
+// 大小、背景、圆角修改 base，默认占满可用的宽度。文字颜色用 text_field_set_text_color，字体用 label_set_font 修改 label，它只用来绘制，text 由输入框管理。
 // 点击或按 Tab 后开始输入，也可以用 view_become_first_responder 主动设置。
 // 右键菜单默认为剪切、拷贝、粘贴和全选，设置 base.menu 后使用自己的。
 typedef struct TextField {
@@ -69,6 +69,12 @@ bool text_field_set_placeholder(TextField *field, const char *text);
 static inline const char *text_field_get_placeholder(const TextField *field) { return field->placeholder_storage; }
 // 与 NSTextField 相同，CONTROL_SIZE_LARGE 和 CONTROL_SIZE_EXTRA_LARGE 只有圆角更大。同时改变字号、最小高度和圆角。
 void text_field_set_control_size(TextField *field, ControlSize size);
+void text_field_set_enabled(TextField *field, bool enabled);
+void text_field_set_text_color(TextField *field, SDL_Color text_color);
+void text_field_set_placeholder_color(TextField *field, SDL_Color placeholder_color);
+void text_field_set_border_color(TextField *field, SDL_Color border_color);
+void text_field_set_caret_color(TextField *field, SDL_Color caret_color); // a 为 0 时跟随系统的强调色，selection_color 也一样
+void text_field_set_selection_color(TextField *field, SDL_Color selection_color);
 // 选中 [start, end)，光标位于 end。以字节为单位，超出范围时停在末尾。
 void text_field_select(TextField *field, size_t start, size_t end);
 

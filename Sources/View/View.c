@@ -76,6 +76,136 @@ void view_set_corner_radii(View *view, CornerRadii radii) {
 	view_set_needs_display(view);
 }
 
+void view_set_size(View *view, float width, float height) {
+	if (view->width == width && view->height == height) return;
+	view->width = width;
+	view->height = height;
+	view_set_needs_layout(view);
+}
+
+void view_set_min_size(View *view, float width, float height) {
+	view->min_width = width;
+	view->min_height = height;
+	view_set_needs_layout(view);
+}
+
+void view_set_max_size(View *view, float width, float height) {
+	view->max_width = width;
+	view->max_height = height;
+	view_set_needs_layout(view);
+}
+
+void view_set_sizing_rules(View *view, SizingRule horizontal, SizingRule vertical) {
+	view->sizing_rule_horizontal = horizontal;
+	view->sizing_rule_vertical = vertical;
+	view_set_needs_layout(view);
+}
+
+void view_set_alignment(View *view, float x, float y) {
+	view->alignment_x = x;
+	view->alignment_y = y;
+	view_set_needs_layout(view);
+}
+
+void view_set_border(View *view, Border border) {
+	view->border = border;
+	view_set_needs_display(view);
+}
+
+void view_set_shadow(View *view, Shadow shadow) {
+	view->shadow = shadow;
+	view_set_needs_display(view);
+}
+
+void view_set_inner_shadow(View *view, Shadow shadow) {
+	view->inner_shadow = shadow;
+	view_set_needs_display(view);
+}
+
+void view_set_clip_to_bounds(View *view, bool clips) {
+	view->clip_to_bounds = clips;
+	view_set_needs_display(view);
+}
+
+void view_set_appearance(View *view, Appearance appearance) {
+	view->appearance = appearance;
+	view_set_needs_display(view);
+}
+
+void view_set_blend_mode(View *view, BlendMode mode) {
+	view->blend_mode = mode;
+	view_set_needs_display(view);
+}
+
+void view_set_blur_radius(View *view, float radius) {
+	view->blur_radius = radius;
+	view_set_needs_display(view);
+}
+
+void view_set_transform(View *view, Transform transform) {
+	view->transform = transform;
+	view_set_needs_display(view);
+}
+
+void view_set_anchor_point(View *view, SDL_FPoint point) {
+	view->anchor_point = point;
+	view_set_needs_display(view);
+}
+
+void view_set_background(View *view, Background background) {
+	const void *key = &view->background;
+	bool copied = true;
+	switch (background.type) {
+		case BACKGROUND_GRADIENT:
+			copied = background.gradient = view_copy_associated_value(view, key, background.gradient, sizeof *background.gradient);
+			break;
+		case BACKGROUND_GLASS:
+			copied = background.glass = view_copy_associated_value(view, key, background.glass, sizeof *background.glass);
+			break;
+		case BACKGROUND_MATERIAL:
+		case BACKGROUND_MATERIAL_BEHIND_WINDOW:
+			if (!material_is_builtin(background.material)) {
+				copied = background.material = view_copy_associated_value(view, key, background.material, sizeof *background.material);
+				break;
+			}
+			view_set_associated_object(view, key, NULL, NULL);
+			break;
+		default: view_set_associated_object(view, key, NULL, NULL); break;
+	}
+	view->background = copied ? background : (Background){0};
+	view_set_needs_display(view);
+}
+
+void view_set_mask_gradient(View *view, const Gradient *gradient) {
+	view->mask_gradient = view_copy_associated_value(view, &view->mask_gradient, gradient, sizeof *gradient);
+	view_set_needs_display(view);
+}
+
+void view_set_content_filters(View *view, const Filter *filters, int count) {
+	const Filter *copy = view_copy_associated_value(view, &view->content_filters, count > 0 ? filters : NULL, (size_t)SDL_max(count, 0) * sizeof *filters);
+	view->content_filters = copy ? (FilterList){copy, count} : (FilterList){0};
+	view_set_needs_display(view);
+}
+
+static void SDLCALL release_path(void *path) {
+	path_destroy(path);
+}
+
+void view_set_clip_path(View *view, Path *path, SDL_FRect view_box, bool even_odd) {
+	view->clip_path = view_set_associated_object(view, &view->clip_path, path_retain(path), release_path) ? path : NULL;
+	view->clip_view_box = view_box;
+	view->clip_even_odd = even_odd;
+	view_set_needs_display(view);
+}
+
+bool view_set_tool_tip(View *view, const char *text) {
+	char *copy = text ? SDL_strdup(text) : NULL;
+	if (text && !copy) return false;
+	bool kept = view_set_associated_object(view, &view->tool_tip, copy, SDL_free);
+	view->tool_tip = kept ? copy : NULL;
+	return kept;
+}
+
 bool view_is_dark(const View *view) {
 	while (view && view->appearance == APPEARANCE_INHERIT) view = view->parent;
 	return view ? view->appearance == APPEARANCE_DARK : SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK;
@@ -187,6 +317,62 @@ void view_set_context(View *view, void *context, void (SDLCALL *destroy_context)
 	if (destroy_old) destroy_old(old);
 }
 
+// MARK: ---关联的对象---
+typedef struct ViewAssociation {
+	const void *key;
+	void *value;
+	void (SDLCALL *destroy)(void *value);
+	size_t size; // 由 view_copy_associated_value 复制时的大小，否则为 0
+	struct ViewAssociation *next;
+} ViewAssociation;
+
+static ViewAssociation **find_association(View *view, const void *key) {
+	ViewAssociation **link = &view->internal.associations;
+	while (*link && (*link)->key != key) link = &(*link)->next;
+	return link;
+}
+
+static void destroy_association(ViewAssociation *association) {
+	const ViewAssociation removed = *association;
+	SDL_free(association);
+	if (removed.destroy) removed.destroy(removed.value);
+}
+
+static bool associate(View *view, const void *key, void *value, void (SDLCALL *destroy)(void *value), size_t size) {
+	ViewAssociation *association = value && !view->internal.destroying ? SDL_malloc(sizeof *association) : NULL;
+	ViewAssociation **link = find_association(view, key), *old = *link;
+	if (old) *link = old->next;
+	if (association) {
+		*association = (ViewAssociation){key, value, destroy, size, view->internal.associations};
+		view->internal.associations = association;
+	}
+	if (old) destroy_association(old); // 里面可能再次修改，所以最后才释放
+	if (!value || association) return true;
+	if (destroy) destroy(value);
+	return false;
+}
+
+bool view_set_associated_object(View *view, const void *key, void *value, void (SDLCALL *destroy)(void *value)) {
+	return associate(view, key, value, destroy, 0);
+}
+
+void *view_get_associated_object(const View *view, const void *key) {
+	const ViewAssociation *association = view->internal.associations;
+	while (association && association->key != key) association = association->next;
+	return association ? association->value : NULL;
+}
+
+void *view_copy_associated_value(View *view, const void *key, const void *value, size_t size) {
+	ViewAssociation *old = *find_association(view, key);
+	if (old && value && old->size == size && size) {
+		SDL_memmove(old->value, value, size);
+		return old->value;
+	}
+	void *copy = value ? SDL_malloc(size) : NULL;
+	if (copy) SDL_memcpy(copy, value, size);
+	return associate(view, key, copy, SDL_free, size) ? copy : NULL;
+}
+
 void view_manage_allocation(View *view) {
 	SDL_assert(view && !view->internal.references && !view->parent);
 	view->internal.references = 1;
@@ -233,6 +419,10 @@ void view_destroy(View *view) {
 	if (view->internal.destroy_context) view->internal.destroy_context(view->internal.context);
 	view->internal.context = NULL;
 	view->internal.destroy_context = NULL;
+	for (ViewAssociation *association; (association = view->internal.associations);) {
+		view->internal.associations = association->next;
+		destroy_association(association);
+	}
 	if (view->internal.references) free(view);
 }
 

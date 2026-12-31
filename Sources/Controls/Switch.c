@@ -180,6 +180,11 @@ void switch_set_control_size(Switch *control, ControlSize size) {
 	view_set_needs_layout(&control->base);
 }
 
+void switch_set_enabled(Switch *control, bool enabled) {
+	control->enabled = enabled;
+	view_set_needs_display(&control->base);
+}
+
 void switch_init(Switch *control) {
 	*control = (Switch){.enabled = true};
 	view_init(&control->base);

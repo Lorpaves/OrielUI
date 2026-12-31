@@ -4,13 +4,13 @@
 // 在事件交给视图之前先看到它，与 NSEvent 的 addLocalMonitorForEventsMatchingMask:handler: 相同。
 // 适合在弹出的面板外面点击时关闭它，或者整个应用都有效的按键：
 //
-//	static bool SDLCALL close_outside(const MonitoredEvent *event, void *userdata) {
-//		View *panel = userdata, *hit = view_hit_test(event->root, event->location);
+//	static bool SDLCALL close_outside(const MonitoredEvent *event, void *context) {
+//		View *panel = context, *hit = view_hit_test(event->root, event->location);
 //		while (hit && hit != panel) hit = hit->parent;
 //		if (!hit) close_panel(panel);
 //		return true; // 继续交给视图
 //	}
-//	monitor = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN, close_outside, panel);
+//	monitor = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN, close_outside, panel, NULL);
 //
 // 只包括自己的窗口，不包括菜单打开和正在拖放时的事件，它们由菜单和拖放处理。
 // 触屏上的手指等于鼠标左键，开始滚动之后不再有移动和松开。
@@ -52,8 +52,9 @@ typedef struct MonitoredEvent {
 } MonitoredEvent;
 
 // 返回 false 时不再处理这个事件，也不交给之后添加的。按下按键时，对应的文字也不会输入。
-typedef bool (SDLCALL *EventHandler)(const MonitoredEvent *event, void *userdata);
+typedef bool (SDLCALL *EventHandler)(const MonitoredEvent *event, void *context);
 
 // mask 为 EventMask 的组合。按添加的顺序调用，一直有效，直到 event_remove_monitor。内存不足时返回 NULL。
-EventMonitor *event_add_local_monitor(Uint32 mask, EventHandler handler, void *userdata);
+// 转交一份 context，移除之后调用 destroy_context（可以为 NULL），正在处理事件时等到处理完。添加失败时立即调用。
+EventMonitor *event_add_local_monitor(Uint32 mask, EventHandler handler, void *context, void (SDLCALL *destroy_context)(void *context));
 void event_remove_monitor(EventMonitor *monitor); // 可以在 handler 中调用，包括移除自己

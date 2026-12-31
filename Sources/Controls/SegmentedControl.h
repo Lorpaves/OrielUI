@@ -52,5 +52,6 @@ void segmented_control_remove_all_segments(SegmentedControl *control);
 // 不调用 on_change。只能选一个时，选中一段会取消其他的。
 void segmented_control_set_selected(SegmentedControl *control, int segment, bool selected);
 bool segmented_control_is_selected(const SegmentedControl *control, int segment);
-void segmented_control_set_enabled(SegmentedControl *control, int segment, bool enabled); // 单独关闭一段
+void segmented_control_set_enabled(SegmentedControl *control, bool enabled);
+void segmented_control_set_segment_enabled(SegmentedControl *control, int segment, bool enabled); // 单独关闭一段
 void segmented_control_set_control_size(SegmentedControl *control, ControlSize size);

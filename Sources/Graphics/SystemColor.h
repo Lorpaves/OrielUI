@@ -27,6 +27,10 @@ typedef enum SystemColor {
 // 用来识别。r 为编号，自己创建的从 DYNAMIC_COLOR_CUSTOM 开始，用完之后 b 加 1。
 enum { DYNAMIC_COLOR_G = 0x43, DYNAMIC_COLOR_B = 0x56, DYNAMIC_COLOR_A = 1, DYNAMIC_COLOR_CUSTOM = 128, DYNAMIC_COLOR_PAGES = 16 };
 #define SYSTEM_COLOR(name) ((SDL_Color){SYSTEM_COLOR_##name, DYNAMIC_COLOR_G, DYNAMIC_COLOR_B, DYNAMIC_COLOR_A})
+// 与 SYSTEM_COLOR 和下面的 COLOR_LABEL 等相同，如 color_system(SYSTEM_COLOR_LABEL)，用于变量和看不到宏的其他语言。
+static inline SDL_Color color_system(SystemColor name) {
+	return (SDL_Color){(Uint8)name, DYNAMIC_COLOR_G, DYNAMIC_COLOR_B, DYNAMIC_COLOR_A};
+}
 
 #define COLOR_LABEL SYSTEM_COLOR(LABEL)                     // 主要的文字
 #define COLOR_SECONDARY_LABEL SYSTEM_COLOR(SECONDARY_LABEL) // 说明文字

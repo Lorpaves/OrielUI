@@ -182,6 +182,27 @@ void button_set_enabled(Button *button, bool enabled) {
 	view_set_needs_display(&button->base);
 }
 
+void button_set_shortcut(Button *button, SDL_Keycode key) {
+	button->shortcut = key;
+	view_set_needs_display(&button->base);
+}
+
+void button_set_pressed_color(Button *button, SDL_Color color) {
+	button->pressed_color = color;
+	view_set_needs_display(&button->base);
+}
+
+void button_set_glass(Button *button, GlassEffect glass) {
+	glass.press = button->glass.press;
+	button->glass = glass;
+	view_set_needs_display(&button->base);
+}
+
+void button_set_content_tint_color(Button *button, SDL_Color color) {
+	button->content_tint_color = color;
+	view_set_needs_display(&button->base);
+}
+
 static bool SDLCALL touch_began(View *view, Touch *touch) {
 	Button *button = TO_VIEW(view, Button);
 	button->tracking = button->enabled;

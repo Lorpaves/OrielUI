@@ -13,6 +13,7 @@ struct Path {
 	bool open;                 // 这一段已经开始，还没有闭合
 	bool failed;               // 内存不足，内容不完整
 	Uint32 version;
+	int references; // path_retain 的次数
 };
 
 // MARK: ---Build---
@@ -35,8 +36,17 @@ Path *path_create(void) {
 	return path;
 }
 
+Path *path_retain(Path *path) {
+	if (path) path->references++;
+	return path;
+}
+
 void path_destroy(Path *path) {
 	if (!path) return;
+	if (path->references) {
+		path->references--;
+		return;
+	}
 	SDL_free(path->commands);
 	SDL_free(path->points);
 	SDL_free(path);

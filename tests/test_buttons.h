@@ -405,7 +405,7 @@ static void test_segmented_control(void) {
 	SegmentedControl *control = segmented_control_create(SEGMENT_SWITCH_TRACKING_SELECT_ONE);
 	for (int i = 0; i < 4; i++) segmented_control_add_segment(control, "Item", NULL);
 	segmented_control_set_selected(control, 0, true);
-	segmented_control_set_enabled(control, 1, false);
+	segmented_control_set_segment_enabled(control, 1, false);
 	control->on_change = note_segment;
 	control->base.focus_rule = FOCUS_ALWAYS;
 	view_add_subview(&root, &control->base);

@@ -844,7 +844,7 @@ static void SDLCALL toggle_glass_gallery(Button *button, void *context) {
 	GlassDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
 	show_glass(demo, demo->shows_menu, !demo->shows_gallery, false);
-	animation_on_complete(hide_glass, demo);
+	animation_on_complete(hide_glass, demo, NULL);
 	animation_end();
 }
 
@@ -852,7 +852,7 @@ static void SDLCALL toggle_glass_menu(Button *button, void *context) {
 	GlassDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
 	show_glass(demo, !demo->shows_menu, demo->shows_gallery, demo->shows_liquid);
-	animation_on_complete(hide_glass, demo);
+	animation_on_complete(hide_glass, demo, NULL);
 	animation_end();
 }
 
@@ -860,7 +860,7 @@ static void SDLCALL toggle_glass_liquid(Button *button, void *context) {
 	GlassDemo *demo = context;
 	animation_begin(&button->base, ANIMATION_EASE_IN_OUT(0.25f));
 	show_glass(demo, demo->shows_menu, false, !demo->shows_liquid);
-	animation_on_complete(hide_glass, demo);
+	animation_on_complete(hide_glass, demo, NULL);
 	animation_end();
 }
 

@@ -9,11 +9,12 @@
 //
 //	AttributedText *text = attributed_text_create_markdown("**粗体** 和 [链接](https://…)");
 //	View *view = attributed_label_as_view(attributed_label_create(text));
+//	attributed_text_destroy(text); // 归还创建时的引用，label 仍然持有它
 //	view_add_subview(root, view);
 //	view_release(view);
 typedef struct AttributedLabel {
 	View base;
-	AttributedText *text; // 借用，修改后重新 view_layout 和 view_draw。其中的视图附件会成为子视图
+	AttributedText *text; // 创建时和 attributed_label_set_text 会持有它，直接修改时为借用。它的内容改变后调用 view_set_needs_layout。其中的视图附件会成为子视图
 	TTF_Font *font;       // 用 attributed_label_set_font 设置
 	SDL_Color text_color;
 	SDL_Color link_color; // 没有指定颜色的链接，默认与系统相同
@@ -40,9 +41,15 @@ typedef struct AttributedLabel {
 AttributedLabel *attributed_label_create(AttributedText *text);
 static inline View *attributed_label_as_view(AttributedLabel *control) { return control ? &control->base : NULL; }
 void attributed_label_init(AttributedLabel *label, AttributedText *text);
+// 换成 text 并持有它，返回之后调用者可以立即 attributed_text_destroy。可以为 NULL。
+void attributed_label_set_text(AttributedLabel *label, AttributedText *text);
 // 默认为 16pt 常规体，修改后需要重新 view_layout。
 bool attributed_label_set_font(AttributedLabel *label, float size, FontWeight weight);
-// 释放分行数据，不释放 text 和 AttributedLabel 本身。
+void attributed_label_set_text_color(AttributedLabel *label, SDL_Color text_color);
+void attributed_label_set_link_color(AttributedLabel *label, SDL_Color link_color);
+void attributed_label_set_max_lines(AttributedLabel *label, int max_lines);
+void attributed_label_set_line_spacing(AttributedLabel *label, float line_spacing);
+// 释放分行数据，归还 text 的引用，不释放 AttributedLabel 本身。
 void attributed_label_deinit(AttributedLabel *label);
 
 // 放不下全部文字时返回 true，附件也被裁剪。

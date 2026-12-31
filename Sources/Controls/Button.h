@@ -53,7 +53,7 @@ typedef struct Button {
 	View *image;              // 图标，用 button_set_image 修改
 
 	BezelStyle bezel_style; // 用 button_set_bezel_style 修改
-	// 玻璃样式的参数，直接修改，与 NSButton 的 bezelColor 相同的是 glass.tint_color。默认深浅随外观变化，色调跟随系统。
+	// 玻璃样式的参数，用 button_set_glass 修改，与 NSButton 的 bezelColor 相同的是 glass.tint_color。默认深浅随外观变化，色调跟随系统。
 	GlassEffect glass;
 	// 玻璃样式的文字颜色，与 NSButton 的 contentTintColor 相同。
 	// a 为 0 时自动选择白色或黑色，见 glass_get_content_color。
@@ -80,6 +80,10 @@ bool button_set_title(Button *button, const char *title);
 const char *button_get_title(const Button *button); // 返回借用的标题
 bool button_is_enabled(const Button *button);
 void button_set_enabled(Button *button, bool enabled);
+void button_set_shortcut(Button *button, SDL_Keycode key); // 0 表示没有
+void button_set_pressed_color(Button *button, SDL_Color color);
+void button_set_glass(Button *button, GlassEffect glass); // 玻璃样式的参数，忽略 glass.press
+void button_set_content_tint_color(Button *button, SDL_Color color); // 玻璃样式的文字颜色，a 为 0 时自动选择
 
 // 在按钮上按下并松开后调用 action(button, context)，拖到外面再松开不算。action 为 NULL 时清除动作。
 // 替换、清除动作或释放按钮时调用 destroy_context（若有）。动作中也可以这样做，

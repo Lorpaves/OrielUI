@@ -1,4 +1,5 @@
 #pragma once
+#include "Foundation/StringPool.h"
 #include "ScrollView.h"
 #include "View/Dragging.h"
 
@@ -94,7 +95,7 @@ typedef struct TableView {
 	SDL_Color selected_color;
 	float selected_corner_radius;
 
-	const TableDragging *dragging; // 拖动排序和拖放，借用，默认为 NULL
+	const TableDragging *dragging; // 拖动排序和拖放，默认为 NULL。直接修改时为借用，用 table_view_set_dragging 设置时会复制
 
 	Uint32 row_transition; // 在动画中插入和删除行时的效果，ViewTransition 的组合，默认淡入淡出
 
@@ -107,6 +108,7 @@ typedef struct TableView {
 	double *sums;     // 树状数组，用来快速求出前若干行的高度之和
 	struct TableCell *cells;
 	int cell_count, cell_capacity;
+	StringPool identifiers; // table_view_dequeue 用过的名称
 	const char *requested; // cell_for_row 中最近一次 table_view_dequeue 的名称
 	int showing_row;       // 正在询问内容的行
 	int *headers;          // 全部标题，从小到大
@@ -127,8 +129,12 @@ static inline View *table_view_as_view(TableView *control) { return control ? &c
 void table_view_init(TableView *table);
 
 // 在 cell_for_row 中调用，返回一个可以重复使用的行，没有时返回 NULL，需要新建一个。
-// identifier 用来区分不同样式的行，借用，一般是字符串常量。不调用它时，滚出去的行会直接销毁。
+// identifier 用来区分不同样式的行，会复制一份。种类应该是固定的几个，不要每一行都不同。不调用它时，滚出去的行会直接销毁。
 View *table_view_dequeue(TableView *table, const char *identifier);
+
+// 复制整份 dragging，传入 NULL 时清除。
+void table_view_set_dragging(TableView *table, const TableDragging *dragging);
+void table_view_set_selected_style(TableView *table, SDL_Color color, float corner_radius); // 选中的行的背景
 
 // 重新读取行数、行高和内容，之后需要重新 view_draw。滚动的位置不变。
 void table_view_reload(TableView *table);

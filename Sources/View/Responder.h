@@ -206,6 +206,7 @@ struct GestureRecognizer {
 	GestureType type;
 	void (SDLCALL *action)(GestureRecognizer *gesture);
 	void *userdata;
+	struct CallbackContext *context; // 用 gesture_set_context 设置
 	bool enabled;                 // 默认开启
 	bool cancels_touches_in_view; // 识别之后，view 自己的 touch_began 等改为收到 touch_cancelled，默认开启
 	Uint32 button_mask;           // 点击、拖动和长按响应鼠标的哪些键，如 SDL_BUTTON_MMASK，可以组合。默认为左键 SDL_BUTTON_LMASK
@@ -243,6 +244,9 @@ GestureRecognizer *view_add_magnification_gesture(View *view, void (SDLCALL *act
 GestureRecognizer *view_add_rotation_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 GestureRecognizer *view_add_hover_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 void view_remove_gesture(View *view, GestureRecognizer *gesture);
+// 供 action 找回外部的对象，不影响 userdata。替换、清除，以及移除手势或者销毁视图时调用 destroy_context，正在执行 action 时等到它返回。传 NULL 只借用。
+void gesture_set_context(GestureRecognizer *gesture, void *context, void (SDLCALL *destroy_context)(void *context));
+void *gesture_get_context(const GestureRecognizer *gesture);
 
 // MARK: ---第一响应者---
 // 能否用键盘切换到这个视图。

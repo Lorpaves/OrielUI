@@ -107,6 +107,12 @@ struct ScrollView {
 ScrollView *scroll_view_create(void);
 static inline View *scroll_view_as_view(ScrollView *control) { return control ? &control->base : NULL; }
 void scroll_view_init(ScrollView *scroll);
+void scroll_view_set_axes(ScrollView *scroll, bool horizontal, bool vertical); // 允许滚动的方向
+void scroll_view_set_shows_bars(ScrollView *scroll, bool shows_bars);
+void scroll_view_set_bar_color(ScrollView *scroll, SDL_Color bar_color);
+void scroll_view_set_bar_style(ScrollView *scroll, ScrollBarStyle bar_style);
+void scroll_view_set_bar_size(ScrollView *scroll, ControlSize bar_size);
+void scroll_view_set_edge_fade(ScrollView *scroll, float edge_fade);
 
 // 在 ScrollView 的基础上实现新的控件时，复制它们再添加自己的方法，见 view_class_inherit。
 extern const ViewClass scroll_view_class;

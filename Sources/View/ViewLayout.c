@@ -1,4 +1,5 @@
 #include "Foundation/math.h"
+#include "Graphics/Renderer.h"
 #include "ViewInternal.h"
 #include <float.h>
 #include <math.h>
@@ -404,6 +405,7 @@ static void layout_subviews(View *view, LayoutStep step) {
 static bool reuses_layout;
 
 void view_set_needs_layout(View *view) {
+	renderer_wake();
 	for (; view; view = view->parent) view->internal.layout.valid = false;
 }
 

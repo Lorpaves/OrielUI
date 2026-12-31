@@ -53,4 +53,5 @@ void pop_up_button_select_index(PopUpButton *button, int index);
 int pop_up_button_get_selected_index(const PopUpButton *button); // 按菜单中的顺序，包括分隔线，没有时为 -1
 void pop_up_button_set_title(PopUpButton *button, const char *title);  // 用于 pulls_down，复制字符串
 void pop_up_button_set_control_size(PopUpButton *button, ControlSize size);
+void pop_up_button_set_enabled(PopUpButton *button, bool enabled);
 void pop_up_button_open(PopUpButton *button); // 弹出菜单，与 performClick: 相同

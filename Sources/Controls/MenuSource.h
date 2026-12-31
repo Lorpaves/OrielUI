@@ -22,6 +22,8 @@ bool menu_source_show_main(const MainMenuSource *source, bool shown);
 
 // 在 Menu.c 中。显示和查找快捷键之前调用，与 NSMenu 的 update 相同：调用 needs_update，再更新 command 是否可用。view 可以为 NULL。
 void menu_update(Menu *menu, View *view, bool is_context);
+// 调用 needs_update 或 did_close，method 可以为 NULL。之后 menu 可能已经销毁。
+void menu_notify(Menu *menu, void (SDLCALL *method)(Menu *menu));
 // target 是否为 root 或者它里面的视图，可能已经销毁，只比较指针。
 bool menu_source_contains_view(const View *root, const View *target);
 void menu_source_fill_item(SystemMenuItem *out, const MenuItem *item);

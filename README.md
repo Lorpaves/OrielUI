@@ -48,8 +48,10 @@ int main(void) {
 - `view_create`、`button_create` 等返回一份强引用。`*_as_view` 只是类型转换，不增加引用。`view_add_subview`、插入和 `window_set_content_view` 会独立持有视图，**不再接管调用者的引用**。不再需要自己的引用时调用 `view_release`。这些操作都在 UI 线程执行。
 - `view_remove_from_superview` 释放父视图的引用，有退出动画时等到动画结束。换父视图直接调用 `view_add_subview` 即可。通过 `window_get_content_view` 或遍历拿到的是借用指针，要在窗口关闭或视图移除后继续使用，先调用 `view_retain`，之后用 `view_release` 配对。
 - 栈上和嵌入其他控件的 `*_init` 对象不参与引用计数，不能单独持有。它们的存储必须覆盖在树中和播放动画的时间，结束时用 `view_destroy` 清理。列表和网格的复用回调按各自头文件的约定转交行或单元格。
-- `label_set_text`、`button_set_title`、`text_field_set_placeholder` 和菜单、组合框、分段标题接口都会复制 UTF-8 文字。读取的字符串由控件持有，修改后应重新获取。影响布局或绘制的属性优先使用 `view_set_*`，不需要再手动标记。
-- 用 `button_set_action` 注册动作及其上下文；`button_set_radio_group` 单独指定同一父视图中的互斥组，未设置时不分组。`window_set_delegate` 复制代理方法表。传了上下文释放函数时，每次设置都交给控件一份所有权，替换、清除或销毁时归还。避免上下文再强持有控件自身。
+- `label_set_text`、`button_set_title`、`text_field_set_placeholder` 和菜单、组合框、分段标题接口都会复制 UTF-8 文字。读取的字符串由控件持有，修改后应重新获取。影响布局或绘制的属性优先使用 `view_set_*` 和 `slider_set_*` 等设置函数，不需要再手动标记。
+- 设置函数会复制渐变、滤镜、材质、玻璃、提示、拖放设置和网格的布局，路径、富文本、菜单和图片则多持有一份引用（`path_retain` 和 `path_destroy` 等成对使用），返回之后调用者可以立即释放自己的。直接修改结构体中的字段时仍然是借用，适合 `static` 的数据。
+- 用 `button_set_action` 注册动作及其上下文；`button_set_radio_group` 单独指定同一父视图中的互斥组，未设置时不分组。`window_set_delegate` 复制代理方法表。传了上下文释放函数时，每次设置都交给控件一份所有权，替换、清除或销毁时归还。避免上下文再强持有控件自身。菜单、菜单项和手势用 `menu_set_context`、`menu_item_set_context` 和 `gesture_set_context`，`event_add_local_monitor` 和 `animation_on_complete` 直接传入，规则相同，回调途中替换或销毁时等到它返回才释放。
+- 视图和窗口只能在主线程使用。其他线程用 `application_perform_on_main_thread` 回到主线程。主循环休眠时改变视图会自动唤醒它，如 macOS 上 GCD 的主队列和 Swift 的 `MainActor` 中的代码。Linux 和 Windows 的主循环不执行这两种任务，需要自己转交给上面的函数。
 
 ## 目录
 
@@ -202,6 +204,8 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- |
 | `utils`、`math` | 字符判断、数组、比较大小、半精度浮点等小工具 |
 | `FontWeight.h` | 字体的粗细，`Text` 和 `Platform` 都要使用 |
+| `CallbackContext` | 交给回调的上下文，回调途中替换或销毁时，等到它返回才释放 |
+| `StringPool` | 保存字符串的副本，相同的只保存一份，用于列表和网格中重复使用的名称 |
 
 ## 添加新的功能
 

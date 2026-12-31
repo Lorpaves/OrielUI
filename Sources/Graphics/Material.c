@@ -42,6 +42,13 @@ const Material *material_get_dynamic(MaterialKind kind) {
 	return &dynamic_materials[(int)kind < 0 || kind >= MATERIAL_KIND_COUNT ? MATERIAL_MENU : kind];
 }
 
+bool material_is_builtin(const Material *material) {
+	for (int i = 0; i < MATERIAL_KIND_COUNT; i++) {
+		if (material == &dynamic_materials[i] || material == material_get((MaterialKind)i, false) || material == material_get((MaterialKind)i, true)) return true;
+	}
+	return false;
+}
+
 const Material *material_resolve(const Material *material, bool dark) {
 	for (int i = 0; i < MATERIAL_KIND_COUNT; i++) {
 		if (material == &dynamic_materials[i]) return material_get((MaterialKind)i, dark);

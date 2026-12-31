@@ -288,7 +288,7 @@ static void test_animation_transition(void) {
 	// 出现：只有最外层的一个淡入，子视图随它一起出现。
 	int completed = 0;
 	animation_begin(root, ANIMATION_LINEAR(1));
-	animation_on_complete(count_complete, &completed);
+	animation_on_complete(count_complete, &completed, NULL);
 	view_add_subview(root, box);
 	animation_end();
 	stage_draw(&stage, 1);
@@ -300,7 +300,7 @@ static void test_animation_transition(void) {
 	// 消失：已经不在视图树中，继续显示到动画结束。
 	box->transition = TRANSITION_MOVE_BOTTOM | TRANSITION_OPACITY;
 	animation_begin(root, ANIMATION_LINEAR(1));
-	animation_on_complete(count_complete, &completed);
+	animation_on_complete(count_complete, &completed, NULL);
 	view_remove_from_superview(box);
 	animation_end();
 	assert(!box->parent && !root->first_child && animation_first_leaving(root) == box);
@@ -332,7 +332,7 @@ static void test_animation_transition(void) {
 	stage_draw(&stage, 6);
 	completed = 0;
 	animation_begin(root, ANIMATION_LINEAR(1));
-	animation_on_complete(count_complete, &completed);
+	animation_on_complete(count_complete, &completed, NULL);
 	view_remove_from_superview(temporary[0]);
 	animation_end();
 	stage_draw(&stage, 6);

@@ -278,7 +278,12 @@ bool segmented_control_is_selected(const SegmentedControl *control, int index) {
 	return segment && segment->selected;
 }
 
-void segmented_control_set_enabled(SegmentedControl *control, int index, bool enabled) {
+void segmented_control_set_enabled(SegmentedControl *control, bool enabled) {
+	control->enabled = enabled;
+	view_set_needs_display(&control->base);
+}
+
+void segmented_control_set_segment_enabled(SegmentedControl *control, int index, bool enabled) {
 	Segment *segment = get_segment(control, index);
 	if (segment) segment->enabled = enabled;
 	view_set_needs_display(&control->base);

@@ -10,7 +10,7 @@ typedef struct Label {
 
 	TTF_Font *font; // 一般用 label_set_font 设置。也可以借用自己打开的字体，但不会自动带上中文和 emoji
 	SDL_Color text_color;
-	// 渐变，设置后代替 text_color，彩色的 emoji 不受影响。借用，start 和 end 相对于视图的大小。
+	// 渐变，设置后代替 text_color，彩色的 emoji 不受影响。借用，需要复制时用 label_set_text_gradient 设置。start 和 end 相对于视图的大小。
 	const Gradient *text_gradient;
 	float shown_size, shown_weight; // 动画途中显示的字号和粗细，由动画填写
 
@@ -34,6 +34,10 @@ const char *label_get_text(const Label *label); // 返回借用的文字，修�
 
 // 设置字号和粗细，中文和 emoji 会一起变化。默认为 16pt 常规体，修改后需要重新 view_layout。
 bool label_set_font(Label *label, float size, FontWeight weight);
+void label_set_text_color(Label *label, SDL_Color text_color);
+void label_set_max_lines(Label *label, int max_lines);
+void label_set_line_spacing(Label *label, float line_spacing);
+void label_set_text_gradient(Label *label, const Gradient *gradient); // 复制渐变，NULL 表示使用 text_color
 
 // 释放复制的文字和分行数据，不释放共享字体和 Label 本身。
 void label_deinit(Label *label);

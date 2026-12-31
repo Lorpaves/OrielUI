@@ -14,7 +14,9 @@ typedef struct Path Path;
 Path *path_create(void);
 // data 为 SVG 中 <path> 的 d 属性，支持全部命令。格式错误时返回 NULL。
 Path *path_create_svg(const char *data);
-void path_destroy(Path *path);
+// 多持有一份引用，之后多调用一次 path_destroy，与 SDL_Surface 相同。返回 path。
+Path *path_retain(Path *path);
+void path_destroy(Path *path); // 归还一份引用，最后一份归还时释放
 void path_clear(Path *path);
 
 void path_move_to(Path *path, float x, float y);

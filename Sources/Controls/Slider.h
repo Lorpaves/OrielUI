@@ -17,7 +17,7 @@ typedef struct Slider Slider;
 struct Slider {
 	View base;
 	double value; // 只读，用 slider_set_value 修改
-	// 以下直接修改，之后调用 view_set_needs_display。
+	// 以下用同名的 slider_set_* 修改。直接修改时，之后需要调用 view_set_needs_display。
 	double min_value, max_value; // 默认为 0 和 1
 	// 从哪里开始填充颜色，与 NSSlider 的 neutralValue 相同，如左右平衡从中间开始。默认为最小值，超出范围时为最近的一端。
 	double neutral_value;
@@ -31,7 +31,7 @@ struct Slider {
 	bool enabled;    // 默认开启。关闭后变成灰色，不再响应点击和按键
 
 	// 刻度的个数，平均分布，包括两端，默认没有。显示在下面，竖着时在右边。打开 allows_tick_mark_values_only 后只能停在刻度上。
-	// 修改个数之后调用 view_set_needs_layout，小号的滑钮在有刻度时更窄。
+	// 个数用 slider_set_tick_mark_count 修改，小号的滑钮在有刻度时更窄，所以会重新布局。
 	int tick_mark_count;
 	bool allows_tick_mark_values_only;
 
@@ -54,3 +54,9 @@ void slider_init(Slider *slider);
 void slider_set_value(Slider *slider, double value);
 void slider_set_vertical(Slider *slider, bool vertical); // 同时改为占满父视图的高度，之后可以再修改
 void slider_set_control_size(Slider *slider, ControlSize size);
+void slider_set_min_value(Slider *slider, double min_value);
+void slider_set_max_value(Slider *slider, double max_value);
+void slider_set_neutral_value(Slider *slider, double neutral_value);
+void slider_set_track_fill_color(Slider *slider, SDL_Color track_fill_color);
+void slider_set_enabled(Slider *slider, bool enabled);
+void slider_set_tick_mark_count(Slider *slider, int tick_mark_count);

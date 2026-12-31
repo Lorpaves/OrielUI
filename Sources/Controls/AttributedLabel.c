@@ -318,8 +318,40 @@ static void SDLCALL deinit_view(View *view) {
 	attributed_label_deinit(TO_VIEW(view, AttributedLabel));
 }
 
+void attributed_label_set_text_color(AttributedLabel *label, SDL_Color text_color) {
+	label->text_color = text_color;
+	view_set_needs_display(&label->base);
+}
+
+void attributed_label_set_link_color(AttributedLabel *label, SDL_Color link_color) {
+	label->link_color = link_color;
+	view_set_needs_display(&label->base);
+}
+
+void attributed_label_set_max_lines(AttributedLabel *label, int max_lines) {
+	label->max_lines = max_lines;
+	view_set_needs_layout(&label->base);
+}
+
+void attributed_label_set_line_spacing(AttributedLabel *label, float line_spacing) {
+	label->line_spacing = line_spacing;
+	view_set_needs_layout(&label->base);
+}
+
+static void SDLCALL release_text(void *text) {
+	attributed_text_destroy(text);
+}
+
+void attributed_label_set_text(AttributedLabel *label, AttributedText *text) {
+	label->text = view_set_associated_object(&label->base, &label->text, attributed_text_retain(text), release_text) ? text : NULL;
+	label->pressed = 0;
+	view_set_needs_layout(&label->base);
+}
+
 void attributed_label_deinit(AttributedLabel *label) {
 	if (!label) return;
+	view_set_associated_object(&label->base, &label->text, NULL, NULL);
+	label->text = NULL;
 	text_layout_destroy(label->layout);
 	label->layout = NULL;
 	label->lines = NULL;
@@ -347,11 +379,12 @@ static const ViewClass attributed_label_class = {
 };
 
 void attributed_label_init(AttributedLabel *label, AttributedText *text) {
-	*label = (AttributedLabel){.text = text, .text_color = COLOR_TEXT, .link_color = COLOR_LINK};
+	*label = (AttributedLabel){.text_color = COLOR_TEXT, .link_color = COLOR_LINK};
 	View *base = &label->base;
 	view_init(base);
 	base->view_class = &attributed_label_class;
 	base->responder = &responder;
+	attributed_label_set_text(label, text);
 	attributed_label_set_font(label, 16, FONT_WEIGHT_REGULAR);
 	base->sizing_rule_horizontal = SIZING_RULE_FIT;
 	base->sizing_rule_vertical = SIZING_RULE_FIT;

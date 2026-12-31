@@ -31,5 +31,7 @@ typedef enum MaterialKind {
 const Material *material_get(MaterialKind kind, bool dark);
 // 随视图的外观变化，与 NSVisualEffectView 相同。只能用作背景，需要数值时使用 material_resolve。
 const Material *material_get_dynamic(MaterialKind kind);
+// 由以上两个函数返回，一直有效，不需要复制。
+bool material_is_builtin(const Material *material);
 // 换成实际的材质，不是动态的时原样返回。
 const Material *material_resolve(const Material *material, bool dark);

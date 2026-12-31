@@ -1,4 +1,5 @@
 #pragma once
+#include "Foundation/StringPool.h"
 #include "GridLayout.h"
 #include "ScrollView.h"
 #include "View/Dragging.h"
@@ -37,6 +38,8 @@ typedef struct GridPath {
 
 #define GRID_PATH(section_index, item_index) ((GridPath){(section_index), (item_index)})
 #define GRID_PATH_NONE GRID_PATH(-1, -1)
+static inline GridPath grid_path(int section, int item) { return GRID_PATH(section, item); }
+static inline GridPath grid_path_none(void) { return GRID_PATH_NONE; }
 
 // 与 NSCollectionViewDropOperation 相同。
 typedef enum GridDropOperation {
@@ -75,9 +78,9 @@ struct GridView {
 	int (SDLCALL *item_count)(GridView *grid, int section);
 	// 返回显示的视图，大小由布局决定。返回后由网格持有，销毁网格时用 view_destroy 销毁。里面不能再调用 grid_view_reload。
 	View *(SDLCALL *cell_for_item)(GridView *grid, GridPath path);
-	const GridSection *layout; // 全部分区共用的布局，借用
+	const GridSection *layout; // 全部分区共用的布局。直接修改时为借用，用 grid_view_set_layout 设置时会复制
 	// 每个分区的布局不同，或者需要跟随宽度改变列数时设置，代替 layout。container 为可以使用的大小，宽度改变后会重新调用。
-	// 返回的指针需要一直有效，不能指向局部变量。
+	// 返回的指针需要一直有效，不能指向局部变量，可以用 grid_section_copy 复制后保存。
 	const GridSection *(SDLCALL *layout_for_section)(GridView *grid, int section, Size container);
 	// 布局中设置了 header、footer 或 has_background 时需要提供，同样可以重复使用。
 	View *(SDLCALL *header_for_section)(GridView *grid, int section);
@@ -95,7 +98,7 @@ struct GridView {
 	SDL_Color selected_color;
 	float selected_corner_radius, selected_outset; // selected_outset 为比项大多少
 
-	const GridDragging *dragging; // 拖动排序和拖放，借用，默认为 NULL
+	const GridDragging *dragging; // 拖动排序和拖放，默认为 NULL。直接修改时为借用，用 grid_view_set_dragging 设置时会复制
 
 	Uint32 item_transition; // 在动画中插入和删除时的效果，ViewTransition 的组合，默认淡入淡出并缩放
 
@@ -111,6 +114,7 @@ struct GridView {
 	int scroller_count;
 	struct GridElement *wanted; // 需要显示的内容，每次重新计算
 	int wanted_count, wanted_capacity;
+	StringPool identifiers; // grid_view_dequeue 用过的名称
 	const char *requested; // 正在询问的内容最近一次 grid_view_dequeue 的名称
 	const struct GridElement *showing;
 	GridPath anchor_path, lead_path; // 按住 Shift 时，从 anchor_path 选择到 lead_path
@@ -124,8 +128,14 @@ static inline View *grid_view_as_view(GridView *control) { return control ? &con
 void grid_view_init(GridView *grid);
 
 // 在 cell_for_item、header_for_section 等函数中调用，返回一个可以重复使用的视图，没有时返回 NULL，需要新建一个。
-// identifier 用来区分不同样式的视图，借用，一般是字符串常量。不调用它时，滚出去的视图会直接销毁。
+// identifier 用来区分不同样式的视图，会复制一份。种类应该是固定的几个，不要每一项都不同。不调用它时，滚出去的视图会直接销毁。
 View *grid_view_dequeue(GridView *grid, const char *identifier);
+
+// 复制整个布局，包括其中的组和项，之后调用 grid_view_invalidate_layout。传入 NULL 时清除。
+void grid_view_set_layout(GridView *grid, const GridSection *layout);
+// 复制整份 dragging，传入 NULL 时清除。
+void grid_view_set_dragging(GridView *grid, const GridDragging *dragging);
+void grid_view_set_selected_style(GridView *grid, SDL_Color color, float corner_radius, float outset); // 选中的项的背景，outset 为比项大多少
 
 // 重新读取项数、布局和内容，之后需要重新 view_draw。滚动的位置不变。
 void grid_view_reload(GridView *grid);

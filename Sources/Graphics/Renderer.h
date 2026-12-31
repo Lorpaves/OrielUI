@@ -394,6 +394,13 @@ bool renderer_shows_desktop(Renderer *renderer);
 // 在主循环开头、读取输入之前调用，画面才能紧跟输入。返回值可以直接传给 view_update。
 // next_update 为 view_update 给出的时间，在此之前没有输入时会一直休眠，不占用 CPU。传入 0 表示不休眠。
 Uint64 renderer_wait_frame(Renderer *renderer, Uint64 next_update);
+// 等待事件，最多 milliseconds 毫秒，返回是否收到。途中调用 renderer_wake 时也立即返回 true。
+bool renderer_wait_event(Sint32 milliseconds);
+// 正在等待时让主循环醒来，重新更新和绘制，否则什么也不做。等待时系统仍然会执行主线程的任务，如 Swift 的 MainActor 和 GCD 的主队列，
+// 其中改变了视图时需要它，view_set_needs_display 和 view_set_needs_layout 会自动调用。只能在主线程使用。
+void renderer_wake(void);
+// 用来唤醒主循环的事件，没有内容，收到时忽略。在其他线程中用 SDL_PushEvent 发送它。
+Uint32 renderer_get_wake_event(void);
 // 窗口重新显示、移到其他屏幕或亮度范围改变时返回 true，即使内容没有变化也需要重新绘制。
 bool renderer_handle_event(Renderer *renderer, const SDL_Event *event);
 // 把 list 中的全部内容画到窗口，由下面的各个步骤组成。

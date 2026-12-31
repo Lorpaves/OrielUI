@@ -37,5 +37,7 @@ void switch_init(Switch *control);
 // 立即切换，不调用 on_change。需要动画时放在 animation_begin 和 animation_end 之间，点击时的动画为 SWITCH_ANIMATION。
 void switch_set_state(Switch *control, ControlState state);
 void switch_set_control_size(Switch *control, ControlSize size); // 之后需要重新布局，已经自动标记
+void switch_set_enabled(Switch *control, bool enabled);
 
 #define SWITCH_ANIMATION ANIMATION_SPRING(0.46f, 0.28f)
+static inline Animation switch_animation(void) { return SWITCH_ANIMATION; }

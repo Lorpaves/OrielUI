@@ -103,8 +103,30 @@ const char *label_get_text(const Label *label) {
 	return label ? label->storage : NULL;
 }
 
+void label_set_text_color(Label *label, SDL_Color text_color) {
+	label->text_color = text_color;
+	view_set_needs_display(&label->base);
+}
+
+void label_set_max_lines(Label *label, int max_lines) {
+	label->max_lines = max_lines;
+	view_set_needs_layout(&label->base);
+}
+
+void label_set_line_spacing(Label *label, float line_spacing) {
+	label->line_spacing = line_spacing;
+	view_set_needs_layout(&label->base);
+}
+
+void label_set_text_gradient(Label *label, const Gradient *gradient) {
+	label->text_gradient = view_copy_associated_value(&label->base, &label->text_gradient, gradient, sizeof *gradient);
+	view_set_needs_display(&label->base);
+}
+
 void label_deinit(Label *label) {
 	if (!label) return;
+	view_set_associated_object(&label->base, &label->text_gradient, NULL, NULL);
+	label->text_gradient = NULL;
 	SDL_free(label->storage);
 	label->storage = NULL;
 	text_layout_destroy(label->layout);

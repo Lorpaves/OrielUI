@@ -3,6 +3,7 @@
 #include "ControlText.h"
 #include "MainMenu.h"
 #include "MenuSource.h"
+#include "Foundation/CallbackContext.h"
 #include "Foundation/math.h"
 #include "Label.h"
 #include "ScrollView.h"
@@ -191,10 +192,18 @@ static View *get_command_start(const Menu *menu) {
 	return responder ? responder : root;
 }
 
+// 调用 needs_update 或 did_close，里面可以替换上下文，did_close 中还可以销毁菜单。
+void menu_notify(Menu *menu, void (SDLCALL *method)(Menu *menu)) {
+	if (!method) return;
+	CallbackContext *context = callback_context_retain(menu->context);
+	method(menu);
+	callback_context_release(context);
+}
+
 void menu_update(Menu *menu, View *view, bool is_context) {
 	menu->view = view;
 	menu->is_context = is_context;
-	if (menu->needs_update) menu->needs_update(menu);
+	menu_notify(menu, menu->needs_update);
 	for (MenuItem *item = menu->first_item; item; item = item->next) {
 		if (item->action || !item->command) continue;
 		CommandState state;
@@ -206,7 +215,9 @@ void menu_update(Menu *menu, View *view, bool is_context) {
 // 之后不能再使用 item 和它的菜单，可能已经销毁。
 static void perform(MenuItem *item) {
 	if (item->action) {
+		CallbackContext *context = callback_context_retain(item->context);
 		item->action(item);
+		callback_context_release(context);
 		return;
 	}
 	CommandState state;
@@ -584,7 +595,7 @@ static void remove_window(void) {
 	animation_begin(window->root, ANIMATION_EASE_OUT(0.15f));
 	view_destroy_animated(&window->base);
 	animation_end();
-	if (menu->did_close) menu->did_close(menu);
+	menu_notify(menu, menu->did_close);
 }
 
 void menu_cancel_tracking(void) {
@@ -958,18 +969,55 @@ void menu_remove_all_items(Menu *menu) {
 		if (chosen == item) chosen = NULL;
 		menu_destroy(item->submenu);
 		SDL_free(item->title_storage);
+		CallbackContext *context = item->context;
 		free(item);
+		callback_context_release(context);
 	}
 	menu->last_item = NULL;
 }
 
+Menu *menu_retain(Menu *menu) {
+	if (menu) menu->references++;
+	return menu;
+}
+
 void menu_destroy(Menu *menu) {
 	if (!menu) return;
+	if (menu->references) {
+		menu->references--;
+		return;
+	}
 	if (menu->is_open || (closing && closing->menu == menu)) menu_cancel_tracking();
 	if (menu == menu_get_main_menu()) menu_set_main_menu(NULL);
 	menu_source_forget(menu);
 	menu_remove_all_items(menu);
+	CallbackContext *context = menu->context;
 	free(menu);
+	callback_context_release(context);
+}
+
+static void SDLCALL release_menu(void *menu) {
+	menu_destroy(menu);
+}
+
+void view_set_menu(View *view, Menu *menu) {
+	view->menu = view_set_associated_object(view, &view->menu, menu_retain(menu), release_menu) ? menu : NULL;
+}
+
+void menu_set_context(Menu *menu, void *context, void (SDLCALL *destroy_context)(void *context)) {
+	callback_context_replace(&menu->context, context, destroy_context);
+}
+
+void *menu_get_context(const Menu *menu) {
+	return menu ? callback_context_get_value(menu->context) : NULL;
+}
+
+void menu_item_set_context(MenuItem *item, void *context, void (SDLCALL *destroy_context)(void *context)) {
+	callback_context_replace(&item->context, context, destroy_context);
+}
+
+void *menu_item_get_context(const MenuItem *item) {
+	return item ? callback_context_get_value(item->context) : NULL;
 }
 
 bool menu_item_set_title(MenuItem *item, const char *title) {

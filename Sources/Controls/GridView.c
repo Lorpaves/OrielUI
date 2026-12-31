@@ -33,7 +33,7 @@ typedef struct GridElement {
 
 typedef struct GridCell {
 	View *view;
-	const char *identifier; // 为 NULL 时不能重复使用
+	const char *identifier; // 指向 identifiers 中的一项，为 NULL 时不能重复使用
 	GridElement element;    // 没有时等待重复使用
 	GridElement last;       // 上次显示的内容
 	bool wanted;
@@ -520,11 +520,11 @@ static void recycle(GridView *grid, int index) {
 }
 
 View *grid_view_dequeue(GridView *grid, const char *identifier) {
-	grid->requested = identifier;
+	grid->requested = identifier = string_pool_add(&grid->identifiers, identifier); // 相同的内容得到同一个指针
 	View *found = NULL;
 	for (int i = 0; identifier && i < grid->cell_count; i++) {
 		const GridCell *cell = &grid->cells[i];
-		if (is_shown(cell) || !cell->identifier || SDL_strcmp(cell->identifier, identifier) != 0) continue;
+		if (is_shown(cell) || !cell->identifier || cell->identifier != identifier) continue;
 		if (grid->showing && is_same_element(cell->last, *grid->showing)) return cell->view; // 重新读取时，仍然使用原来的视图
 		if (!found) found = cell->view;
 	}
@@ -1141,6 +1141,30 @@ void grid_view_invalidate_layout(GridView *grid) {
 	apply_sizes(grid);
 	resize_content(grid);
 	end_change(grid);
+}
+
+static void SDLCALL destroy_section(void *section) {
+	grid_section_destroy(section);
+}
+
+void grid_view_set_layout(GridView *grid, const GridSection *layout) {
+	GridSection *copy = grid_section_copy(layout);
+	grid->layout = copy;
+	grid_view_invalidate_layout(grid); // 已经算好的分区还在使用原来的组，重新计算之后才能释放
+	if (view_set_associated_object(&grid->base, &grid->layout, copy, destroy_section)) return;
+	grid->layout = NULL;
+	grid_view_reload(grid);
+}
+
+void grid_view_set_dragging(GridView *grid, const GridDragging *dragging) {
+	grid->dragging = view_copy_associated_value(&grid->base, &grid->dragging, dragging, sizeof *dragging);
+}
+
+void grid_view_set_selected_style(GridView *grid, SDL_Color color, float corner_radius, float outset) {
+	grid->selected_color = color;
+	grid->selected_corner_radius = corner_radius;
+	grid->selected_outset = outset;
+	view_set_needs_display(&grid->base);
 }
 
 void grid_view_reload(GridView *grid) {
@@ -1982,6 +2006,7 @@ static void SDLCALL deinit_view(View *view) {
 	SDL_free(grid->cells);
 	SDL_free(grid->scrollers);
 	SDL_free(grid->wanted);
+	string_pool_clear(&grid->identifiers);
 	grid->sections = NULL;
 	grid->cells = NULL;
 	grid->scrollers = NULL;

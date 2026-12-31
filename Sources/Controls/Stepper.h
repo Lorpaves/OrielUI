@@ -20,7 +20,7 @@ typedef struct Stepper Stepper;
 struct Stepper {
 	View base;
 	double value; // 只读，用 stepper_set_value 修改
-	// 以下直接修改，之后调用 view_set_needs_display。
+	// 以下用同名的 stepper_set_* 修改，increment 和 autorepeat 直接修改。
 	double min_value, max_value; // 默认为 0 和 59，与 NSStepper 相同
 	double increment;            // 每次改变多少，默认为 1
 	bool value_wraps;            // 超出范围时从另一头开始，默认开启。关闭后停在两头
@@ -47,3 +47,7 @@ void stepper_deinit(Stepper *stepper);
 // 超出范围时为最近的一端，不调用 on_change。
 void stepper_set_value(Stepper *stepper, double value);
 void stepper_set_control_size(Stepper *stepper, ControlSize size);
+void stepper_set_min_value(Stepper *stepper, double min_value);
+void stepper_set_max_value(Stepper *stepper, double max_value);
+void stepper_set_value_wraps(Stepper *stepper, bool value_wraps);
+void stepper_set_enabled(Stepper *stepper, bool enabled);

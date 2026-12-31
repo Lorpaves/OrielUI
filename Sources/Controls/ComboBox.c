@@ -345,7 +345,7 @@ void combo_box_open(ComboBox *combo) {
 	list->highlighted = combo->selected_index;
 	// 选中的一项在最上面，与 NSComboBox 相同，之前的不会露出一半。
 	if (list->highlighted > 0) scroll_view_scroll_to(&list->table.scroll, 0, LIST_PADDING + (float)list->highlighted * m->row_height);
-	list->monitor = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN, close_outside, combo);
+	list->monitor = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN, close_outside, combo, NULL);
 	if (list->window) {
 		window_order_front(list->window);
 		SDL_FPoint origin = window_get_popup_origin(list->window); // 可能被系统移进屏幕
