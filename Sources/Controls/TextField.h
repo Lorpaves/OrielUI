@@ -28,7 +28,8 @@ typedef struct TextField {
 	size_t clause_start, clause_length; // 其中正在选字的范围
 	float scroll;          // 内容比输入框长时，向左移动的距离
 
-	bool selecting;        // 正在用鼠标选择
+	bool selecting;        // 正在用鼠标或手指选择
+	bool pending;          // 手指按下，还不知道是点击、选择还是滚动
 	bool keeps_selection;  // 这次成为第一响应者时不全选
 	int clicks;            // 双击按词选择，三击全选
 	size_t word_start, word_end; // 双击选中的词，拖动时始终包括它

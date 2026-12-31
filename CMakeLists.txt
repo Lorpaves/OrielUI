@@ -45,6 +45,7 @@ add_library(
 	Sources/View/EventMonitor.c
 	Sources/View/Responder.c
 	Sources/View/ToolTip.c
+	Sources/View/TouchInput.c
 	Sources/View/ImageDraw.c
 	Sources/View/PathDraw.c
 	Sources/View/TextDraw.c

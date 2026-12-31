@@ -81,6 +81,7 @@ typedef struct GridDrag {
 	GridPath pressed; // 按下的项，还不知道是点击还是拖动，没有时为 GRID_PATH_NONE
 	SDL_FPoint pressed_point;
 	SDL_Keymod pressed_modifiers;
+	Uint64 pressed_time;
 	bool refused; // 这一项不能拖动，松开时仍然选择
 
 	Reorder *reorder;  // 正在拖动自己的项。只要不为 NULL，这些项就隐藏着
@@ -1649,14 +1650,15 @@ static bool SDLCALL touch_began(View *view, Touch *touch) {
 	if (scroll_view_responder.touch_began(view, touch)) return true;
 	if (!grid->loaded || !grid->count) return false;
 	GridPath path = find_path_at(grid, touch_get_location(touch, view));
-	bool drags = can_drag(grid, path) && get_drag(grid);
+	bool drags = can_drag(grid, path) && get_drag(grid), direct = touch->type == TOUCH_DIRECT;
 	if (!grid->allows_selection && !drags) return false;
-	if (grid->allows_selection) view_become_first_responder(view);
-	if (drags) { // 移动之后才知道是不是拖动，所以松开时才选择
+	if (grid->allows_selection && !direct) view_become_first_responder(view);
+	if (drags || (direct && path.section >= 0 && get_drag(grid))) { // 移动之后才知道是不是拖动或滚动，所以松开时才选择
 		grid->drag->pressed = path;
 		grid->drag->pressed_point = touch->location;
 		grid->drag->pressed_modifiers = touch->modifiers;
-		grid->drag->refused = false;
+		grid->drag->pressed_time = touch->timestamp;
+		grid->drag->refused = !drags;
 	} else if (path.section >= 0) {
 		select_pressed(grid, path, touch->modifiers);
 	}
@@ -1672,7 +1674,8 @@ static void SDLCALL touch_moved(View *view, Touch *touch) {
 	if (grid->drag->refused) return;
 	SDL_FPoint start = grid->drag->pressed_point;
 	if (SDL_fabsf(touch->location.x - start.x) < DRAG_DISTANCE && SDL_fabsf(touch->location.y - start.y) < DRAG_DISTANCE) return;
-	grid->drag->refused = !has_path(grid, grid->drag->pressed) || !begin_dragging(grid, grid->drag->pressed); // 按住时项数可能改变
+	bool early = touch->type == TOUCH_DIRECT && touch->timestamp < grid->drag->pressed_time + TOUCH_DRAG_TIME;
+	grid->drag->refused = early || !has_path(grid, grid->drag->pressed) || !begin_dragging(grid, grid->drag->pressed); // 按住时项数可能改变
 }
 
 static void SDLCALL touch_ended(View *view, Touch *touch) {
@@ -1683,7 +1686,15 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 		return;
 	}
 	grid->drag->pressed = GRID_PATH_NONE;
-	if (grid->allows_selection && has_path(grid, path)) select_pressed(grid, path, grid->drag->pressed_modifiers);
+	if (!grid->allows_selection || !has_path(grid, path) || !touch->tap_count) return;
+	if (touch->type == TOUCH_DIRECT) view_become_first_responder(view);
+	select_pressed(grid, path, grid->drag->pressed_modifiers);
+}
+
+static bool SDLCALL can_cancel_tracking(View *view, const Touch *touch, bool vertical) {
+	const GridDrag *drag = TO_VIEW(view, GridView)->drag;
+	bool drags = drag && drag->pressed.section >= 0 && !drag->refused && touch->timestamp >= drag->pressed_time + TOUCH_DRAG_TIME;
+	return !drags && scroll_view_responder.can_cancel_tracking(view, touch, vertical);
 }
 
 static void SDLCALL touch_cancelled(View *view, Touch *touch) {
@@ -1995,6 +2006,7 @@ static const ViewResponder *get_responder(void) {
 	responder.touch_moved = touch_moved;
 	responder.touch_ended = touch_ended;
 	responder.touch_cancelled = touch_cancelled;
+	responder.can_cancel_tracking = can_cancel_tracking;
 	responder.accepts_first_mouse = view_always_accepts_first_mouse;
 	responder.dragging_destination = &drag_destination;
 	responder.press_began = press_began;

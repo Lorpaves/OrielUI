@@ -1,6 +1,9 @@
 #pragma once
 #include <SDL3/SDL.h>
 
+// 手指按住这么久之后再移动才是拖动，之前是滚动，与 NSTableView 相同。TableView 和 GridView 使用。
+#define TOUCH_DRAG_TIME SDL_MS_TO_NS(150)
+
 // 拖动排序时，显示的位置与数据的位置之间的换算，由 TableView 和 GridView 共用，只有计算。
 // 途中只改变显示的位置，松开之后应用才修改数据，所以需要换算。拖动的几项连在一起，显示在 gap 开始的位置；
 // 刚刚开始，或者拖到外面时，还在各自原来的位置，这时两种位置相同。

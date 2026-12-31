@@ -1082,10 +1082,11 @@ static bool update_tree(View *view, bool hidden, Uint64 now, Uint64 *next) {
 bool view_update(View *root, Uint64 now, Uint64 *next) {
 	*next = VIEW_UPDATE_NEVER;
 	if (!root) return false;
-	if (!view_update_states(root)) return view_take_needs_display(); // 回调中已经销毁
+	if (!view_update_states(root) || !view_update_momentum(root, now, next)) return view_take_needs_display(); // 回调中已经销毁
 	bool changed = update_tree(root, false, now, next);
 	changed |= animation_run_completions();
 	view_update_gestures(root, now, next);
+	view_update_fingers(root, now, next);
 	changed |= view_update_dragging(root, now, next);
 	view_update_pointer(root);
 	view_update_tool_tip(root, now, next);

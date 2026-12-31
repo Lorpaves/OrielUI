@@ -538,6 +538,8 @@ static void SDLCALL insert_typed_text(View *view, const char *text) {
 }
 
 // MARK: ---Pointer---
+#define SELECT_DISTANCE 10.0f // 手指横向移动多远才开始选择
+
 static void select_to(TextField *field, float x) {
 	size_t offset = get_offset_at(field, x);
 	if (field->clicks == 1) {
@@ -553,13 +555,13 @@ static void select_to(TextField *field, float x) {
 	reset_caret(field);
 }
 
-static bool SDLCALL touch_began(View *view, Touch *touch) {
-	TextField *field = TO_VIEW(view, TextField);
-	if (!field->enabled) return true; // 仍然挡住后面的视图
+// 在 pointer_x 处开始选择。
+static void begin_selecting(TextField *field, const Touch *touch) {
+	View *view = &field->base;
 	finish_composition(field);
+	field->pending = false;
 	field->selecting = true;
 	field->clicks = SDL_clamp(touch->tap_count, 1, 3);
-	field->pointer_x = touch_get_location(touch, view).x;
 	size_t offset = get_offset_at(field, field->pointer_x);
 	bool extend = view->is_first_responder && touch->modifiers & SDL_KMOD_SHIFT;
 	end_step(field);
@@ -581,20 +583,43 @@ static bool SDLCALL touch_began(View *view, Touch *touch) {
 	reset_caret(field);
 	view_become_first_responder(view);
 	view_set_needs_display(view);
+}
+
+static bool SDLCALL touch_began(View *view, Touch *touch) {
+	TextField *field = TO_VIEW(view, TextField);
+	if (!field->enabled) return true; // 仍然挡住后面的视图
+	field->pointer_x = touch_get_location(touch, view).x;
+	if (touch->type == TOUCH_DIRECT) field->pending = true; // 可能只是滚动，点击在离开时才算
+	else begin_selecting(field, touch);
 	return true;
 }
 
 static void SDLCALL touch_moved(View *view, Touch *touch) {
 	TextField *field = TO_VIEW(view, TextField);
+	float x = touch_get_location(touch, view).x;
+	if (field->pending && SDL_fabsf(x - field->pointer_x) >= SELECT_DISTANCE) begin_selecting(field, touch);
 	if (!field->selecting) return;
-	field->pointer_x = touch_get_location(touch, view).x;
-	select_to(field, field->pointer_x);
+	field->pointer_x = x;
+	select_to(field, x);
 	view_set_needs_display(view);
 }
 
-static void SDLCALL touch_ended(View *view, Touch *touch) {
+static void SDLCALL touch_cancelled(View *view, Touch *touch) {
+	TextField *field = TO_VIEW(view, TextField);
 	(void)touch;
-	TO_VIEW(view, TextField)->selecting = false;
+	field->pending = field->selecting = false;
+}
+
+static void SDLCALL touch_ended(View *view, Touch *touch) {
+	TextField *field = TO_VIEW(view, TextField);
+	if (field->pending && field->enabled && touch->tap_count) begin_selecting(field, touch);
+	touch_cancelled(view, touch);
+}
+
+// 横向移动用来选择文字，竖向移动时可以滚动，与 NSControl 相同。
+static bool SDLCALL can_cancel_tracking(View *view, const Touch *touch, bool vertical) {
+	(void)touch;
+	return vertical && !TO_VIEW(view, TextField)->selecting;
 }
 
 static SDL_SystemCursor SDLCALL cursor_for_location(View *view, SDL_FPoint location) {
@@ -841,7 +866,8 @@ static bool SDLCALL can_become_first_responder(const View *view) {
 }
 
 static const ViewResponder responder = {
-	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
+	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_cancelled,
+	.can_cancel_tracking = can_cancel_tracking,
 	.accepts_first_mouse = view_always_accepts_first_mouse, .cursor_for_location = cursor_for_location, .press_began = press_began, .insert_text = insert_typed_text, .set_marked_text = set_marked_text,
 	.can_become_first_responder = can_become_first_responder, .first_responder_changed = first_responder_changed, .menu_for_location = menu_for_location,
 	.selection_anchor_rect = selection_anchor_rect, .validate_command = validate_command, .perform_command = perform_command

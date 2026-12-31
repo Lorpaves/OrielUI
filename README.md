@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch
 ```
 
 ## 目录
@@ -70,6 +70,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。鼠标的各个键、第一响应者、按下和松开按键、修饰键、文字、拷贝等命令和 Tab 切换 |
 | `Dragging` | 拖放，用法与 `NSDraggingSource`、`NSDraggingDestination` 相同 |
 | `ViewEvent` | 把鼠标的按下、移动、松开、悬停和滚动交给对应的视图，识别手势，更新指针的形状，弹出右键菜单 |
+| `TouchInput` | 屏幕上的手指：一根手指和鼠标左键相同，移动后改为滚动，离开后有惯性，两指缩放和旋转。转换成与触控板相同的手势，数值与 `NSScrollView` 和 `NSGestureRecognizer` 相同 |
 | `EventMonitor` | 在交给视图之前拦截事件，与 `NSEvent` 的 `addLocalMonitorForEventsMatchingMask:handler:` 相同 |
 | `Cursor` | 指针的形状，可以使用自己的图片，打字时隐藏，与 `NSCursor` 相同 |
 | `ToolTip` | 视图的 `tool_tip`，指针停一会儿后显示，画在窗口的最上面 |

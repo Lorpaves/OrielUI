@@ -13,6 +13,7 @@
 //	monitor = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN, close_outside, panel);
 //
 // 只包括自己的窗口，不包括菜单打开和正在拖放时的事件，它们由菜单和拖放处理。
+// 触屏上的手指等于鼠标左键，开始滚动之后不再有移动和松开。
 typedef struct EventMonitor EventMonitor;
 
 typedef enum EventMask {
@@ -39,6 +40,7 @@ typedef struct MonitoredEvent {
 	EventMask type;      // 以上单独的一种
 	View *root;          // 窗口最外层的视图，用 view_get_window 得到窗口
 	SDL_FPoint location; // 指针在窗口中的位置，按键时为最近的位置
+	TouchType touch_type; // 按下、松开和按住移动时，是鼠标还是手指
 	Uint8 button;        // 按下、松开和按住移动时为哪一个键，其他时候为 0
 	int click_count;     // 按下和松开时，在同一位置连续按下的次数
 	SDL_Keymod modifiers;

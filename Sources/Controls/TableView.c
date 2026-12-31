@@ -26,6 +26,7 @@ typedef struct TableDrag {
 	int pressed_row; // 按下的行，还不知道是点击还是拖动，没有时为 -1
 	SDL_FPoint pressed_point;
 	SDL_Keymod pressed_modifiers;
+	Uint64 pressed_time;
 	bool refused; // 这一行不能拖动，松开时仍然选择
 
 	Reorder *reorder;  // 正在拖动自己的行。只要不为 NULL，这些行就隐藏着
@@ -1109,14 +1110,15 @@ static bool SDLCALL touch_began(View *view, Touch *touch) {
 	if (!table->loaded || !table->count) return false;
 	SDL_FPoint point = touch_get_location(touch, view);
 	int row = find_row_at(table, point.y);
-	bool drags = can_drag(table, row) && get_drag(table);
+	bool drags = can_drag(table, row) && get_drag(table), direct = touch->type == TOUCH_DIRECT;
 	if (!table->allows_selection && !drags) return false;
-	if (table->allows_selection) view_become_first_responder(view);
-	if (drags) { // 移动之后才知道是不是拖动，所以松开时才选择
+	if (table->allows_selection && !direct) view_become_first_responder(view);
+	if (drags || (direct && row >= 0 && get_drag(table))) { // 移动之后才知道是不是拖动或滚动，所以松开时才选择
 		table->drag->pressed_row = row;
 		table->drag->pressed_point = touch->location;
 		table->drag->pressed_modifiers = touch->modifiers;
-		table->drag->refused = false;
+		table->drag->pressed_time = touch->timestamp;
+		table->drag->refused = !drags;
 	} else if (row >= 0) {
 		select_pressed(table, row, touch->modifiers);
 	}
@@ -1133,7 +1135,8 @@ static void SDLCALL touch_moved(View *view, Touch *touch) {
 	if (table->drag->refused) return;
 	SDL_FPoint start = table->drag->pressed_point;
 	if (SDL_fabsf(touch->location.x - start.x) < DRAG_DISTANCE && SDL_fabsf(touch->location.y - start.y) < DRAG_DISTANCE) return;
-	table->drag->refused = row >= table->count || !begin_dragging(table, row); // 按住时行数可能改变
+	bool early = touch->type == TOUCH_DIRECT && touch->timestamp < table->drag->pressed_time + TOUCH_DRAG_TIME;
+	table->drag->refused = early || row >= table->count || !begin_dragging(table, row); // 按住时行数可能改变
 }
 
 static void SDLCALL touch_ended(View *view, Touch *touch) {
@@ -1144,7 +1147,15 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 		return;
 	}
 	table->drag->pressed_row = -1;
-	if (table->allows_selection && row < table->count) select_pressed(table, row, table->drag->pressed_modifiers);
+	if (!table->allows_selection || row >= table->count || !touch->tap_count) return;
+	if (touch->type == TOUCH_DIRECT) view_become_first_responder(view);
+	select_pressed(table, row, table->drag->pressed_modifiers);
+}
+
+static bool SDLCALL can_cancel_tracking(View *view, const Touch *touch, bool vertical) {
+	const TableDrag *drag = TO_VIEW(view, TableView)->drag;
+	bool drags = drag && drag->pressed_row >= 0 && !drag->refused && touch->timestamp >= drag->pressed_time + TOUCH_DRAG_TIME;
+	return !drags && scroll_view_responder.can_cancel_tracking(view, touch, vertical);
 }
 
 static void SDLCALL touch_cancelled(View *view, Touch *touch) {
@@ -1433,6 +1444,7 @@ static const ViewResponder *get_responder(void) {
 	responder.touch_moved = touch_moved;
 	responder.touch_ended = touch_ended;
 	responder.touch_cancelled = touch_cancelled;
+	responder.can_cancel_tracking = can_cancel_tracking;
 	responder.accepts_first_mouse = view_always_accepts_first_mouse;
 	responder.dragging_destination = &drag_destination;
 	responder.press_began = press_began;

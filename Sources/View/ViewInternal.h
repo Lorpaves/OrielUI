@@ -59,9 +59,47 @@ bool event_has_monitor(Uint32 mask);
 bool event_send_to_monitors(const MonitoredEvent *event);
 // 填写 root 和 location 后交给应用添加的 EventMonitor。返回 false 时不再处理，root 可能已经销毁。
 bool view_send_to_monitors(View *root, MonitoredEvent event);
+bool view_monitor_touch(View *root, const Touch *touch, EventMask type); // 手指等于鼠标的左键
 
 // 盖在最上面、接收全部事件的视图，如菜单。没有时返回 NULL。
 View *view_find_modal(const View *root);
+
+// MARK: ---按下---
+// 鼠标和手指共用，同时只有一个。
+void view_begin_touch(View *root, const Touch *touch);
+void view_move_touch(SDL_FPoint location, Uint64 time);
+void view_finish_touch(SDL_FPoint location, Uint64 time);
+void view_abort_touch(void);            // 告诉手势和视图已经取消
+bool view_touch_is_recognized(void);    // 拖动或长按已经开始
+bool view_touch_has_press(void);        // 正在等长按，或者已经开始
+bool view_touch_keeps_tracking(bool vertical, Uint64 time); // 正在按住的视图不能改为滚动，见 can_cancel_tracking
+// 手指移动时，从哪个视图开始不能滚动，没有时为 NULL。分别用于正在按住一个视图，以及正在缩放和旋转时。
+const View *view_find_scroll_barrier(bool vertical, Uint64 time);
+const View *view_find_pinch_barrier(void);
+bool view_is_scrolled_at(View *root, SDL_FPoint location); // location 处的内容正在滚动，或者还有惯性
+bool view_can_magnify_scrolled(View *root, SDL_FPoint location); // 正在滚动的内容可以同时缩放
+// 从 location 处的视图开始，由第一个有菜单的视图弹出，之前取消正在进行的按下。
+bool view_open_touch_menu(View *root, SDL_FPoint location);
+
+// 一个方向上的速度，每秒移动多远。
+typedef struct Velocity {
+	float value;
+	Uint64 time; // 上次移动的时间，0 表示还没有
+	bool known;
+} Velocity;
+
+void view_track_velocity(Velocity *velocity, float delta, Uint64 time);
+// 手指停住时 SDL 不发送事件，离开之前超过这个时间没有移动，速度就是 0。
+#define FINGER_REST_TIME SDL_MS_TO_NS(40)
+
+// MARK: ---触屏---
+// 由 TouchInput.c 提供。
+bool view_has_fingers(void); // 有手指在屏幕上，这时不响应鼠标
+bool view_send_finger(View *root, const SDL_TouchFingerEvent *event, SDL_FPoint location); // 返回画面是否有变化
+void view_cancel_fingers(void);
+bool view_update_momentum(View *root, Uint64 now, Uint64 *next); // 手指离开后的惯性，返回 root 是否仍然存在
+void view_update_fingers(View *root, Uint64 now, Uint64 *next);  // 按住达到时间时弹出菜单
+void view_forget_fingers(const View *view);
 
 // 由 view_handle_event 调用。
 void view_send_key(View *root, const SDL_KeyboardEvent *key); // 按下或松开
@@ -70,6 +108,7 @@ void view_send_text(View *root, const char *text);
 void view_update_gestures(const View *root, Uint64 now, Uint64 *next); // 按住达到时间时开始长按，或者没有等到双击
 void view_send_touchpad(View *root, const TouchpadGesture *gesture);
 bool view_send_scroll(View *root, const ScrollGesture *gesture); // 返回是否有视图响应
+bool view_send_scroll_until(View *root, const ScrollGesture *gesture, const View *barrier); // 不询问 barrier 和它外层的视图
 void view_send_marked_text(View *root, const char *text, int start, int length);
 // MARK: ---拖放---
 // 正在按住时返回 true。start 为按下的位置。

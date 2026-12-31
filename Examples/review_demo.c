@@ -3183,6 +3183,184 @@ static void create_menu_keys(ReviewDemo *review) {
 	view_become_first_responder(&table->base);
 }
 
+// MARK: ---触屏---
+// 没有触屏时用鼠标当手指，与 iOS 模拟器相同：按住 Option 为两指，以 center 为中心对称，再按住 Shift 时一起平移。
+// boxes 的前两个为手指的位置，之后是地图。
+enum { TOUCH_ROW_COUNT = 12 };
+static struct { EventMonitor *monitor; bool enabled; int count; SDL_FPoint center, last; } touching;
+
+static void push_finger(View *root, Uint32 type, int index, SDL_FPoint location) {
+	SDL_Window *window = view_get_window(root);
+	SDL_Event event = {.tfinger = {
+		.type = type, .touchID = 1, .fingerID = (SDL_FingerID)(index + 1), .x = location.x / root->width, .y = location.y / root->height,
+		.windowID = window ? SDL_GetWindowID(window) : 0, .pressure = 1
+	}};
+	SDL_PushEvent(&event);
+}
+
+// 显示 count 根手指，第一根在 location 处。
+static void show_fingers(SDL_FPoint location, int count, bool pressed) {
+	for (int i = 0; i < 2; i++) {
+		View *dot = &current->boxes[i];
+		SDL_FPoint point = i ? (SDL_FPoint){touching.center.x * 2 - location.x, touching.center.y * 2 - location.y} : location;
+		dot->hidden = i >= count;
+		dot->opacity = pressed ? 1 : 0.5f;
+		*find_position(current, dot) = (SDL_FPoint){point.x - current->stage.x - dot->width / 2, point.y - current->stage.y - dot->height / 2};
+	}
+	request_layout(current);
+}
+
+static void push_fingers(Uint32 type, SDL_FPoint location) {
+	touching.last = location;
+	push_finger(current->root, type, 0, location);
+	if (touching.count == 2) push_finger(current->root, type, 1, (SDL_FPoint){touching.center.x * 2 - location.x, touching.center.y * 2 - location.y});
+	if (type == SDL_EVENT_FINGER_UP) touching.count = 0;
+	show_fingers(location, touching.count, true);
+}
+
+// 按下时改为手指。没有按下时显示手指将在哪里。
+static bool SDLCALL press_finger(const MonitoredEvent *event, void *userdata) {
+	(void)userdata;
+	const View *stage = &current->stage, *map = &current->scroll.base;
+	SDL_FPoint point = event->location;
+	if (event->touch_type == TOUCH_DIRECT) return true;
+	if (touching.count) push_fingers(SDL_EVENT_FINGER_UP, touching.last); // 松开被菜单取走了
+	bool inside = point.x >= stage->x && point.y >= stage->y && point.x < stage->x + stage->width && point.y < stage->y + stage->height;
+	bool pair = event->modifiers & SDL_KMOD_ALT, active = touching.enabled && inside;
+	touching.center = (SDL_FPoint){map->x + map->width / 2, map->y + map->height / 2};
+	if (active && event->type == EVENT_MASK_LEFT_MOUSE_DOWN) {
+		touching.count = pair ? 2 : 1;
+		push_fingers(SDL_EVENT_FINGER_DOWN, point);
+		return false;
+	}
+	if ((active && pair) || !current->boxes[0].hidden) show_fingers(point, active && pair ? 2 : 0, false);
+	return true;
+}
+
+// 手指按着时，视图不响应鼠标，也不影响拖放，在这里转换。
+static void replace_mouse(const SDL_Event *event) {
+	bool lifts = event->type == SDL_EVENT_MOUSE_BUTTON_UP && event->button.button == SDL_BUTTON_LEFT;
+	int width, height;
+	if (!touching.count || (!lifts && event->type != SDL_EVENT_MOUSE_MOTION) || !SDL_GetWindowSize(SDL_GetWindowFromEvent(event), &width, &height)) return;
+	float x = lifts ? event->button.x : event->motion.x, y = lifts ? event->button.y : event->motion.y;
+	SDL_FPoint point = {x / (float)width * current->root->width, y / (float)height * current->root->height};
+	if (SDL_GetModState() & SDL_KMOD_SHIFT) { // 两指一起平移
+		touching.center.x += point.x - touching.last.x;
+		touching.center.y += point.y - touching.last.y;
+	}
+	push_fingers(lifts ? SDL_EVENT_FINGER_UP : SDL_EVENT_FINGER_MOTION, point);
+}
+
+static void SDLCALL toggle_replacing(Button *button) {
+	touching.enabled = !touching.enabled;
+	button->label.text = touching.enabled ? "用鼠标当手指：开" : "用鼠标当手指：关";
+	view_set_needs_layout(&button->base);
+	request_layout(current);
+}
+
+static void stop_touching(void) {
+	event_remove_monitor(touching.monitor);
+	SDL_zero(touching);
+}
+
+static int SDLCALL count_touch_rows(TableView *table) {
+	(void)table;
+	return TOUCH_ROW_COUNT;
+}
+
+static void SDLCALL move_touch_row(TableView *table, int from, int to) {
+	(void)table;
+	char *row = current->rows[from];
+	SDL_memmove(current->rows + from, current->rows + from + 1, (size_t)(TOUCH_ROW_COUNT - from - 1) * sizeof row);
+	SDL_memmove(current->rows + to + 1, current->rows + to, (size_t)(TOUCH_ROW_COUNT - to - 1) * sizeof row);
+	current->rows[to] = row;
+	SDL_snprintf(current->info_text, sizeof current->info_text, "%s 移到了第 %d 行", row, to + 1);
+	update_info(current);
+}
+
+static void SDLCALL report_touch_row(TableView *table, int row) {
+	(void)table;
+	SDL_snprintf(current->info_text, sizeof current->info_text, "选中了 %s", current->rows[row]);
+	update_info(current);
+}
+
+static void SDLCALL report_touch_zoom(ScrollView *scroll) {
+	SDL_snprintf(current->info_text, sizeof current->info_text, "放大到 %.2f 倍", (double)scroll_view_get_magnification(scroll));
+	update_info(current);
+}
+
+static void SDLCALL report_touch_button(Button *button) {
+	(void)button;
+	SDL_snprintf(current->info_text, sizeof current->info_text, "点了按钮 %d 次", ++current->clicks);
+	update_info(current);
+}
+
+static void create_touch_screen(ReviewDemo *review) {
+	static char *const names[TOUCH_ROW_COUNT] = {"苹果", "香蕉", "橙子", "葡萄", "西瓜", "草莓", "桃子", "梨", "樱桃", "芒果", "荔枝", "石榴"};
+	static const TableDragging dragging = {.move_row = move_touch_row};
+	static const Gradient ground = {.end = {1, 1}, .stop_count = 2, .stops = {{.color = {204, 229, 214, 255}}, {.color = {190, 205, 245, 255}}}};
+	SDL_memcpy(review->rows, names, sizeof names);
+	for (int i = 0; i < 2; i++) {
+		View *dot = &review->boxes[review->box_count++];
+		view_init(dot);
+		set_size(dot, 40, 40);
+		dot->corner_radius = (CornerRadii){20, 20, 20, 20};
+		dot->background = background_color((SDL_Color){90, 90, 100, 90});
+		dot->border = (Border){.width = 1, .color = {255, 255, 255, 180}};
+		dot->hidden = true;
+		dot->user_interaction_enabled = false;
+	}
+	Menu *menu = review->menus[review->menu_count++] = menu_create();
+	menu_add_item(menu, "打开这一行", report_menu_item, 0);
+	menu_add_item(menu, "删除这一行", report_menu_item, 0);
+	TableView *table = &review->table;
+	table_view_init(table);
+	table->row_count = count_touch_rows;
+	table->cell_for_row = create_menu_row;
+	table->row_height = 40;
+	table->on_select = report_touch_row;
+	table->dragging = &dragging;
+	table->base.menu = menu;
+	table->base.background = background_color((SDL_Color){255, 255, 255, 255});
+	table->base.corner_radius = (CornerRadii){12, 12, 12, 12};
+	set_size(&table->base, 180, 300);
+	place(review, &review->stage, &table->base, 0, 0);
+
+	View *map = &review->boxes[review->box_count++];
+	view_init(map);
+	set_size(map, 480, 600);
+	map->background = background_gradient(&ground);
+	map->view_class = &placed_class;
+	for (int i = 0; i < 20; i++) {
+		View *tile = &review->boxes[review->box_count++];
+		view_init(tile);
+		set_size(tile, 96, 96);
+		tile->corner_radius = (CornerRadii){14, 14, 14, 14};
+		tile->background = background_color(drag_colors[(i + i / 4) % DRAG_CARD_COUNT]);
+		place(review, map, tile, 18 + (float)(i % 4) * 116, 18 + (float)(i / 4) * 116);
+	}
+	ScrollView *scroll = &review->scroll;
+	scroll_view_init(scroll);
+	scroll->horizontal = scroll->allows_magnification = true;
+	scroll->magnification_changed = report_touch_zoom;
+	scroll->base.corner_radius = (CornerRadii){12, 12, 12, 12};
+	set_size(&scroll->base, 244, 300);
+	view_add_subview(&scroll->base, map);
+	place(review, &review->stage, &scroll->base, 196, 0);
+
+	Button *button = &review->buttons[review->button_count++];
+	button_init(button, "按钮");
+	button->on_click = report_touch_button;
+	place(review, &review->stage, &button->base, 0, 322);
+	add_field(review, 0, 90, 316, "轻点、双击或横着拖选文字");
+	SDL_strlcpy(review->info_text, "还没有操作", sizeof review->info_text);
+	add_info(review, 0, 392);
+	for (int i = 0; i < 2; i++) place(review, &review->stage, &review->boxes[i], 0, 0); // 在最上面
+	touching.enabled = true;
+	touching.monitor = event_add_local_monitor(EVENT_MASK_LEFT_MOUSE_DOWN | EVENT_MASK_MOUSE_MOVED, press_finger, NULL);
+	add_control(review, "用鼠标当手指：开", toggle_replacing);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -3254,7 +3432,9 @@ static const ReviewPage pages[] = {
 	{"monitor", "事件拦截", "操作：点面板里外的按钮，关闭后再打开。打开“拦住外面的点击”再试。最后在输入框里输入字母和数字。",
 		"应看到：点外面时面板关闭。拦截关闭时外面的按钮也响应，打开时只关闭面板。数字输入不进去。", create_monitors},
 	{"menukey", "用键盘打开右键菜单", "操作：选中一行，按 Control-Return（Windows 和 Linux 为菜单键或 Shift+F10）。再对输入框和按钮试一次。",
-		"应看到：菜单出现在选中的那一行、文字或按钮旁边，选择后下面显示对应的一行。需要 macOS 15 或更新。", create_menu_keys}
+		"应看到：菜单出现在选中的那一行、文字或按钮旁边，选择后下面显示对应的一行。需要 macOS 15 或更新。", create_menu_keys},
+	{"touch", "触屏", "操作：下面用鼠标当手指，按住 Option 为两指，再按 Shift 一起平移。左边甩动、轻点、按住片刻再拖、按住不放，右边两指缩放。",
+		"应看到：内容跟着手指，甩出后继续滑，到头弹回，滚动时不选中。按住片刻再拖是排序，不放则弹出菜单。", create_touch_screen}
 };
 
 static void destroy_paths(ReviewDemo *review) {
@@ -3270,6 +3450,7 @@ static void show_page(ReviewDemo *review, int page) {
 	view_destroy(review->detached);
 	review->detached = NULL;
 	stop_watching();
+	stop_touching();
 	destroy_brush();
 	review->image_count = review->box_count = review->label_count = review->button_count = review->glass_count = review->control_count = review->placed_count = 0;
 	review->container = (GlassEffectContainerView){0};
@@ -3374,12 +3555,14 @@ void review_destroy(ReviewDemo *review) {
 	destroy_paths(review);
 	view_destroy(review->detached);
 	stop_watching();
+	stop_touching();
 	destroy_brush();
 	if (current == review) current = NULL;
 	SDL_free(review); // 其中的视图已经随 root 释放
 }
 
 void review_handle_event(ReviewDemo *review, const SDL_Event *event) {
+	replace_mouse(event);
 	bool moved = event->type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event->type == SDL_EVENT_WINDOW_DISPLAY_CHANGED;
 	if (moved && pages[review->page].create == create_wide) show_headroom(review);
 	// 窗口显示之后，或者改变了“减少透明度”。

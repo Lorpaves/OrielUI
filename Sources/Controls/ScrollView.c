@@ -8,6 +8,11 @@
 #define STRETCH_RESISTANCE 20.0f // 手指移动 20，内容只移动 1
 #define SNAP_AMPLITUDE 0.31f     // 惯性撞到边缘时冲出的幅度
 #define SNAP_DAMPING 12.5f       // 回弹的衰减速度
+// 以下用于屏幕上的手指，从 NSScrollingBehaviorConcurrentVBL、_NSScrollingRubberbandFilter 和 _NSScrollingMomentumBasCalculator 中读取。
+#define DIRECT_STRETCH 0.55f       // 拉过头时，开始的一小段移动手指的多少
+#define DIRECT_DECELERATION 0.998f // 速度每毫秒变为多少倍
+#define DIRECT_SNAP 0.99f          // 超出边缘的距离每毫秒变为多少倍
+#define DIRECT_BAR_LANE 20.0f      // 可以从滑块旁边多远处按住它
 #define DETENT_RANGE 0.05f        // 缩放经过 1 倍和 0.5 倍时，在 5% 以内变慢
 #define SMART_MAGNIFICATION 1.5f // 两指轻点两下放大多少
 #define MAGNIFY_ANIMATION ANIMATION_CURVE(0.25f, 0.25f, 0.1f, 0.25f, 1) // 系统动画默认的时间和曲线
@@ -36,6 +41,20 @@ static double get_max(const ScrollAxis *axis) {
 
 static double clamp_position(const ScrollAxis *axis, double position) {
 	return SDL_clamp(position, 0.0, get_max(axis));
+}
+
+// 拉动 force 时超出边缘的距离，手指拉得越远阻力越大，最多为可见的长度。
+static float get_stretch(const ScrollAxis *axis, float force) {
+	if (!axis->direct) return force / STRETCH_RESISTANCE;
+	float pull = SDL_fabsf(force) * DIRECT_STRETCH;
+	return axis->viewport > 0 ? SDL_copysignf(pull * axis->viewport / (axis->viewport + pull), force) : 0;
+}
+
+// 与 get_stretch 相反。
+static float get_force(const ScrollAxis *axis, float stretch) {
+	if (!axis->direct) return stretch * STRETCH_RESISTANCE;
+	float distance = SDL_min(SDL_fabsf(stretch), axis->viewport * 0.95f);
+	return axis->viewport > 0 ? SDL_copysignf(distance * axis->viewport / (DIRECT_STRETCH * (axis->viewport - distance)), stretch) : 0;
 }
 
 static bool can_scroll(const ScrollAxis *axis, bool enabled, float delta) {
@@ -78,7 +97,7 @@ static bool move_axis(ScrollAxis *axis, float delta, bool momentum, bool bounces
 		float force = axis->force + delta;
 		if (force * axis->force > 0) {
 			axis->force = force;
-			axis->stretch = force / STRETCH_RESISTANCE;
+			axis->stretch = get_stretch(axis, force);
 			return false;
 		}
 		axis->force = axis->stretch = 0; // 拉回边缘以内，剩余的距离继续滚动
@@ -94,18 +113,25 @@ static bool move_axis(ScrollAxis *axis, float delta, bool momentum, bool bounces
 	}
 	if (bounces && get_max(axis) > 0) {
 		axis->force = rest;
-		axis->stretch = rest / STRETCH_RESISTANCE;
+		axis->stretch = get_stretch(axis, rest);
 	}
 	return false;
+}
+
+// 回弹开始后 t 秒时超出边缘的距离。
+static float get_snap(const ScrollAxis *axis, float t) {
+	if (!axis->direct) return (axis->snap_stretch + axis->snap_velocity * t * SNAP_AMPLITUDE) * SDL_expf(-SNAP_DAMPING * t);
+	float slide = axis->snap_velocity / 1000 * DIRECT_DECELERATION / (1 - DIRECT_DECELERATION) * (1 - SDL_powf(DIRECT_DECELERATION, t * 1000));
+	return (axis->snap_stretch + slide) * SDL_powf(DIRECT_SNAP, t * 1000);
 }
 
 static bool update_axis(ScrollAxis *axis, double time, float elapsed) {
 	bool changed = false;
 	if (axis->snapping) {
 		float t = (float)SDL_max(0.0, time - axis->snap_time);
-		float stretch = (axis->snap_stretch + axis->snap_velocity * t * SNAP_AMPLITUDE) * SDL_expf(-SNAP_DAMPING * t);
-		// 冲出边缘时从 0 开始变大，过了最高点（1 / SNAP_DAMPING 秒）才判断是否结束。
-		if (t > 1 / SNAP_DAMPING && SDL_fabsf(stretch) < 0.25f) {
+		float stretch = get_snap(axis, t);
+		// 冲出边缘时从 0 开始变大，过了最高点（约 0.1 秒）才判断是否结束。
+		if (t > (axis->direct ? 0.1f : 1 / SNAP_DAMPING) && SDL_fabsf(stretch) < 0.25f) {
 			stretch = 0;
 			axis->snapping = false;
 		}
@@ -584,7 +610,7 @@ static bool can_outer_move(const ScrollView *scroll, const ScrollGesture *gestur
 	return false;
 }
 
-static void begin_gesture(ScrollView *scroll, double time) {
+static void begin_gesture(ScrollView *scroll, double time, bool direct) {
 	// 显示的位置比实际稍早，从显示的位置停住，按住正在滚动的内容时不会跳动。
 	ScrollAxis *axes[] = {&scroll->x, &scroll->y};
 	const float shown[] = {get_shown(scroll).x, get_shown(scroll).y};
@@ -592,7 +618,8 @@ static void begin_gesture(ScrollView *scroll, double time) {
 		axes[i]->position = clamp_position(axes[i], shown[i]);
 		axes[i]->stretch = shown[i] - axes[i]->position;
 		stop_motion(axes[i]);
-		axes[i]->force = axes[i]->stretch * STRETCH_RESISTANCE; // 从当前的拉伸继续拉动
+		axes[i]->direct = direct;
+		axes[i]->force = get_force(axes[i], axes[i]->stretch); // 从当前的拉伸继续拉动
 	}
 	scroll->x.velocity = scroll->y.velocity = 0;
 	scroll->x.start = scroll->x.position;
@@ -608,7 +635,8 @@ static void begin_gesture(ScrollView *scroll, double time) {
 // 停到 target_offset 决定的位置。
 static void settle(ScrollView *scroll, bool vertical, float velocity, double time) {
 	ScrollAxis *axis = vertical ? &scroll->y : &scroll->x;
-	double target = clamp_position(axis, axis->position + (double)(velocity * MOMENTUM_TIME));
+	float coast = axis->direct ? DIRECT_DECELERATION / (1 - DIRECT_DECELERATION) / 1000 : MOMENTUM_TIME;
+	double target = clamp_position(axis, axis->position + (double)(velocity * coast));
 	float scale = scroll->magnification.value;
 	target = scroll->target_offset(scroll, vertical, axis->start / (double)scale, target / (double)scale, velocity / scale) * (double)scale;
 	start_glide(axis, target, velocity, time);
@@ -616,12 +644,14 @@ static void settle(ScrollView *scroll, bool vertical, float velocity, double tim
 	scroll->ignore_momentum = true;
 }
 
-// 松手后，超出边缘的部分弹回。
-static void release(ScrollView *scroll, double time) {
+// 松手后，超出边缘的部分弹回。屏幕上的手指甩开时先继续向外一段，往回甩时由惯性滚动。
+static void release(ScrollView *scroll, double time, bool rested) {
 	ScrollAxis *axes[] = {&scroll->x, &scroll->y};
 	for (int i = 0; i < 2; i++) {
-		if (axes[i]->force == 0) continue;
-		start_snap(axes[i], 0, time);
+		ScrollAxis *axis = axes[i];
+		float velocity = axis->direct && !rested ? axis->velocity : 0;
+		if (axis->force == 0 || velocity * axis->force < 0) continue;
+		start_snap(axis, velocity, time);
 		scroll->ignore_momentum = true;
 	}
 }
@@ -644,23 +674,31 @@ static bool handle_wheel(ScrollView *scroll, const ScrollGesture *gesture) {
 }
 
 // 手指放上时停住正在进行的惯性和回弹，返回是否继续由它响应。
-static bool interrupt(ScrollView *scroll, double time) {
+static bool interrupt(ScrollView *scroll, double time, bool direct) {
 	scroll->tracking = false;
 	// 继续滑向指定的位置，否则会停在中途。之后再次滚动它时才会接手。
 	if (scroll->x.glide_rate > 0 || scroll->y.glide_rate > 0) return false;
-	begin_gesture(scroll, time);
+	begin_gesture(scroll, time, direct);
 	// 仍有拉伸时继续由它响应，否则会停在超出边缘的位置。
 	scroll->tracking = scroll->x.force != 0 || scroll->y.force != 0;
 	return scroll->tracking;
 }
 
+// 用两根手指缩放时，放大的内容始终在手指下面，不限制方向。
+static void move_magnified(ScrollView *scroll, const ScrollGesture *gesture) {
+	float value = scroll->magnification.value;
+	SDL_FPoint moved = get_local_delta(&scroll->base, (SDL_FPoint){gesture->dx, gesture->dy}), origin = scroll->base.bounds_origin;
+	magnify_to(scroll, value, clamp_origin(scroll, value, (SDL_FPoint){origin.x + moved.x / value, origin.y + moved.y / value}), false);
+}
+
 static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
 	ScrollPhase phase = gesture->phase;
+	if (scroll->magnification.live && gesture->direct) move_magnified(scroll, gesture);
 	if (scroll->magnification.live || scroll->magnification.animating) return true; // 正在缩放时不滚动
 	if (phase == SCROLL_PHASE_WHEEL) return handle_wheel(scroll, gesture);
-	if (phase == SCROLL_PHASE_CANCELLED) return scroll->tracking && interrupt(scroll, gesture->time);
-	if (scroll->tracking && phase == SCROLL_PHASE_BEGAN) interrupt(scroll, gesture->time);
+	if (phase == SCROLL_PHASE_CANCELLED) return scroll->tracking && interrupt(scroll, gesture->time, gesture->direct);
+	if (scroll->tracking && phase == SCROLL_PHASE_BEGAN) interrupt(scroll, gesture->time, gesture->direct);
 	if (!scroll->tracking) {
 		if (phase != SCROLL_PHASE_BEGAN && phase != SCROLL_PHASE_CHANGED) return false;
 		Movement movement = get_movement(scroll, gesture);
@@ -671,7 +709,7 @@ static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
 		}
 		// 自己和外层都到头时，由最里面的回弹。
 		if (!can_move(scroll, movement) && can_outer_move(scroll, gesture)) return false;
-		begin_gesture(scroll, gesture->time);
+		begin_gesture(scroll, gesture->time, gesture->direct);
 		scroll->tracking = true;
 		scroll->tracking_vertical = movement.vertical;
 	}
@@ -683,10 +721,14 @@ static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
 		scroll->event_time = gesture->time; // 惯性的速度从松手时算起
 		add_sample(scroll, gesture->time);
 		if (scroll->target_offset && axis->force == 0) settle(scroll, vertical, rested ? 0 : axis->velocity, gesture->time);
-		else release(scroll, gesture->time);
+		else release(scroll, gesture->time, rested);
 		return true;
 	}
 	bool momentum = phase == SCROLL_PHASE_MOMENTUM || phase == SCROLL_PHASE_MOMENTUM_ENDED;
+	if (momentum && scroll->ignore_momentum && gesture->direct) { // 系统的惯性不能提前结束，自己的可以
+		scroll->tracking = false;
+		return false;
+	}
 	if (!momentum || !scroll->ignore_momentum) {
 		SDL_FPoint local = get_local_delta(view, (SDL_FPoint){gesture->dx, gesture->dy});
 		float delta = vertical ? local.y : local.x;
@@ -697,7 +739,10 @@ static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
 		add_sample(scroll, gesture->time);
 		show_bars(scroll, gesture->time);
 	}
-	if (phase == SCROLL_PHASE_MOMENTUM_ENDED) scroll->tracking = false;
+	if (phase == SCROLL_PHASE_MOMENTUM_ENDED) {
+		release(scroll, gesture->time, true); // 往回甩得不够远
+		scroll->tracking = false;
+	}
 	return true;
 }
 
@@ -772,7 +817,10 @@ static bool has_bar_at(const ScrollView *scroll, bool vertical, SDL_FPoint point
 	float distance = vertical ? view->x + view->width - point.x : view->y + view->height - point.y;
 	float start, length;
 	scroll_view_get_bar(scroll, vertical, &start, &length);
-	return length > 0 && distance <= BAR_LANE;
+	if (view_get_touch_type() == TOUCH_MOUSE) return length > 0 && distance <= BAR_LANE;
+	// 手指只能按住滑块，空白处由下面的内容响应。
+	float along = vertical ? point.y - view->y : point.x - view->x;
+	return length > 0 && distance <= BAR_LANE + DIRECT_BAR_LANE && along >= start && along <= start + length;
 }
 
 // 滚动条显示在子视图上面，由自己响应。
@@ -825,7 +873,7 @@ static bool SDLCALL touch_began(View *view, Touch *touch) {
 	bool vertical = has_bar_at(scroll, true, location);
 	if (!vertical && !has_bar_at(scroll, false, location)) return false;
 	press_bar(scroll, vertical, vertical ? location.y - view->y : location.x - view->x);
-	set_hovered(scroll, vertical ? &scroll->y : &scroll->x, true);
+	set_hovered(scroll, vertical ? &scroll->y : &scroll->x, touch->type == TOUCH_MOUSE);
 	view_set_needs_display(view);
 	return true;
 }
@@ -842,8 +890,15 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
 	scroll->x.dragging = scroll->y.dragging = false;
 	show_bars(scroll, (double)touch->timestamp / SDL_NS_PER_SECOND);
-	hover(view, touch_get_location(touch, view), true);
+	hover(view, touch_get_location(touch, view), touch->type == TOUCH_MOUSE);
 	view_set_needs_display(view);
+}
+
+static bool SDLCALL can_cancel_tracking(View *view, const Touch *touch, bool vertical) {
+	const ScrollView *scroll = TO_VIEW(view, ScrollView);
+	(void)touch;
+	(void)vertical;
+	return !scroll->x.dragging && !scroll->y.dragging;
 }
 
 // MARK: ---拖放时滚动---
@@ -890,7 +945,7 @@ static bool SDLCALL autoscroll(View *view, SDL_FPoint location, double *held, do
 
 const ViewResponder scroll_view_responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
-	.accepts_first_mouse = accepts_first_mouse, .hover = hover, .scroll_wheel = scroll_wheel, .magnify = magnify, .hit_test = hit_test, .autoscroll = autoscroll
+	.can_cancel_tracking = can_cancel_tracking, .accepts_first_mouse = accepts_first_mouse, .hover = hover, .scroll_wheel = scroll_wheel, .magnify = magnify, .hit_test = hit_test, .autoscroll = autoscroll
 };
 
 // MARK: ---淡出---

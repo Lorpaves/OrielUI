@@ -16,6 +16,7 @@ typedef struct ScrollGesture {
 	float x, y;   // 指针位置，窗口坐标
 	float dx, dy; // 滚动的距离，正值表示查看右侧、下方的内容
 	double time;  // 秒，与 SDL_GetTicks 同一时间轴
+	bool direct;  // 由屏幕上的手指产生，见 View/TouchInput.c。内容始终在手指下面，拉过头时阻力较小
 } ScrollGesture;
 
 typedef struct ScrollPreferences {

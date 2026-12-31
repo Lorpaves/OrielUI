@@ -330,6 +330,8 @@ static void test_context_menu_key(void) {
 	view_layout(&root);
 	view_prepare_draw(&root, &renderer);
 	Menu *outer = menu_create(), *rows = menu_create();
+	field.base.responder->menu_for_location(&field.base, (SDL_FPoint){field.base.x, field.base.y}); // 第一次使用时才创建，会换掉下面的
+	view_end_editing(&root);
 	view_set_menu_presenter(record_present);
 	SDL_zero(presented);
 

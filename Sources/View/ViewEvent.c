@@ -8,6 +8,11 @@
 // 以下数值与 SwiftUI 的 onTapGesture 一致，由实测得到。
 #define TAP_DISTANCE 5.0f
 #define TAP_TIME SDL_MS_TO_NS(750)
+// 以下为手指的，从 NSPanGestureRecognizer、NSClickGestureRecognizer 和 NSPressGestureRecognizer 中读取。
+#define FINGER_PAN_DISTANCE 10.0f
+#define FINGER_TAP_DISTANCE 45.0f
+#define FINGER_PRESS_DURATION 0.725f
+#define FINGER_DOUBLE_TAP_TIME SDL_MS_TO_NS(350)
 // 以下从 NSPressGestureRecognizer 中读取。
 #define PRESS_DURATION 0.25f
 #define PRESS_MOVEMENT 5.0f
@@ -35,13 +40,6 @@ bool view_take_needs_display(void) {
 }
 
 // MARK: ---正在进行的事件---
-// 一个方向上的速度，每秒移动多远。
-typedef struct Velocity {
-	float value;
-	Uint64 time; // 上次移动的时间，0 表示还没有
-	bool known;
-} Velocity;
-
 // 从按下到松开。视图销毁时由 view_forget_events 清空，所以指针总是有效。
 static struct {
 	Touch touch;       // touch.view 为响应的视图，没有时为 NULL
@@ -52,7 +50,8 @@ static struct {
 	SDL_FPoint start;  // 按下的位置
 	Uint64 start_time;
 	Velocity x, y;
-	bool moved;        // 不再算点击
+	bool moved;        // 可以开始拖动
+	bool strayed;      // 不再算点击
 	bool panning;
 	View *presser;     // 有长按手势的视图，没有或者已经移动过时为 NULL
 	Uint64 press_time; // 开始计时的时间，0 表示还没有开始
@@ -79,6 +78,7 @@ static const View *window_root; // 正在处理事件的最外层的视图，回
 static View *scrolling_view;    // 正在响应触控板手势的视图，直到惯性结束
 static struct { SDL_WindowID id; View *root; } windows[8]; // 各个窗口最外层的视图
 static SDL_WindowID event_window; // 正在处理的事件属于哪个窗口
+static View *menu_view;           // 即将弹出菜单的视图
 
 void view_guard(View *view) {
 	guarded = view;
@@ -96,6 +96,7 @@ void view_forget_events(View *view) {
 	if (current.touch.view == view) current.touch.view = NULL;
 	if (current.owner == view) current.owner = NULL;
 	if (waiting.view == view) waiting.view = NULL;
+	if (menu_view == view) menu_view = NULL;
 	if (current.presser == view) {
 		current.presser = NULL;
 		current.pressing = false;
@@ -108,6 +109,7 @@ void view_forget_events(View *view) {
 	view_cancel_scroll(view);
 	view_forget_dragging(view);
 	view_forget_tool_tip(view);
+	view_forget_fingers(view);
 	view_forget_window(view);
 	while (view->gestures) view_remove_gesture(view, view->gestures);
 }
@@ -139,7 +141,7 @@ static GestureRecognizer *add_gesture(View *view, GestureType type, void (SDLCAL
 	if (!gesture) return NULL;
 	*gesture = (GestureRecognizer){
 		.type = type, .action = action, .enabled = true, .cancels_touches_in_view = true, .button_mask = SDL_BUTTON_LMASK, .taps_required = 1,
-		.minimum_press_duration = PRESS_DURATION, .allowable_movement = PRESS_MOVEMENT, .view = view
+		.allowable_movement = PRESS_MOVEMENT, .view = view
 	};
 	while (*last) last = &(*last)->next;
 	return *last = gesture;
@@ -193,7 +195,7 @@ static bool has_gesture(const View *view, GestureType type, Uint8 button) {
 }
 
 // 与 NSPanGestureRecognizer 相同，最近的移动影响最大。
-static void track_velocity(Velocity *velocity, float delta, Uint64 time) {
+void view_track_velocity(Velocity *velocity, float delta, Uint64 time) {
 	double passed = velocity->time && time > velocity->time ? (double)(time - velocity->time) / SDL_NS_PER_SECOND : 0;
 	if (passed > VELOCITY_MAX_TIME) {
 		velocity->known = false;
@@ -295,7 +297,7 @@ static void fail_taps(void) {
 static void update_waiting(const View *root, Uint64 now, Uint64 *next) {
 	if (!waiting.view || waiting.held || waiting.root != root) return;
 	if (!waiting.time) waiting.time = now;
-	Uint64 time = waiting.time + system_mouse_get_double_click_interval();
+	Uint64 time = waiting.time + (waiting.touch.type == TOUCH_DIRECT ? FINGER_DOUBLE_TAP_TIME : system_mouse_get_double_click_interval());
 	if (now < time) view_request_update(next, time);
 	else fail_taps();
 }
@@ -329,6 +331,19 @@ static bool open_menu(View *root, SDL_FPoint location) {
 		Menu *menu = get_menu(view, location);
 		if (!menu) continue;
 		show_menu(menu, view, location);
+		return true;
+	}
+	return false;
+}
+
+bool view_open_touch_menu(View *root, SDL_FPoint location) {
+	for (View *view = view_hit_test(root, location); view; view = view->parent) {
+		Menu *menu = get_menu(view, location);
+		if (!menu) continue;
+		menu_view = view;
+		view_abort_touch(); // 系统的菜单关闭之后才返回，所以先取消
+		if (menu_view) show_menu(menu, view, location);
+		menu_view = NULL;
 		return true;
 	}
 	return false;
@@ -377,12 +392,44 @@ static void end_touch(bool cancelled) {
 	if (method) method(view, &touch);
 }
 
-static void cancel_touch(void) {
+void view_abort_touch(void) {
 	if (!current.active) return;
 	if (current.pressing && current.presser) recognize(current.presser, GESTURE_PRESS, GESTURE_CANCELLED, current.touch.location, (SDL_FPoint){0});
 	else if (current.panning && current.owner) recognize(current.owner, GESTURE_PAN, GESTURE_CANCELLED, current.touch.location, (SDL_FPoint){0});
 	end_touch(true);
 	if (waiting.held) fail_taps();
+}
+
+TouchType view_get_touch_type(void) {
+	return current.active ? current.touch.type : TOUCH_MOUSE;
+}
+
+bool view_touch_is_recognized(void) {
+	return current.active && (current.panning || current.pressing);
+}
+
+bool view_touch_has_press(void) {
+	return current.active && current.presser;
+}
+
+bool view_touch_keeps_tracking(bool vertical, Uint64 time) {
+	Touch touch = current.touch;
+	if (!current.active || !touch.view || !touch.view->responder->can_cancel_tracking) return false;
+	touch.timestamp = time; // 从按下到现在可能一直没有移动
+	return !touch.view->responder->can_cancel_tracking(touch.view, &touch, vertical);
+}
+
+const View *view_find_scroll_barrier(bool vertical, Uint64 time) {
+	if (view_touch_keeps_tracking(vertical, time)) return current.touch.view;
+	bool pans = current.active && current.owner && has_gesture(current.owner, GESTURE_PAN, current.touch.button);
+	return pans ? current.owner : NULL; // 里面的内容仍然可以滚动
+}
+
+const View *view_find_pinch_barrier(void) {
+	for (int i = 0; i < 2; i++) {
+		if (touchpad[i].view) return touchpad[i].responds ? touchpad[i].view->parent : touchpad[i].view;
+	}
+	return NULL;
 }
 
 typedef bool (SDLCALL *TouchBegan)(View *view, Touch *touch);
@@ -424,15 +471,15 @@ static bool is_captured(void) {
 	return current.active && (current.touch.view || current.owner || current.presser);
 }
 
-static void begin_touch(View *root, const Touch *touch) {
-	cancel_touch(); // 上一次没有收到松开
+void view_begin_touch(View *root, const Touch *touch) {
+	view_abort_touch(); // 上一次没有收到松开
 	if (touch->tap_count <= 1 || touch->button != waiting.touch.button) fail_taps();
 	if (!window_root) return; // 回调中已经销毁
 	current.touch = *touch;
 	current.root = root;
 	current.window = event_window;
 	current.active = true;
-	current.moved = current.panning = current.pressing = false;
+	current.moved = current.strayed = current.panning = current.pressing = false;
 	current.owner = current.presser = NULL;
 	current.press_time = 0;
 	current.start = touch->location;
@@ -445,7 +492,7 @@ static void begin_touch(View *root, const Touch *touch) {
 
 // 响应的视图已经从窗口中移除时结束，返回是否还在进行。
 static bool check_touch(void) {
-	if (current.active && ((current.touch.view && !is_inside(current.touch.view, current.root)) || (current.owner && !is_inside(current.owner, current.root)) || (current.presser && !is_inside(current.presser, current.root)))) cancel_touch();
+	if (current.active && ((current.touch.view && !is_inside(current.touch.view, current.root)) || (current.owner && !is_inside(current.owner, current.root)) || (current.presser && !is_inside(current.presser, current.root)))) view_abort_touch();
 	return current.active;
 }
 
@@ -530,20 +577,32 @@ static SDL_FPoint get_translation(void) {
 	return (SDL_FPoint){current.touch.location.x - current.start.x, current.touch.location.y - current.start.y};
 }
 
+// 鼠标松开时再计算一次，手指离开时不计算，与 NSPanGestureRecognizer 相同。
+static void update_velocity(SDL_FPoint moved, Uint64 time) {
+	bool lifted = current.touch.type == TOUCH_DIRECT && moved.x == 0 && moved.y == 0;
+	if (lifted && time <= current.x.time + FINGER_REST_TIME) return;
+	if (lifted) current.x = current.y = (Velocity){0};
+	view_track_velocity(&current.x, moved.x, time);
+	view_track_velocity(&current.y, moved.y, time);
+}
+
 static void update_touch(SDL_FPoint location, Uint64 time) {
-	track_velocity(&current.x, location.x - current.touch.location.x, time);
-	track_velocity(&current.y, location.y - current.touch.location.y, time);
+	update_velocity((SDL_FPoint){location.x - current.touch.location.x, location.y - current.touch.location.y}, time);
 	current.touch.previous_location = current.touch.location;
 	current.touch.location = location;
 	current.touch.timestamp = time;
 	SDL_FPoint moved = get_translation();
-	current.moved |= SDL_fabsf(moved.x) >= TAP_DISTANCE || SDL_fabsf(moved.y) >= TAP_DISTANCE;
+	float distance = SDL_max(SDL_fabsf(moved.x), SDL_fabsf(moved.y));
+	bool direct = current.touch.type == TOUCH_DIRECT;
+	current.moved |= distance >= (direct ? FINGER_PAN_DISTANCE : TAP_DISTANCE);
+	current.strayed |= distance >= (direct ? FINGER_TAP_DISTANCE : TAP_DISTANCE);
+	if (direct && current.strayed) current.touch.tap_count = 0;
 }
 
-static void move_touch(SDL_FPoint location, Uint64 time) {
+void view_move_touch(SDL_FPoint location, Uint64 time) {
 	if (!check_touch()) return;
 	update_touch(location, time);
-	if (current.moved && waiting.held) fail_taps(); // 第二次是拖动
+	if (current.strayed && waiting.held) fail_taps(); // 第二次是拖动
 	View *view = current.touch.view;
 	if (view && view->responder->touch_moved) view->responder->touch_moved(view, &current.touch);
 	if (current.pressing) {
@@ -559,11 +618,11 @@ static void move_touch(SDL_FPoint location, Uint64 time) {
 	if (current.panning) recognize(current.owner, GESTURE_PAN, state, location, get_translation());
 }
 
-static void finish_touch(SDL_FPoint location, Uint64 time) {
+void view_finish_touch(SDL_FPoint location, Uint64 time) {
 	if (!check_touch()) return;
 	update_touch(location, time);
 	View *owner = current.owner;
-	bool tapped = owner && !current.pressing && !current.panning && !current.moved && time <= current.start_time + TAP_TIME;
+	bool tapped = owner && !current.pressing && !current.panning && !current.strayed && time <= current.start_time + TAP_TIME;
 	if (tapped) {
 		if (recognize(owner, GESTURE_TAP, GESTURE_ENDED, location, (SDL_FPoint){0})) wait_for_taps(owner);
 	} else if (current.pressing) {
@@ -583,7 +642,8 @@ static void update_press(const View *root, Uint64 now, Uint64 *next) {
 	const GestureRecognizer *press = find_gesture(current.presser, GESTURE_PRESS, current.touch.button);
 	if (!press) return; // 按住时关闭了手势
 	if (!current.press_time) current.press_time = now;
-	Uint64 time = current.press_time + (Uint64)(SDL_max(press->minimum_press_duration, 0) * (float)SDL_NS_PER_SECOND);
+	float standard = current.touch.type == TOUCH_DIRECT ? FINGER_PRESS_DURATION : PRESS_DURATION;
+	Uint64 time = current.press_time + (Uint64)((press->minimum_press_duration > 0 ? press->minimum_press_duration : standard) * (float)SDL_NS_PER_SECOND);
 	if (now < time) {
 		view_request_update(next, time);
 		return;
@@ -717,7 +777,8 @@ static void move_hover(View *root) {
 // MARK: ---指针的形状---
 // 由最里面设置了形状的视图决定。按住时为响应的视图。
 static SDL_SystemCursor find_cursor(View *root) {
-	View *view = current.active && current.touch.view ? current.touch.view : view_hit_test(root, pointer.location);
+	bool held = current.active && current.touch.type == TOUCH_MOUSE && current.touch.view;
+	View *view = held ? current.touch.view : view_hit_test(root, pointer.location);
 	SDL_SystemCursor shape = SDL_SYSTEM_CURSOR_DEFAULT;
 	for (; view && !shape; view = view->parent) {
 		bool custom = view->responder && view->responder->cursor_for_location;
@@ -772,6 +833,16 @@ void view_refresh_window(SDL_Window *window) {
 }
 
 // MARK: ---滚动---
+bool view_is_scrolled_at(View *root, SDL_FPoint location) {
+	return scrolling_view && is_inside(view_hit_test(root, location), scrolling_view);
+}
+
+bool view_can_magnify_scrolled(View *root, SDL_FPoint location) {
+	View *view = view_hit_test(root, location);
+	while (view && view != scrolling_view && !has_gesture(view, GESTURE_MAGNIFICATION, 0)) view = view->parent;
+	return view && view == scrolling_view && view->responder && view->responder->magnify;
+}
+
 void view_cancel_scroll(View *view) {
 	if (scrolling_view == view) scrolling_view = NULL;
 }
@@ -783,6 +854,10 @@ static bool send_gesture(View *view, const ScrollGesture *gesture) {
 }
 
 bool view_send_scroll(View *root, const ScrollGesture *gesture) {
+	return view_send_scroll_until(root, gesture, NULL);
+}
+
+bool view_send_scroll_until(View *root, const ScrollGesture *gesture, const View *barrier) {
 	ScrollPhase phase = gesture->phase;
 	bool moved = gesture->dx != 0 || gesture->dy != 0, wheel = phase == SCROLL_PHASE_WHEEL;
 	if (wheel && !moved) return false;
@@ -801,7 +876,7 @@ bool view_send_scroll(View *root, const ScrollGesture *gesture) {
 	if (!wheel && phase != SCROLL_PHASE_BEGAN && phase != SCROLL_PHASE_CHANGED) return false;
 
 	// 与 NSView 相同，从指针下面的视图开始，不处理时交给外层。
-	for (View *view = view_hit_test(root, (SDL_FPoint){gesture->x, gesture->y}); view; view = view->parent) {
+	for (View *view = view_hit_test(root, (SDL_FPoint){gesture->x, gesture->y}); view && view != barrier; view = view->parent) {
 		if (send_gesture(view, gesture)) {
 			// 只是把手指放上时还不知道方向，开始移动后再决定由谁响应。
 			if (!wheel && moved && view_is_guarded()) scrolling_view = view;
@@ -814,12 +889,22 @@ bool view_send_scroll(View *root, const ScrollGesture *gesture) {
 }
 
 // MARK: ---分发---
-bool view_send_to_monitors(View *root, MonitoredEvent event) {
+static bool send_to_monitors(View *root, MonitoredEvent event, SDL_FPoint location) {
 	// 菜单打开和拖放时的事件由它们处理，与 AppKit 的跟踪循环相同。
 	if (!event_has_monitor((Uint32)event.type) || view_find_modal(root) || view_is_dragging()) return true;
 	event.root = root;
-	event.location = pointer.location;
+	event.location = location;
 	return event_send_to_monitors(&event) && window_root; // 回调中可能已经销毁
+}
+
+bool view_send_to_monitors(View *root, MonitoredEvent event) {
+	return send_to_monitors(root, event, pointer.location);
+}
+
+bool view_monitor_touch(View *root, const Touch *touch, EventMask type) {
+	return send_to_monitors(root, (MonitoredEvent){
+		.type = type, .touch_type = touch->type, .button = touch->button, .click_count = touch->tap_count, .modifiers = touch->modifiers, .timestamp = touch->timestamp
+	}, touch->location);
 }
 
 static bool monitor_button(View *root, const Touch *touch, bool pressed) {
@@ -828,9 +913,7 @@ static bool monitor_button(View *root, const Touch *touch, bool pressed) {
 		{EVENT_MASK_OTHER_MOUSE_UP, EVENT_MASK_OTHER_MOUSE_DOWN}
 	};
 	int index = touch->button == SDL_BUTTON_LEFT ? 0 : touch->button == SDL_BUTTON_RIGHT ? 1 : 2;
-	return view_send_to_monitors(root, (MonitoredEvent){
-		.type = types[index][pressed], .button = touch->button, .click_count = touch->tap_count, .modifiers = touch->modifiers, .timestamp = touch->timestamp
-	});
+	return view_monitor_touch(root, touch, types[index][pressed]);
 }
 
 static bool monitor_motion(View *root, SDL_MouseButtonFlags held, Uint64 time) {
@@ -864,14 +947,15 @@ static void handle_motion(View *root, SDL_FPoint location, SDL_MouseButtonFlags 
 	pointer.root = root;
 	pointer.location = location;
 	if (location.x > OUTSIDE && !monitor_motion(root, flags, time)) return;
+	if (view_has_fingers()) return; // 手指按着时不响应鼠标
 	pointer.held = held;
 	if (view_is_dragging()) {
 		if (held) view_move_dragging(location);
 		else view_end_dragging(true); // 没有收到松开
 	} else if (held) {
-		move_touch(location, time);
+		view_move_touch(location, time);
 	} else {
-		cancel_touch(); // 没有收到松开
+		view_abort_touch(); // 没有收到松开
 		move_hover(root);
 	}
 	if (window_root) update_cursor(root);
@@ -891,7 +975,7 @@ static void press_button(View *root, const Touch *touch) {
 	if (touch->button == SDL_BUTTON_LEFT && touch->modifiers & SDL_KMOD_CTRL && !view_find_modal(root) && open_menu(root, touch->location)) return;
 #endif
 	pointer.held = touch->button == SDL_BUTTON_LEFT;
-	begin_touch(root, touch);
+	view_begin_touch(root, touch);
 	if (touch->button == SDL_BUTTON_LEFT) return;
 	pointer.held = is_captured();
 	if (!pointer.held) current.active = false; // 没有视图响应，指针移动时仍然是悬停
@@ -905,6 +989,10 @@ static void handle_button(View *root, const SDL_MouseButtonEvent *button, SDL_FP
 	};
 	pointer.root = root;
 	pointer.location = location;
+	if (view_has_fingers()) {
+		monitor_button(root, &touch, pressed);
+		return;
+	}
 	if (view_is_dragging()) {
 		if (button->button != SDL_BUTTON_LEFT || pressed) return;
 		pointer.held = false;
@@ -925,7 +1013,7 @@ static void handle_button(View *root, const SDL_MouseButtonEvent *button, SDL_FP
 	}
 	bool responding = current.active && current.touch.button == touch.button;
 	if (touch.button == SDL_BUTTON_LEFT || responding) pointer.held = false;
-	if (responding) finish_touch(location, touch.timestamp); // 之后不能再使用 root，回调中可能已经销毁
+	if (responding) view_finish_touch(location, touch.timestamp); // 之后不能再使用 root，回调中可能已经销毁
 	else if (touch.button == SDL_BUTTON_RIGHT && !opens_menu_when_pressed(root)) open_menu(root, location);
 }
 
@@ -936,6 +1024,23 @@ static bool handle_dragging_key(View *root, const SDL_Event *event) {
 	else view_move_dragging(pointer.location);
 	if (window_root) update_cursor(root);
 	return true;
+}
+
+// 触控板的手指由系统转换成了手势，触控笔由 SDL 转换成了鼠标，都不是触屏。
+static bool is_touch_screen(SDL_TouchID device) {
+	SDL_TouchDeviceType type = SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetTouchDeviceType(device) : SDL_TOUCH_DEVICE_INVALID; // 没有初始化时 SDL 会崩溃
+	return device != SDL_MOUSE_TOUCHID && device != SDL_PEN_TOUCHID && type != SDL_TOUCH_DEVICE_INDIRECT_ABSOLUTE && type != SDL_TOUCH_DEVICE_INDIRECT_RELATIVE;
+}
+
+static bool handle_finger(View *root, SDL_Window *window, const SDL_TouchFingerEvent *finger) {
+	SDL_TouchFingerEvent event = *finger;
+	event.timestamp = get_event_time(finger->timestamp);
+	int width = 0, height = 0;
+	float unit = view_get_window_unit(window);
+	if (!is_touch_screen(finger->touchID)) return false;
+	bool known = window && SDL_GetWindowSize(window, &width, &height);
+	SDL_FPoint size = known ? (SDL_FPoint){(float)width / unit, (float)height / unit} : (SDL_FPoint){root->width, root->height};
+	return view_send_finger(root, &event, (SDL_FPoint){finger->x * size.x, finger->y * size.y});
 }
 
 static bool handle_event(View *root, const SDL_Event *event) {
@@ -965,20 +1070,27 @@ static bool handle_event(View *root, const SDL_Event *event) {
 		case SDL_EVENT_KEY_UP: view_send_key(root, &event->key); break;
 		case SDL_EVENT_TEXT_INPUT: view_send_text(root, event->text.text); break;
 		case SDL_EVENT_TEXT_EDITING: view_send_marked_text(root, event->edit.text, event->edit.start, event->edit.length); break;
+		case SDL_EVENT_FINGER_DOWN:
+		case SDL_EVENT_FINGER_MOTION:
+		case SDL_EVENT_FINGER_UP:
+		case SDL_EVENT_FINGER_CANCELED: return handle_finger(root, window, &event->tfinger);
 		case SDL_EVENT_MOUSE_MOTION:
+			if (event->motion.which == SDL_TOUCH_MOUSEID) break; // SDL 由手指转换来的，手指由 TouchInput.c 处理
 			handle_motion(root, (SDL_FPoint){event->motion.x / unit, event->motion.y / unit}, event->motion.state, get_event_time(event->motion.timestamp));
 			break;
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
 		case SDL_EVENT_MOUSE_BUTTON_UP:
+			if (event->button.which == SDL_TOUCH_MOUSEID) break;
 			handle_button(root, &event->button, (SDL_FPoint){event->button.x / unit, event->button.y / unit});
 			break;
 		case SDL_EVENT_WINDOW_MOUSE_LEAVE: // 取消悬停。按住时仍由原来的视图响应
-			if (!(SDL_GetMouseState(NULL, NULL) & get_held_mask())) handle_motion(root, (SDL_FPoint){OUTSIDE, OUTSIDE}, 0, SDL_GetTicksNS());
+			if (!view_has_fingers() && !(SDL_GetMouseState(NULL, NULL) & get_held_mask())) handle_motion(root, (SDL_FPoint){OUTSIDE, OUTSIDE}, 0, SDL_GetTicksNS());
 			break;
 		case SDL_EVENT_WINDOW_RESIZED:
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
 				view_end_dragging(true);
+				view_cancel_fingers();
 				cursor_set_hidden_until_mouse_moves(false);
 			}
 			if (present_menu && view_find_modal(root)) {

@@ -29,6 +29,7 @@
 #include "test_shortcut.h"
 #include "test_system_menu.h"
 #include "test_tool_tip.h"
+#include "test_touch_screen.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -223,5 +224,12 @@ void test(){
 	test_event_monitor();
 	test_context_menu_key();
 	test_custom_cursor();
+	test_finger_tap();
+	test_finger_scroll();
+	test_finger_bounce();
+	test_finger_priority();
+	test_finger_menu();
+	test_finger_pinch();
+	test_finger_controls();
 	test_color_capacity();
 }

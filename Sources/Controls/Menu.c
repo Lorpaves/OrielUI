@@ -712,6 +712,15 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 	if (accepts && row >= 0 && choose(window, level, row)) finish();
 }
 
+// 手指开始滚动菜单。
+static void SDLCALL touch_cancelled(View *view, Touch *touch) {
+	MenuWindow *window = TO_VIEW(view, MenuWindow);
+	if (window != current) return;
+	window->pressed = false;
+	select_row(window, window->depth - 1, -1, touch->timestamp);
+	view_set_needs_display(view);
+}
+
 // MARK: ---Key---
 // 滚动最短的距离，让这一行不被箭头挡住。
 static void reveal_row(MenuPanel *panel, int row) {
@@ -783,7 +792,7 @@ static bool SDLCALL press_began(View *view, const KeyPress *press) {
 }
 
 static const ViewResponder window_responder = {
-	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .hover = hover, .press_began = press_began
+	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_cancelled, .hover = hover, .press_began = press_began
 };
 
 // MARK: ---Update---

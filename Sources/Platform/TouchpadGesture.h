@@ -1,7 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 
-// 触控板上两指缩放、旋转，以及轻点两下。滚动见 ScrollGesture.h。
+// 触控板或触屏上两指缩放、旋转，以及触控板上轻点两下。滚动见 ScrollGesture.h。触屏的由 View/TouchInput.c 产生。
 typedef enum TouchpadGestureType {
 	TOUCHPAD_MAGNIFY,
 	TOUCHPAD_ROTATE,
@@ -19,7 +19,7 @@ typedef enum TouchpadPhase {
 typedef struct TouchpadGesture {
 	TouchpadGestureType type;
 	TouchpadPhase phase;
-	float x, y;   // 指针的位置，窗口坐标
+	float x, y;   // 指针的位置，触屏为两指的中间，窗口坐标
 	float change; // 与上一次相比：缩放时现在的倍数应该乘以 1 + change，旋转为多少度，顺时针为正
 	float total;  // 开始以来的总和
 } TouchpadGesture;

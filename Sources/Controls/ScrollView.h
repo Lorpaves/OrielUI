@@ -22,6 +22,7 @@ typedef struct ScrollAxis {
 	// 松手后滑到 target_offset 返回的位置，从松手时的速度开始减速。glide_rate 为 0 时没有。
 	double glide_time, glide_rest, glide_push, glide_rate;
 	double start; // 这次滚动开始时的位置
+	bool direct;  // 这次滚动由屏幕上的手指产生
 
 	// 滚动条。
 	bool hovered, dragging;
@@ -62,7 +63,7 @@ struct ScrollView {
 	// 没有设置时按系统的惯性滚动。鼠标滚轮在停止转动后调用。放大之后，这些距离仍然使用内容的坐标。
 	double (SDLCALL *target_offset)(ScrollView *scroll, bool vertical, double start, double target, float velocity);
 
-	// 触控板两指缩放内容，轻点两下在 1 倍和 1.5 倍之间切换，与 NSScrollView 的同名属性相同。默认关闭。
+	// 触控板或触屏两指缩放内容，触控板轻点两下在 1 倍和 1.5 倍之间切换，与 NSScrollView 的同名属性相同。默认关闭。
 	// 只改变显示的大小，不重新布局。放大之后，即使没有开启那个方向的滚动，也可以滚动查看。
 	// TableView 和 GridView 不支持。不要用在最外层的视图上，否则菜单也会跟着放大。
 	bool allows_magnification;

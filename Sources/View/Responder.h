@@ -27,12 +27,23 @@ typedef struct TouchpadGesture TouchpadGesture;
 typedef struct DraggingDestination DraggingDestination;
 
 // MARK: ---触摸---
+typedef enum TouchType {
+	TOUCH_MOUSE,
+	TOUCH_DIRECT // 屏幕上的手指，与 NSTouchTypeDirect 相同
+} TouchType;
+
 // 从按下到松开的过程，与 UITouch 相同，包括鼠标和触屏。同时只有一个，按住一个键时不响应其他键。鼠标没有按下时的移动见 hover。
+//
+// 手指和鼠标左键使用同样的方法，不同的是：
+//	1. 移动 10 之后，能滚动的内容开始滚动，view 改为收到 touch_cancelled，见 can_cancel_tracking。
+//	2. 按住 0.725 秒不动，或者两指轻点，等于点右键。
+//	3. 没有悬停，也不改变指针的形状和悬停提示。
 typedef struct Touch {
+	TouchType type;
 	View *view;             // 响应它的视图
 	SDL_FPoint location;    // 窗口中的位置，用 touch_get_location 换算到视图中
 	SDL_FPoint previous_location;
-	int tap_count;          // 在同一位置连续按下的次数，双击时为 2
+	int tap_count;          // 在同一位置连续按下的次数，双击时为 2。手指移动超过 45 之后为 0，松开时不算点击，与 clickCount 相同
 	Uint8 button;           // 按下的键，如 SDL_BUTTON_LEFT。其他键见 right_touch_began 和 other_touch_began
 	SDL_Keymod modifiers;
 	Uint64 timestamp;       // 纳秒
@@ -78,7 +89,10 @@ typedef struct ViewResponder {
 	bool (SDLCALL *touch_began)(View *view, Touch *touch);
 	void (SDLCALL *touch_moved)(View *view, Touch *touch); // 移到视图以外时也会收到
 	void (SDLCALL *touch_ended)(View *view, Touch *touch);
-	void (SDLCALL *touch_cancelled)(View *view, Touch *touch); // 被手势接管，或者 view 从窗口中移除
+	void (SDLCALL *touch_cancelled)(View *view, Touch *touch); // 被手势或触屏的滚动接管，或者 view 从窗口中移除
+	// 手指在 view 上移动时，外层能否改为滚动，与 NSControl 的 _canCancelTrackingOnAxis: 相同。没有设置时总是可以，与按钮相同。
+	// 需要拖动的控件返回 false，如横向的滑块：return vertical;  touch 的 timestamp 为现在的时间。
+	bool (SDLCALL *can_cancel_tracking)(View *view, const Touch *touch, bool vertical);
 
 	// 鼠标的右键，以及中键和侧键（SDL_BUTTON_X1 为后退，SDL_BUTTON_X2 为前进），与 rightMouseDown: 和 otherMouseDown: 相同。
 	// 返回 true 时由 view 响应，之后同样收到 touch_moved、touch_ended 或 touch_cancelled，用 touch 的 button 区分。
@@ -95,12 +109,12 @@ typedef struct ViewResponder {
 	void (SDLCALL *hover)(View *view, SDL_FPoint location, bool inside);
 	SDL_SystemCursor (SDLCALL *cursor_for_location)(View *view, SDL_FPoint location); // 指针的形状，没有设置时使用 view 的 cursor
 
-	// 滚轮和触控板，与 scrollWheel: 相同，从指针下面的视图开始，有滚动的内容时返回 true。gesture 见 Platform/ScrollGesture.h。
+	// 滚轮、触控板和触屏上的手指，与 scrollWheel: 相同，从指针下面的视图开始，有滚动的内容时返回 true。gesture 见 Platform/ScrollGesture.h。
 	// 触控板的手势由第一个响应移动的视图一直响应到惯性结束。之后开始新的手势时，先发送 SCROLL_PHASE_CANCELLED，
 	// 返回 true 时仍由它响应，返回 false 时重新从指针下面的视图开始。
 	bool (SDLCALL *scroll_wheel)(View *view, const ScrollGesture *gesture);
 
-	// 触控板上两指缩放，以及轻点两下，与 magnifyWithEvent: 和 smartMagnifyWithEvent: 相同。gesture 见 Platform/TouchpadGesture.h。
+	// 触控板或触屏上两指缩放，以及触控板上轻点两下，与 magnifyWithEvent: 和 smartMagnifyWithEvent: 相同。gesture 见 Platform/TouchpadGesture.h。
 	// 从指针下面的视图开始，有缩放手势的视图优先。返回 true 时由它响应，缩放时一直响应到结束，之后的返回值没有作用。
 	bool (SDLCALL *magnify)(View *view, const TouchpadGesture *gesture);
 
@@ -152,6 +166,9 @@ typedef struct ViewResponder {
 	bool (SDLCALL *autoscroll)(View *view, SDL_FPoint location, double *held, double steps);
 } ViewResponder;
 
+// 正在处理的按下来自鼠标还是手指，用于 hit_test 等没有 Touch 的方法。
+TouchType view_get_touch_type(void);
+
 // 从 view 开始向外，由第一个有菜单的视图在选中的内容旁边弹出，与 showContextMenuForSelection: 相同。都没有时返回 false。
 bool view_show_context_menu_for_selection(View *view);
 
@@ -166,11 +183,11 @@ void view_set_needs_display(View *view);
 
 // MARK: ---手势---
 typedef enum GestureType {
-	GESTURE_TAP,  // 点击。移动 5 或按住超过 0.75 秒不算，与 SwiftUI 的 onTapGesture 相同
-	GESTURE_PAN,  // 按住拖动
+	GESTURE_TAP,  // 点击。移动 5 或按住超过 0.75 秒不算，与 SwiftUI 的 onTapGesture 相同。手指为移动 45，与 NSClickGestureRecognizer 相同
+	GESTURE_PAN,  // 按住拖动，手指移动 10 之后开始
 	GESTURE_PRESS, // 长按，与 NSPressGestureRecognizer 相同：按住达到时间时开始，之后可以移动，松开时结束。按住期间不需要移动
-	GESTURE_MAGNIFICATION, // 触控板上两指缩放，与 NSMagnificationGestureRecognizer 相同
-	GESTURE_ROTATION, // 触控板上两指旋转，与 NSRotationGestureRecognizer 相同，可以与缩放同时进行
+	GESTURE_MAGNIFICATION, // 触控板或触屏上两指缩放，与 NSMagnificationGestureRecognizer 相同
+	GESTURE_ROTATION, // 触控板或触屏上两指旋转，与 NSRotationGestureRecognizer 相同，可以与缩放同时进行
 	GESTURE_HOVER // 鼠标悬停。滚动、布局或动画让视图移到指针下面时也算进入，拖动和菜单打开时不变
 } GestureType;
 
@@ -194,12 +211,12 @@ struct GestureRecognizer {
 	Uint32 button_mask;           // 点击、拖动和长按响应鼠标的哪些键，如 SDL_BUTTON_MMASK，可以组合。默认为左键 SDL_BUTTON_LMASK
 	int taps_required;            // 需要连续点击几次，默认为 1
 	// 同一个视图的两个点击手势，gesture 是否要等 other 失败才响应，与 gestureRecognizer:shouldRequireFailureOfGestureRecognizer: 相同。
-	// 没有设置时，双击会先触发一次单击。返回 true 时单击要等到系统的双击时间过去，所以会慢一些：
+	// 没有设置时，双击会先触发一次单击。返回 true 时单击要等到系统的双击时间过去，所以会慢一些，手指为 0.35 秒：
 	//
 	//	static bool SDLCALL wait_for_double(GestureRecognizer *gesture, GestureRecognizer *other) { return other->taps_required == 2; }
 	//	single->should_require_failure_of = wait_for_double;
 	bool (SDLCALL *should_require_failure_of)(GestureRecognizer *gesture, GestureRecognizer *other);
-	float minimum_press_duration; // 长按需要多少秒，默认 0.25，与 AppKit 相同
+	float minimum_press_duration; // 长按需要多少秒。默认为 0，鼠标需要 0.25，手指需要 0.725，与 AppKit 相同
 	float allowable_movement;     // 长按开始之前最多移动多远，默认 5
 
 	// 以下在 action 中读取。
@@ -221,7 +238,7 @@ struct GestureRecognizer {
 GestureRecognizer *view_add_tap_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 GestureRecognizer *view_add_pan_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 GestureRecognizer *view_add_press_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
-// 只有触控板。Linux 需要 Wayland，没有旋转；Windows 都没有。
+// 触控板：Linux 需要 Wayland，没有旋转；Windows 都没有。触屏：Linux 和 Windows 都有。
 GestureRecognizer *view_add_magnification_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 GestureRecognizer *view_add_rotation_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
 GestureRecognizer *view_add_hover_gesture(View *view, void (SDLCALL *action)(GestureRecognizer *gesture));
