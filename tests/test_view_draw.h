@@ -1444,9 +1444,9 @@ static void test_text_field_keys(void) {
 	send_key(root, SDLK_BACKSPACE, TEST_WORD, false);
 	assert(SDL_strcmp(field.text, "Hello, ig-world foo.bar it's 3.14") == 0 && field.caret == 7);
 
-	// 回车：设置了 on_submit 时提交并全选，否则留给默认按钮。
+	// 回车之后全选，设置了 on_submit 时先提交，其他情况见 test_text_field_return。
 	submit_count = 0;
-	assert(!send_key(root, SDLK_RETURN, 0, false));
+	assert(send_key(root, SDLK_RETURN, 0, false) && field.anchor == 0 && field.caret == field.length && submit_count == 0);
 	field.on_submit = count_submit;
 	assert(send_key(root, SDLK_RETURN, 0, false) && submit_count == 1 && field.anchor == 0 && field.caret == field.length);
 

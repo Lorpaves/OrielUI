@@ -61,7 +61,9 @@ static View *get_popup_view(void) {
 static View *get_main_view(void) {
 	View *root = view_get_root(SDL_GetKeyboardFocus());
 	SDL_Window **windows = root ? NULL : SDL_GetWindows(NULL);
-	for (int i = 0; windows && windows[i] && !root; i++) root = view_get_root(windows[i]);
+	for (int i = 0; windows && windows[i] && !root; i++) {
+		if (!(SDL_GetWindowFlags(windows[i]) & SDL_WINDOW_HIDDEN)) root = view_get_root(windows[i]);
+	}
 	SDL_free(windows);
 	View *responder = view_get_first_responder(root);
 	return responder ? responder : root;
@@ -90,12 +92,6 @@ static void close_popup(void) {
 	push_event(MENU_EVENT_CLOSE);
 }
 
-static void tick(void) {
-	SDL_Window **windows = SDL_GetWindows(NULL);
-	for (int i = 0; windows && windows[i]; i++) view_refresh_window(windows[i]);
-	SDL_free(windows);
-}
-
 static void finish_popup(void) {
 	if (!popped.menu || !popped.menu->is_open) return;
 	popped.menu->is_open = false;
@@ -121,7 +117,7 @@ static bool SDLCALL perform_key_equivalent(View *view, const KeyPress *press) {
 
 static const SystemMenuSource *get_source(void) {
 	static const SystemMenuSource source = {
-		.update = update, .get_item = get_item, .choose = choose, .begin_tracking = menu_cancel_tracking, .tick = tick, .close = close_popup
+		.update = update, .get_item = get_item, .choose = choose, .begin_tracking = menu_cancel_tracking, .tick = view_refresh_windows, .close = close_popup
 	};
 	if (!event_type) event_type = SDL_RegisterEvents(1);
 	view_set_main_menu_handler(perform_key_equivalent, handle_event);

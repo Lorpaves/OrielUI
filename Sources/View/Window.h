@@ -1,0 +1,96 @@
+#pragma once
+#include "Graphics/Renderer.h"
+#include "View.h"
+
+// 窗口，用法与 NSWindow 相同，可以同时打开任意多个：
+//
+//	static void SDLCALL open_settings(MenuItem *item) {
+//		Window *window = window_create("设置", 400, 300, WINDOW_STYLE_TITLED);
+//		view_add_subview(window->content_view, &form->base);
+//		window_make_key_and_order_front(window);
+//	}
+//
+// 事件、布局、更新和绘制由 application_run 处理，见 Application.h。
+// 改变视图之后与单个窗口时相同：影响大小时调用 view_set_needs_layout，其他时候调用 view_set_needs_display。
+// 所有窗口共用显卡和着色器，字形和图片各自一份。
+typedef struct Window Window;
+
+// 与 NSWindowStyleMask 相同，可以组合。
+typedef Uint32 WindowStyle;
+enum {
+	WINDOW_STYLE_BORDERLESS = 0,
+	WINDOW_STYLE_TITLED = 1,     // 有标题栏，包括关闭和最小化的按钮
+	WINDOW_STYLE_RESIZABLE = 8,
+	WINDOW_STYLE_UTILITY = 16    // 工具面板，标题栏较小，不出现在任务栏中
+};
+
+// 都可以省略。里面可以打开、关闭窗口，包括关闭自己。
+typedef struct WindowDelegate {
+	bool (SDLCALL *should_close)(Window *window); // 点击关闭按钮，或者选择“关闭”时，返回 false 则不关闭，如先询问是否保存
+	void (SDLCALL *will_close)(Window *window);   // 即将关闭，内容还没有销毁
+	void (SDLCALL *did_resize)(Window *window);   // content_view 已经是新的大小，还没有重新布局
+	void (SDLCALL *did_move)(Window *window);
+	void (SDLCALL *did_become_key)(Window *window); // 开始接收键盘
+	void (SDLCALL *did_resign_key)(Window *window);
+	void (SDLCALL *did_miniaturize)(Window *window);
+	void (SDLCALL *did_deminiaturize)(Window *window);
+	// 在交给视图之前处理 SDL 的事件，与重写 sendEvent: 相同。返回 true 时不再处理。
+	bool (SDLCALL *handle_event)(Window *window, const SDL_Event *event);
+} WindowDelegate;
+
+struct Window {
+	SDL_Window *handle; // 需要 SDL 的其他功能时使用，如 SDL_SetWindowIcon
+	Renderer *renderer;
+	View *content_view; // 总是与窗口一样大。背景默认为系统窗口的颜色，换成自己的用 window_set_content_view
+	const WindowDelegate *delegate; // 借用，可以为 NULL
+	void *userdata;
+	bool released_when_closed; // 关闭之后销毁，默认开启，与 isReleasedWhenClosed 相同。关闭后只是隐藏，可以再次显示
+
+	// 以下由 Window.c 管理。
+	bool closing;      // 正在调用 will_close
+	bool closed;       // 已经关闭，回到主循环之后销毁
+	bool needs_redraw; // 内容没有变化，但是需要再画一次，如窗口重新出现
+	bool failed;       // 上一次没有画出来，稍后再试
+	GestureRecognizer *blank_click; // content_view 上的手势，见 window_set_ends_editing_on_click
+	struct Window *next;
+};
+
+// 大小为内容的，逻辑单位，不包括标题栏。创建后还没有显示。第一个窗口居中，之后的与系统相同，依次错开一些。
+// 需要先 SDL_Init(SDL_INIT_VIDEO)，在 application_run 中已经完成。失败时返回 NULL。
+Window *window_create(const char *title, float width, float height, WindowStyle style);
+// 关闭窗口，与 close 相同，不询问 should_close。调用 will_close，之后不能再使用 window，除非关闭了 released_when_closed。
+void window_close(Window *window);
+
+// 显示在最前面，并开始接收键盘。第一次显示时还没有第一响应者的，自动选择第一个输入框，与 NSWindow 相同。
+// 需要从其他视图开始时，显示之前调用 view_become_first_responder。
+void window_make_key_and_order_front(Window *window);
+void window_order_front(Window *window);      // 显示，不改变接收键盘的窗口
+void window_order_out(Window *window);        // 隐藏
+bool window_is_visible(const Window *window); // 最小化或者被完全盖住时也为 true
+bool window_is_key(const Window *window);
+
+void window_set_title(Window *window, const char *title);
+void window_set_content_view(Window *window, View *view); // 销毁原来的，之后由 window 持有
+// 点击空白处时是否取消输入，即没有视图响应的地方，包括普通的文字。默认为 false，与 AppKit 相同，输入框仍然是第一响应者。
+// 点击按钮等控件，或者用手指滚动时不受影响。自己写主循环时，给最外层的视图添加点击手势，在其中调用 view_end_editing。
+void window_set_ends_editing_on_click(Window *window, bool ends);
+void window_set_content_size(Window *window, float width, float height);
+// 用户拖动边缘时能调整到的范围，0 表示不限制。
+void window_set_content_min_size(Window *window, float width, float height);
+void window_set_content_max_size(Window *window, float width, float height);
+void window_center(Window *window); // 与 center 相同，上方留出的空白比下方小。Wayland 由系统决定位置
+void window_display(Window *window); // 立即布局和绘制，不等下一次刷新
+
+// SDL 的窗口对应的 Window，不是 window_create 创建的返回 NULL。由视图查找：window_find(view_get_window(view))
+Window *window_find(SDL_Window *window);
+// 全部窗口，从新到旧，用 next 遍历。包括隐藏的，不包括已经关闭的。
+Window *window_get_first(void);
+Window *window_get_next(const Window *window);
+
+// MARK: ---由 Application.c 调用---
+// 自己写主循环时使用 application_send_event 和 application_update_windows，不需要直接调用。
+void window_send_event(Window *window, const SDL_Event *event);
+void window_update(Window *window, Uint64 now, Uint64 *next);
+bool window_views_need_display(const Window *window); // 看得见，并且有变化还没有绘制
+void window_release_closed(void); // 销毁已经关闭的窗口
+bool window_take_closed(void);    // 上次调用之后是否关闭过窗口

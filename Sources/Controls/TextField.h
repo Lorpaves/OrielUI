@@ -19,7 +19,9 @@ typedef struct TextField {
 
 	// 以下回调里可以增删视图，也可以释放输入框自己。
 	void (SDLCALL *on_change)(TextField *field); // 用户改变了内容，输入法确定之后才调用
-	void (SDLCALL *on_submit)(TextField *field); // 按下回车。没有设置时，回车用来触发默认按钮
+	// 按下回车。没有设置时，回车用来触发默认按钮。之后与 NSTextField 相同，全选文字，可以继续输入，
+	// 除非其中换到了另一个视图，如 view_become_first_responder(&next->base)。
+	void (SDLCALL *on_submit)(TextField *field);
 	void *userdata;    // 供回调使用
 
 	// 光标和选中范围，以字节为单位。anchor 为开始选择的位置，两者相同时没有选中。
@@ -27,6 +29,7 @@ typedef struct TextField {
 	size_t mark_start, mark_length;     // 正在组字的范围
 	size_t clause_start, clause_length; // 其中正在选字的范围
 	float scroll;          // 内容比输入框长时，向左移动的距离
+	bool shows_start;      // 全选之后从头显示，直到移动光标
 
 	bool selecting;        // 正在用鼠标或手指选择
 	bool pending;          // 手指按下，还不知道是点击、选择还是滚动

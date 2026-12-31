@@ -1,4 +1,5 @@
 #include "review_demo.h"
+#include "window_demo.h"
 #include "Platform/SystemGlass.h"
 #include "Foundation/math.h"
 #include <SDL3_image/SDL_image.h>
@@ -3361,6 +3362,65 @@ static void create_touch_screen(ReviewDemo *review) {
 	add_control(review, "用鼠标当手指：开", toggle_replacing);
 }
 
+// MARK: ---多窗口---
+static void SDLCALL show_windows(void) {
+	int count = 0;
+	for (Window *window = window_get_first(); window; window = window_get_next(window)) count += !window->closing;
+	SDL_snprintf(current->info_text, sizeof current->info_text, "打开了 %d 个窗口，全部窗口一共点了 %d 次", count, window_demo_get_clicks());
+	update_info(current);
+}
+
+static void SDLCALL open_window(Button *button) {
+	(void)button;
+	window_demo_open();
+	show_windows();
+}
+
+static void SDLCALL toggle_asking(Button *button) {
+	ReviewDemo *review = button->userdata;
+	review->changed = !review->changed;
+	window_demo_set_asks(review->changed);
+	button->label.text = review->changed ? "关闭之前先询问：开" : "关闭之前先询问：关";
+	view_set_needs_layout(&button->base);
+	request_layout(review);
+}
+
+static void SDLCALL toggle_ending(Button *button) {
+	ReviewDemo *review = button->userdata;
+	review->translucent = !review->translucent;
+	window_demo_set_ends_editing(review->translucent);
+	button->label.text = review->translucent ? "点空白处取消输入：开" : "点空白处取消输入：关";
+	view_set_needs_layout(&button->base);
+	request_layout(review);
+}
+
+static void SDLCALL close_windows(Button *button) {
+	(void)button;
+	for (Window *window = window_get_first(); window; window = window_get_next(window)) window_close(window);
+	show_windows();
+}
+
+static void create_windows(ReviewDemo *review) {
+	window_demo_reset(show_windows);
+	add_caption(review, "方块可以拖到任何一个窗口的框里：", 0, 0);
+	View *box = window_demo_create_box();
+	for (int i = 0; i < 4; i++) view_add_subview(box, window_demo_create_chip());
+	set_size(box, STAGE_WIDTH, 60);
+	place(review, &review->stage, box, 0, 28);
+	static char *const titles[] = {"新建窗口", "全部关闭"};
+	static void (SDLCALL *const actions[])(Button *button) = {open_window, close_windows};
+	for (int i = 0; i < 2; i++) {
+		Button *button = &review->buttons[review->button_count++];
+		button_init(button, titles[i]);
+		button->on_click = actions[i];
+		place(review, &review->stage, &button->base, (float)i * 100, 112);
+	}
+	add_control(review, "关闭之前先询问：关", toggle_asking);
+	add_control(review, "点空白处取消输入：关", toggle_ending);
+	add_info(review, 0, 392);
+	show_windows();
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -3434,7 +3494,9 @@ static const ReviewPage pages[] = {
 	{"menukey", "用键盘打开右键菜单", "操作：选中一行，按 Control-Return（Windows 和 Linux 为菜单键或 Shift+F10）。再对输入框和按钮试一次。",
 		"应看到：菜单出现在选中的那一行、文字或按钮旁边，选择后下面显示对应的一行。需要 macOS 15 或更新。", create_menu_keys},
 	{"touch", "触屏", "操作：下面用鼠标当手指，按住 Option 为两指，再按 Shift 一起平移。左边甩动、轻点、按住片刻再拖、按住不放，右边两指缩放。",
-		"应看到：内容跟着手指，甩出后继续滑，到头弹回，滚动时不选中。按住片刻再拖是排序，不放则弹出菜单。", create_touch_screen}
+		"应看到：内容跟着手指，甩出后继续滑，到头弹回，滚动时不选中。按住片刻再拖是排序，不放则弹出菜单。", create_touch_screen},
+	{"window", "多窗口", "操作：新建几个窗口，在其中点按钮、打字、拖动边缘改变大小。把方块拖到另一个窗口，再打开询问后关闭。",
+		"应看到：新窗口依次错开。在一个窗口点按钮，所有窗口的次数一起变。拖动边缘时内容跟着排列，不会变形。", create_windows}
 };
 
 static void destroy_paths(ReviewDemo *review) {
@@ -3451,6 +3513,7 @@ static void show_page(ReviewDemo *review, int page) {
 	review->detached = NULL;
 	stop_watching();
 	stop_touching();
+	if (review->page < (int)SDL_arraysize(pages) && pages[review->page].create == create_windows) window_demo_reset(NULL);
 	destroy_brush();
 	review->image_count = review->box_count = review->label_count = review->button_count = review->glass_count = review->control_count = review->placed_count = 0;
 	review->container = (GlassEffectContainerView){0};
@@ -3556,6 +3619,7 @@ void review_destroy(ReviewDemo *review) {
 	view_destroy(review->detached);
 	stop_watching();
 	stop_touching();
+	window_demo_reset(NULL);
 	destroy_brush();
 	if (current == review) current = NULL;
 	SDL_free(review); // 其中的视图已经随 root 释放

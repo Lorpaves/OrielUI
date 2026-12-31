@@ -41,6 +41,7 @@ add_library(
 	Sources/Graphics/SystemColor.c
 	Sources/Graphics/Transform.c
 	Sources/View/Animation.c
+	Sources/View/Application.c
 	Sources/View/Cursor.c
 	Sources/View/EventMonitor.c
 	Sources/View/Responder.c
@@ -57,6 +58,7 @@ add_library(
 	Sources/View/ViewLayout.c
 	Sources/View/ViewState.c
 	Sources/View/ViewTransform.c
+	Sources/View/Window.c
 	Sources/Controls/AttributedLabel.c
 	Sources/Controls/Button.c
 	Sources/Controls/GlassEffectView.c
@@ -84,7 +86,7 @@ if(APPLE)
 	target_link_libraries(cview PRIVATE "-framework CoreText")
 	# 触控板手势、屏幕节拍和键盘导航设置需要使用系统接口
 	enable_language(OBJC)
-	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
+	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
 		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemDrag.m Sources/Platform/SystemMenu.m
 		Sources/Platform/SystemMouse.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
 	target_sources(cview PRIVATE ${objc_sources})
@@ -106,7 +108,7 @@ if(APPLE)
 	target_include_directories(cview PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 else()
 	target_sources(cview PRIVATE
-		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemFocus.c
+		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemApplication.c Sources/Platform/SystemFocus.c
 		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemDrag.c Sources/Platform/SystemMouse.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
 		target_sources(cview PRIVATE Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
@@ -125,7 +127,7 @@ endif()
 
 # MARK: ---演示和测试---
 # 不带参数时运行全部测试，带参数时运行演示，如 ./build/app --table
-add_executable(app Examples/main.c Examples/render_demo.c Examples/review_demo.c)
+add_executable(app Examples/main.c Examples/render_demo.c Examples/review_demo.c Examples/window_demo.c)
 target_link_libraries(app PRIVATE cview)
 if(WIN32)
 	# 把 SDL 的 DLL 放到程序旁边，可以直接运行

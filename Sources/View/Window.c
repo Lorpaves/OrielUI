@@ -1,0 +1,313 @@
+#include "Window.h"
+#include "ViewInternal.h"
+#include <stdlib.h>
+
+#define WINDOW_PROPERTY "cview.window" // SDL 的窗口的属性
+// 以下由 NSWindow 的 cascadeTopLeftFromPoint: 和 center 得到。
+#define CASCADE_DISTANCE 29.0f
+#define CASCADE_LEFT 14.0f // 放不下时回到屏幕左上角
+#define CENTER_RATIO 0.25f // 居中时，上方的空白占多少
+#define RETRY_INTERVAL SDL_MS_TO_NS(500) // 看不见的窗口，或者没有画出来时，多久更新一次
+
+static Window *windows; // 从新到旧，包括已经关闭、等待销毁的
+static bool any_closed;
+
+Window *window_find(SDL_Window *window) {
+	return window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY, NULL) : NULL;
+}
+
+static Window *skip_closed(Window *window) {
+	while (window && window->closed) window = window->next;
+	return window;
+}
+
+Window *window_get_first(void) {
+	return skip_closed(windows);
+}
+
+Window *window_get_next(const Window *window) {
+	return skip_closed(window->next);
+}
+
+// MARK: ---位置---
+// 屏幕上可以放窗口的范围，以及窗口的外框比内容多出的部分，单位为窗口坐标。
+static bool get_screen(const Window *window, SDL_Rect *screen, int *top, int *side, int *bottom) {
+	SDL_DisplayID display = SDL_GetDisplayForWindow(window->handle);
+	*top = *side = *bottom = 0;
+	SDL_GetWindowBordersSize(window->handle, top, side, bottom, NULL);
+	return SDL_GetDisplayUsableBounds(display ? display : SDL_GetPrimaryDisplay(), screen);
+}
+
+void window_center(Window *window) {
+	SDL_Rect screen;
+	int top, side, bottom, width, height;
+	if (!get_screen(window, &screen, &top, &side, &bottom) || !SDL_GetWindowSize(window->handle, &width, &height)) return;
+	float space = SDL_max(0, (float)(screen.h - height - top - bottom));
+	SDL_SetWindowPosition(window->handle, screen.x + (screen.w - width) / 2, screen.y + top + (int)(space * CENTER_RATIO));
+}
+
+// 从正在使用的窗口错开一些，标题栏不会完全重合。
+static void cascade(Window *window, const Window *from) {
+	SDL_Rect screen;
+	int top, side, bottom, width, height, x, y;
+	SDL_DisplayID display = SDL_GetDisplayForWindow(from->handle);
+	if (!get_screen(window, &screen, &top, &side, &bottom) || (display && !SDL_GetDisplayUsableBounds(display, &screen))) return;
+	if (!SDL_GetWindowSize(window->handle, &width, &height) || !SDL_GetWindowPosition(from->handle, &x, &y)) return;
+	float unit = view_get_window_unit(window->handle);
+	x += (int)(CASCADE_DISTANCE * unit);
+	y += (int)(CASCADE_DISTANCE * unit);
+	if (x + width + side > screen.x + screen.w || y + height + bottom > screen.y + screen.h) {
+		x = screen.x + side + (int)(CASCADE_LEFT * unit);
+		y = screen.y + top;
+	}
+	SDL_SetWindowPosition(window->handle, x, y);
+}
+
+static const Window *find_reference(const Window *created) {
+	const Window *found = window_find(SDL_GetKeyboardFocus());
+	if (found && !found->closed) return found;
+	for (found = windows; found; found = found->next) {
+		if (found != created && !found->closed && window_is_visible(found)) return found;
+	}
+	return NULL;
+}
+
+// MARK: ---创建和销毁---
+// 拖动窗口的边缘时，主循环停在 SDL_PumpEvents 中，直到松开。SDL 在每次刷新时发送这个事件，需要直接绘制。
+static bool SDLCALL draw_while_resizing(void *userdata, SDL_Event *event) {
+	(void)userdata;
+	if (event->type != SDL_EVENT_WINDOW_EXPOSED || event->window.data1 != 1) return true;
+	Window *window = window_find(SDL_GetWindowFromID(event->window.windowID));
+	if (!window || window->closed) return true;
+	view_fit_window(window->content_view, window->handle);
+	view_refresh_window(window->handle);
+	return true;
+}
+
+static void destroy_window(Window *window) {
+	Window **link = &windows;
+	while (*link && *link != window) link = &(*link)->next;
+	if (*link) *link = window->next;
+	view_destroy(window->content_view);
+	renderer_destory(window->renderer);
+	if (window->handle) SDL_DestroyWindow(window->handle);
+	free(window);
+}
+
+Window *window_create(const char *title, float width, float height, WindowStyle style) {
+	SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	if (style & WINDOW_STYLE_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
+	if (style & WINDOW_STYLE_UTILITY) flags |= SDL_WINDOW_UTILITY;
+	if (!(style & (WINDOW_STYLE_TITLED | WINDOW_STYLE_UTILITY))) flags |= SDL_WINDOW_BORDERLESS;
+	Window *window = calloc(1, sizeof *window);
+	if (!window) return NULL;
+	window->released_when_closed = true;
+	window->next = windows;
+	windows = window;
+	window->handle = SDL_CreateWindow(title, SDL_max(1, (int)width), SDL_max(1, (int)height), flags);
+	window->renderer = window->handle ? renderer_create() : NULL;
+	View *content = window->renderer && renderer_init(window->renderer, window->handle) ? view_create() : NULL;
+	if (!content) {
+		destroy_window(window);
+		return NULL;
+	}
+	SDL_SetPointerProperty(SDL_GetWindowProperties(window->handle), WINDOW_PROPERTY, window);
+	content->background = background_color(COLOR_WINDOW_BACKGROUND);
+	window_set_content_size(window, width, height); // Windows 和 X11 的窗口大小以物理像素为单位
+	window_set_content_view(window, content);
+	const Window *reference = find_reference(window);
+	if (reference) cascade(window, reference);
+	else window_center(window);
+	static bool watching;
+	if (!watching) watching = SDL_AddEventWatch(draw_while_resizing, NULL);
+	return window;
+}
+
+void window_close(Window *window) {
+	if (!window || window->closing || window->closed) return;
+	window->closing = true;
+	if (window->delegate && window->delegate->will_close) window->delegate->will_close(window);
+	window->closing = false;
+	window->closed = window->released_when_closed;
+	SDL_HideWindow(window->handle);
+	any_closed = true;
+}
+
+bool window_take_closed(void) {
+	bool result = any_closed;
+	any_closed = false;
+	return result;
+}
+
+void window_release_closed(void) {
+	for (Window *window = windows, *next; window; window = next) {
+		next = window->next;
+		if (!window->closed) continue;
+		destroy_window(window);
+		next = windows; // 销毁视图时可能又关闭了其他窗口
+	}
+}
+
+// MARK: ---显示---
+static void show(Window *window, bool activates) {
+	if (window->closed) return;
+	bool hidden = SDL_GetWindowFlags(window->handle) & SDL_WINDOW_HIDDEN;
+	if (activates && !hidden) {
+		SDL_RaiseWindow(window->handle);
+		return;
+	}
+	if (!hidden) return;
+	// 先准备好内容，出现时就是完整的。
+	view_fit_window(window->content_view, window->handle);
+	view_layout_if_needed(window->content_view);
+	if (!view_get_first_responder(window->content_view)) view_focus_next(window->content_view, false); // 与 NSWindow 相同，可以直接打字
+	SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, activates ? "1" : "0");
+	SDL_ShowWindow(window->handle);
+	SDL_ResetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN);
+	window_display(window);
+}
+
+void window_make_key_and_order_front(Window *window) {
+	show(window, true);
+}
+
+void window_order_front(Window *window) {
+	show(window, false);
+}
+
+void window_order_out(Window *window) {
+	SDL_HideWindow(window->handle);
+}
+
+bool window_is_visible(const Window *window) {
+	return !window->closed && !(SDL_GetWindowFlags(window->handle) & SDL_WINDOW_HIDDEN);
+}
+
+bool window_is_key(const Window *window) {
+	return SDL_GetKeyboardFocus() == window->handle;
+}
+
+// MARK: ---属性---
+void window_set_title(Window *window, const char *title) {
+	SDL_SetWindowTitle(window->handle, title);
+}
+
+static void SDLCALL end_editing(GestureRecognizer *tap) {
+	view_end_editing(tap->view);
+}
+
+// 里面的视图优先响应点击，都不响应时才轮到最外层的。
+void window_set_ends_editing_on_click(Window *window, bool ends) {
+	if (ends == (window->blank_click != NULL)) return;
+	if (!ends) view_remove_gesture(window->content_view, window->blank_click);
+	window->blank_click = ends ? view_add_tap_gesture(window->content_view, end_editing) : NULL;
+}
+
+void window_set_content_view(Window *window, View *view) {
+	View *old = window->content_view;
+	bool ends_editing = window->blank_click;
+	if (old == view || !view) return;
+	if (old) window_set_ends_editing_on_click(window, false);
+	view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;
+	window->content_view = view;
+	window_set_ends_editing_on_click(window, ends_editing);
+	view_attach_window(view, window->handle);
+	view_fit_window(view, window->handle);
+	view_set_needs_layout(view);
+	view_set_needs_display(view);
+	view_destroy(old);
+}
+
+static void set_size(Window *window, bool (SDLCALL *method)(SDL_Window *window, int width, int height), float width, float height) {
+	float unit = view_get_window_unit(window->handle);
+	method(window->handle, (int)SDL_ceilf(width * unit), (int)SDL_ceilf(height * unit));
+}
+
+void window_set_content_size(Window *window, float width, float height) {
+	set_size(window, SDL_SetWindowSize, width, height);
+}
+
+void window_set_content_min_size(Window *window, float width, float height) {
+	set_size(window, SDL_SetWindowMinimumSize, width, height);
+}
+
+void window_set_content_max_size(Window *window, float width, float height) {
+	set_size(window, SDL_SetWindowMaximumSize, width, height);
+}
+
+// MARK: ---事件---
+static void notify(Window *window, Uint32 type) {
+	const WindowDelegate *delegate = window->delegate;
+	if (!delegate) return;
+	void (SDLCALL *method)(Window *window) = NULL;
+	switch (type) {
+		case SDL_EVENT_WINDOW_RESIZED: method = delegate->did_resize; break;
+		case SDL_EVENT_WINDOW_MOVED: method = delegate->did_move; break;
+		case SDL_EVENT_WINDOW_FOCUS_GAINED: method = delegate->did_become_key; break;
+		case SDL_EVENT_WINDOW_FOCUS_LOST: method = delegate->did_resign_key; break;
+		case SDL_EVENT_WINDOW_MINIMIZED: method = delegate->did_miniaturize; break;
+		case SDL_EVENT_WINDOW_RESTORED: method = delegate->did_deminiaturize; break;
+		default: break;
+	}
+	if (method) method(window);
+}
+
+void window_send_event(Window *window, const SDL_Event *event) {
+	if (window->closed) return;
+	if (window->delegate && window->delegate->handle_event && window->delegate->handle_event(window, event)) return;
+	if (window->closed) return;
+	if (event->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+		bool refuses = window->delegate && window->delegate->should_close && !window->delegate->should_close(window);
+		if (!refuses) window_close(window);
+		return;
+	}
+	window->needs_redraw |= renderer_handle_event(window->renderer, event);
+	view_fit_window(window->content_view, window->handle);
+	if (view_handle_event(window->content_view, event)) view_set_needs_display(window->content_view);
+	notify(window, event->type);
+}
+
+// MARK: ---更新和绘制---
+static bool draw(Window *window) {
+	View *root = window->content_view;
+	view_fit_window(root, window->handle);
+	bool changed = view_layout_if_needed(root);
+	changed |= view_take_needs_display(root);
+	if (!changed && !window->needs_redraw) return true;
+	window->failed = !(changed ? view_draw(root, window->renderer) : view_redraw(window->renderer));
+	if (!window->failed) window->needs_redraw = false;
+	else if (changed) view_set_needs_display(root);
+	if (window->failed) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Draw window: %s", SDL_GetError());
+	return !window->failed;
+}
+
+// 看不见时不绘制。重新出现时会收到事件。
+static bool is_drawable(const Window *window) {
+	return !window->closed && !(SDL_GetWindowFlags(window->handle) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
+}
+
+bool window_views_need_display(const Window *window) {
+	return is_drawable(window) && !window->failed && window->content_view->internal.needs_display;
+}
+
+void window_display(Window *window) {
+	if (window->closed) return;
+	view_set_needs_display(window->content_view);
+	draw(window);
+}
+
+void window_update(Window *window, Uint64 now, Uint64 *next) {
+	if (window->closed) return;
+	Uint64 wanted;
+	if (view_update(window->content_view, now, &wanted)) view_set_needs_display(window->content_view);
+	if (window->closed) return;
+	bool drawable = is_drawable(window);
+	if (drawable && !draw(window)) view_request_update(next, now + RETRY_INTERVAL);
+	if (!drawable) { // 动画不需要每次刷新都更新
+		if (wanted != VIEW_UPDATE_NEVER) view_request_update(next, SDL_max(wanted, now + RETRY_INTERVAL));
+		return;
+	}
+	view_request_update(next, wanted);
+	if (window->renderer->animating) view_request_update(next, now); // 刚开始的动画，view_update 还不知道
+	window->renderer->animating = false;
+}

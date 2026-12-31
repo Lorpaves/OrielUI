@@ -1688,6 +1688,7 @@ int render_demo(DemoMode mode, const char *argument) {
 		if (review) now = review_get_time(review, now);
 		SDL_Event e;
 		while (SDL_PollEvent(&e)) {
+			if (application_send_event(&e)) continue; // 另外打开的窗口，见 --review window
 			if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
 			    (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE)) {
 				result = 0;
@@ -1709,6 +1710,7 @@ int render_demo(DemoMode mode, const char *argument) {
 		}
 		content_dirty |= view_update(&root, now, &next_update);
 		if (review) next_update = review_get_wake_time(review, next_update);
+		application_update_windows(now, &next_update);
 		if (layout_dirty) {
 			// 布局使用逻辑尺寸，高分屏只增加渲染的像素密度。
 			if (!view_fit_window(&root, window)) goto done;

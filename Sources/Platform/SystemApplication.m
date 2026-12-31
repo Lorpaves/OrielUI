@@ -1,0 +1,25 @@
+#import <AppKit/AppKit.h>
+#include "SystemApplication.h"
+
+static void (*reopen_handler)(void);
+
+@interface CViewReopener : NSObject
+@end
+
+@implementation CViewReopener
+- (void)reopen:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+	if (reopen_handler) reopen_handler();
+}
+@end
+
+// SDL 没有实现 applicationShouldHandleReopen:hasVisibleWindows:，直接接收系统发送的事件。
+void system_application_set_reopen_handler(void (*handler)(void)) {
+	static CViewReopener *reopener;
+	reopen_handler = handler;
+	@autoreleasepool {
+		NSAppleEventManager *manager = NSAppleEventManager.sharedAppleEventManager;
+		if (!reopener) reopener = [CViewReopener new];
+		if (handler) [manager setEventHandler:reopener andSelector:@selector(reopen:reply:) forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+		else [manager removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+	}
+}

@@ -76,8 +76,6 @@ static struct {
 	Uint64 end_time, start;        // 离开的时间，以及开始计时的时间，0 表示还没有
 } momentum;
 
-static const View *updating; // 正在更新的最外层的视图，回调中销毁后为 NULL
-
 bool view_has_fingers(void) {
 	return input.count > 0;
 }
@@ -85,7 +83,6 @@ bool view_has_fingers(void) {
 void view_forget_fingers(const View *view) {
 	if (input.root == view) SDL_zero(input);
 	if (momentum.root == view) momentum.root = NULL;
-	if (updating == view) updating = NULL;
 }
 
 static float get_length(SDL_FPoint vector) {
@@ -149,13 +146,10 @@ bool view_update_momentum(View *root, Uint64 now, Uint64 *next) {
 		.dx = momentum.offset.x - offset.x, .dy = momentum.offset.y - offset.y, .time = (double)now / SDL_NS_PER_SECOND, .direct = true
 	};
 	momentum.offset = offset;
-	updating = root;
 	bool responds = view_send_scroll(root, &gesture); // 撞到边缘之后不再响应
 	if (ended || !responds) momentum.root = NULL;
 	else view_request_update(next, now);
-	bool alive = updating == root;
-	updating = NULL;
-	return alive;
+	return view_root_is_alive();
 }
 
 // MARK: ---缩放和旋转---

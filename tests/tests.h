@@ -30,6 +30,7 @@
 #include "test_system_menu.h"
 #include "test_tool_tip.h"
 #include "test_touch_screen.h"
+#include "test_windows.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -231,5 +232,11 @@ void test(){
 	test_finger_menu();
 	test_finger_pinch();
 	test_finger_controls();
+	test_text_field_return();
+	test_window_roots();
+	test_drag_between_windows();
+	test_window_objects();
+	test_window_end_editing();
+	test_application_run();
 	test_color_capacity();
 }

@@ -203,8 +203,10 @@ typedef struct RenderList {
 	Uint32 view_capacity, shadow_capacity, command_capacity;
 } RenderList;
 
-// 编译好的着色器和取样方式，只需要一份，存成图片时共用。
+// 编译好的着色器和取样方式，输出格式相同的窗口共用一份，存成图片时也共用。
 typedef struct RenderShared {
+	struct RenderShared *next;
+	int users; // 有几个 Renderer 正在使用，最后一个释放
 	SDL_GPUTextureFormat format; // 普通的输出格式。有 HDR 或广色域的内容时为浮点
 	// 渲染管线，按 DrawKind 排列。第二组输出到浮点画布，首次需要时才创建。
 	SDL_GPUGraphicsPipeline *pipelines[2][DRAW_KIND_COUNT];
@@ -222,10 +224,10 @@ typedef struct RenderShared {
 } RenderShared;
 
 typedef struct Renderer {
-	SDL_GPUDevice *device;
+	SDL_GPUDevice *device; // 所有 Renderer 共用
 	SDL_Window *window;
 
-	struct RenderShared *shared;  // 由第一个 Renderer 持有
+	struct RenderShared *shared;
 	struct Renderer *offscreen;   // 存成图片时使用，见 RenderCapture.c
 	struct Renderer *owner;       // offscreen 属于哪一个 Renderer，不是 offscreen 时为 NULL
 	struct { bool checked, visible, used; } desktop; // 能不能透出窗口后面的桌面，每次重新生成命令时检查；上一帧有没有用到
@@ -302,6 +304,7 @@ typedef struct Renderer {
 
 Renderer *renderer_create(void);
 // window 为 NULL 时没有窗口，只能用 view_cache_display 画成图片，如在命令行中生成图片。需要先 SDL_Init(SDL_INIT_VIDEO)。
+// 每个窗口一个，显卡和着色器只在创建第一个时准备，之后创建得很快。
 bool renderer_init(Renderer *renderer, SDL_Window *window);
 // 画到 window 的 Renderer，没有时返回 NULL。
 Renderer *renderer_find(SDL_Window *window);

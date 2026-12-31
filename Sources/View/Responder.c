@@ -92,11 +92,11 @@ bool view_focus_next(View *root, bool backward) {
 }
 
 // MARK: ---按键---
-static bool perform_key_equivalent(View *view, const KeyPress *press) {
+bool view_perform_key_equivalent(View *view, const KeyPress *press) {
 	if (view_is_hidden(view)) return false;
 	if (view->responder && view->responder->perform_key_equivalent && view->responder->perform_key_equivalent(view, press)) return true;
 	for (View *child = view->first_child; child; child = child->next_sibling) {
-		if (perform_key_equivalent(child, press)) return true;
+		if (view_perform_key_equivalent(child, press)) return true;
 	}
 	return false;
 }
@@ -116,7 +116,7 @@ bool view_send_menu_event(View *root, const SDL_Event *event) {
 }
 
 static bool perform_shortcut(View *root, const KeyPress *press) {
-	if (perform_key_equivalent(root, press)) return true;
+	if (view_perform_key_equivalent(root, press)) return true;
 	View *responder = view_get_first_responder(root);
 	return perform_in_main_menu && perform_in_main_menu(responder ? responder : root, press);
 }

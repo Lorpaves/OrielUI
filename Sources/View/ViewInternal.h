@@ -25,13 +25,24 @@ bool view_has_filters(const View *view);
 FilterEffect view_get_filter_effect(const View *view, bool dark);
 
 // MARK: ---事件---
-bool view_take_needs_display(void); // 是否调用过 view_set_needs_display，并重新开始记录
+bool view_take_needs_display(View *root); // 窗口中的视图是否调用过 view_set_needs_display，并重新开始记录
+// 处理事件和更新时，最外层的视图可能在回调中销毁。可以嵌套，如一个窗口的回调中更新另一个窗口。
+typedef struct RootGuard {
+	const View *root;
+	struct RootGuard *outer;
+} RootGuard;
+void view_guard_root(RootGuard *guard, const View *root);
+bool view_unguard_root(RootGuard *guard); // 返回 root 是否仍然存在
+bool view_root_is_alive(void);            // 最里面的一层，没有时为 true
 bool view_is_tracking_touch(void);  // 正在处理按下，这时不滚动
 void view_forget_events(View *view); // view 即将销毁，不再向它发送事件，并释放它的手势
 // 依次调用 method 时，view 可能在回调中销毁。返回 view 是否仍然存在，用法见 Responder.c。
 void view_guard(View *view);
 bool view_is_guarded(void);
 
+// SDL 的窗口的属性，每次激活时增加，数值最大的在最上面。
+#define VIEW_WINDOW_ORDER_PROPERTY "cview.order"
+void view_attach_window(View *root, SDL_Window *window); // root 成为窗口最外层的视图，代替原来的
 void view_forget_window(const View *view); // view 不再是窗口最外层的视图
 
 // 指针没有动，但下面的视图与上次不同，需要更新 hovered 和指针的形状。
@@ -114,7 +125,7 @@ void view_send_marked_text(View *root, const char *text, int start, int length);
 // 正在按住时返回 true。start 为按下的位置。
 bool view_get_touch(Touch *touch, SDL_FPoint *start, const View **root, SDL_WindowID *window);
 void view_cancel_touch(void);
-View *view_find_window_root(SDL_WindowID window); // 最近一次在这个窗口中处理事件的最外层的视图，已经销毁时为 NULL
+View *view_find_window_root(SDL_WindowID window);
 void view_attach_dragging(SDL_Window *window); // 接收从其他应用拖进来的内容
 bool view_is_dragging(void); // 从自己的视图中拖出，还没有松开
 DragOperation view_get_dragging_operation(void);

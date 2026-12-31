@@ -1082,20 +1082,24 @@ static bool update_tree(View *view, bool hidden, Uint64 now, Uint64 *next) {
 bool view_update(View *root, Uint64 now, Uint64 *next) {
 	*next = VIEW_UPDATE_NEVER;
 	if (!root) return false;
-	if (!view_update_states(root) || !view_update_momentum(root, now, next)) return view_take_needs_display(); // 回调中已经销毁
-	bool changed = update_tree(root, false, now, next);
-	changed |= animation_run_completions();
-	view_update_gestures(root, now, next);
-	view_update_fingers(root, now, next);
-	changed |= view_update_dragging(root, now, next);
-	view_update_pointer(root);
-	view_update_tool_tip(root, now, next);
-	return view_take_needs_display() || changed;
+	RootGuard guard;
+	view_guard_root(&guard, root);
+	bool changed = view_update_states(root) && view_update_momentum(root, now, next) && update_tree(root, false, now, next);
+	if (animation_run_completions()) view_set_needs_display(NULL); // 可能改变了其他窗口
+	if (view_root_is_alive()) view_update_gestures(root, now, next);
+	if (view_root_is_alive()) view_update_fingers(root, now, next);
+	if (view_root_is_alive()) changed |= view_update_dragging(root, now, next);
+	if (view_root_is_alive()) view_update_pointer(root);
+	if (view_root_is_alive()) view_update_tool_tip(root, now, next);
+	if (!view_unguard_root(&guard)) return true; // 回调中已经销毁
+	return view_take_needs_display(root) || changed;
 }
 
 // 输入法只在有输入框等待输入时打开，否则按键会被它拦截。
+// macOS 上所有窗口共用一个接收文字的对象，只能由正在接收键盘的窗口打开和关闭，否则会关掉另一个窗口的。
+// 其他窗口等到激活之后再更新。切换窗口时，SDL 会自动停止原来的，再恢复新的。
 static void update_text_input(Renderer *renderer) {
-	if (!renderer->window) return;
+	if (!renderer->window || SDL_GetKeyboardFocus() != renderer->window) return;
 	bool wanted = renderer->text_input.wanted;
 	if (wanted) {
 		SDL_FRect area = renderer->text_input.area;

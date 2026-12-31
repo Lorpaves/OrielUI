@@ -10,8 +10,10 @@ static Menu *standard_application, *standard_windows;
 static SDL_Window *get_window(void) {
 	SDL_Window *window = SDL_GetKeyboardFocus();
 	if (window) return window;
-	SDL_Window **windows = SDL_GetWindows(NULL); // 没有激活时使用第一个
-	window = windows ? windows[0] : NULL;
+	SDL_Window **windows = SDL_GetWindows(NULL); // 没有激活时使用第一个看得见的
+	for (int i = 0; windows && windows[i] && !window; i++) {
+		if (!(SDL_GetWindowFlags(windows[i]) & SDL_WINDOW_HIDDEN)) window = windows[i];
+	}
 	SDL_free(windows);
 	return window;
 }

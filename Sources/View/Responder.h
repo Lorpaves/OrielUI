@@ -259,6 +259,9 @@ bool view_become_first_responder(View *view);
 bool view_resign_first_responder(View *view);
 // 与 endEditing: 相同，view 或它的子视图为第一响应者时取消。
 bool view_end_editing(View *view);
+// 依次询问窗口中的每个视图的 perform_key_equivalent，与 NSWindow 的 performKeyEquivalent: 相同，不包括主菜单。
+// 控件自己处理了一个键，仍然需要触发快捷键时调用，如输入框中的回车触发默认按钮。返回是否有视图处理。
+bool view_perform_key_equivalent(View *root, const KeyPress *press);
 // 从 view 开始向外，找到响应 command 的视图，与 targetForAction: 相同，没有时返回 NULL。state 为它现在是否可用，可以为 NULL。
 View *view_find_command_target(View *view, Command command, MenuItem *item, CommandState *state);
 // 从 view 所在窗口的第一响应者开始发送，与 sendAction:to:from: 的 to 为 nil 时相同。没有视图响应，或者不可用时返回 false。

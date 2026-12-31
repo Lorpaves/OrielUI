@@ -48,7 +48,7 @@ typedef struct SystemDragEvent {
 	const DraggingItem *items; // 没有预览图。只在 SYSTEM_DRAG_PERFORM 时读取，其他时候为 NULL
 	int item_count;
 	DragTypes types;
-	bool local;              // 由 system_drag_begin 开始
+	bool local;              // 由 system_drag_begin 开始，不一定是从这个窗口
 } SystemDragEvent;
 
 #define SYSTEM_DRAG_IGNORED SDL_MAX_UINT32 // 窗口中没有接收拖放的视图，仍由 SDL 发送 SDL_EVENT_DROP_FILE 等事件

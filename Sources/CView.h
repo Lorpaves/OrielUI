@@ -2,6 +2,10 @@
 
 // 包含全部公开的接口，相当于 <UIKit/UIKit.h>。只需要其中一部分时，也可以单独包含，如 "Controls/Button.h"。
 
+// 应用和窗口
+#include "View/Application.h"
+#include "View/Window.h"
+
 // 视图
 #include "View/View.h"
 #include "View/ViewClass.h"

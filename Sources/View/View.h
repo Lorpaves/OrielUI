@@ -104,6 +104,8 @@ typedef struct ViewInternal {
 	bool displayed;               // 已经绘制过。第一次显示时位置和大小直接到位，不带动画
 	bool hover_pending;           // 见 ViewEvent.c
 	Uint8 state;                  // 已经告诉过视图的状态，见 ViewState.c
+	bool needs_display;           // 只用于最外层的视图，所在的窗口需要重新绘制，见 ViewEvent.c
+	SDL_WindowID window;          // 只用于最外层的视图，属于哪个窗口，没有时为 0
 	struct View *next_removed;
 } ViewInternal;
 
@@ -290,11 +292,12 @@ void view_set_menu_presenter(void (SDLCALL *present)(Menu *menu, View *view, SDL
 // 由 MainMenu.c 设置。view 为第一响应者，没有时为最外层的视图。
 // 窗口中没有视图响应快捷键时，最后调用 perform_key_equivalent。每个事件先交给 handle_event，返回 true 时已经处理。
 void view_set_main_menu_handler(bool (SDLCALL *perform_key_equivalent)(View *view, const KeyPress *press), bool (SDLCALL *handle_event)(View *view, const SDL_Event *event));
-// 所在的窗口，与 NSView 的 window 相同。还没有处理过事件，或者没有添加到窗口中时为 NULL。
+// 所在的窗口，与 NSView 的 window 相同，没有添加到窗口中时为 NULL。自己创建 SDL 的窗口时，处理第一个事件之前也为 NULL。
 SDL_Window *view_get_window(const View *view);
 View *view_get_root(SDL_Window *window); // 窗口中最外层的视图，与 NSWindow 的 contentView 相同，已经销毁时为 NULL
 // 主循环停在 SDL_PumpEvents 中时更新并绘制窗口，如打开了系统的菜单、正在拖到其他应用。
 void view_refresh_window(SDL_Window *window);
+void view_refresh_windows(void); // 全部窗口
 // 没有设置 hit_test 时的做法，相当于 [super hitTest:]：最上面的子视图优先，都没有时为自己。
 // 只响应 view 的范围以内，子视图超出的部分即使显示出来也点不到。
 View *SDLCALL view_default_hit_test(View *view, SDL_FPoint point);

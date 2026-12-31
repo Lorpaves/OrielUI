@@ -11,6 +11,9 @@
 @property(nonatomic) BOOL ignoresModifierKeys;
 @end
 
+// 没有文字、网址和文件的内容，只能放到自己的其他窗口中。每一项至少需要一种类型，否则系统会抛出异常。
+static NSPasteboardType const private_type = @"cview.private-item";
+
 static DragTypes get_types(NSPasteboard *pasteboard) {
 	DragTypes types = 0;
 	if ([pasteboard availableTypeFromArray:@[NSPasteboardTypeFileURL]]) types |= DRAG_TYPE_FILE;
@@ -21,6 +24,11 @@ static DragTypes get_types(NSPasteboard *pasteboard) {
 
 static const char *read_string(NSPasteboardItem *item, NSPasteboardType type) {
 	return [item stringForType:type].UTF8String; // 在 autoreleasepool 结束之前有效
+}
+
+// 从自己的窗口拖出，包括其他窗口。
+static bool is_own(id<NSDraggingInfo> info) {
+	return [info.draggingSource isKindOfClass:CViewDragView.class];
 }
 
 @implementation CViewDragView {
@@ -45,7 +53,7 @@ static const char *read_string(NSPasteboardItem *item, NSPasteboardType type) {
 - (SystemDragEvent)createEvent:(SystemDragPhase)phase info:(id<NSDraggingInfo>)info {
 	return (SystemDragEvent){
 		.phase = phase, .location = [self convertToWindow:info.draggingLocation], .operation = (DragOperation)info.draggingSourceOperationMask & DRAG_OPERATION_EVERY,
-		.types = get_types(info.draggingPasteboard), .local = info.draggingSource == self
+		.types = get_types(info.draggingPasteboard), .local = is_own(info)
 	};
 }
 
@@ -68,7 +76,7 @@ static const char *read_string(NSPasteboardItem *item, NSPasteboardType type) {
 
 - (void)draggingExited:(id<NSDraggingInfo>)info {
 	if (_ignored) [(id<NSDraggingDestination>)self.window draggingExited:info];
-	else [self send:(SystemDragEvent){.phase = SYSTEM_DRAG_EXITED, .local = info.draggingSource == self}];
+	else [self send:(SystemDragEvent){.phase = SYSTEM_DRAG_EXITED, .local = is_own(info)}];
 }
 
 - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info {
@@ -120,6 +128,7 @@ static NSImage *create_image(SDL_Surface *surface, NSSize size) {
 		if (items[i].url) [data setString:@(items[i].url) forType:NSPasteboardTypeURL];
 		if (items[i].text) [data setString:@(items[i].text) forType:NSPasteboardTypeString];
 		else if (items[i].url) [data setString:@(items[i].url) forType:NSPasteboardTypeString]; // 可以拖到只接收文字的地方
+		if (!data.types.count) [data setString:@"" forType:private_type];
 		NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:data];
 		const SDL_FRect *frame = &items[i].frame;
 		NSRect rect = NSMakeRect(frame->x, height - frame->y - frame->h, SDL_max(frame->w, 1), SDL_max(frame->h, 1));
@@ -187,7 +196,7 @@ static CViewDragView *find_view(SDL_Window *window, bool creates) {
 	view = [[CViewDragView alloc] initWithFrame:owner.contentView.bounds];
 	view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 	view.windowID = SDL_GetWindowID(window);
-	[view registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString]];
+	[view registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString, private_type]];
 	[owner.contentView addSubview:view positioned:NSWindowBelow relativeTo:nil];
 	objc_setAssociatedObject(owner, &key, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	return view;

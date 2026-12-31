@@ -5,8 +5,25 @@
 ```bash
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
-./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch
+./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
+```
+
+最小的应用，完整的例子见 `Examples/window_demo.c`：
+
+```c
+#include "CView.h"
+
+static void SDLCALL launch(void) {
+	Window *window = window_create("你好", 300, 200, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
+	view_add_subview(window->content_view, &button_create("按钮")->base);
+	window_make_key_and_order_front(window);
+}
+
+int main(int argc, char **argv) {
+	static const ApplicationDelegate delegate = {.did_finish_launching = launch};
+	return application_run(&delegate);
+}
 ```
 
 ## 目录
@@ -15,7 +32,7 @@ cmake -S . -B build && cmake --build build --parallel
 Sources/          库本身，编译为 cview
   CView.h         包含全部公开的接口，使用时只需要这一个
   Controls/       按钮、文字、图片、列表等控件  ≈ UIKit、AppKit 中的控件
-  View/           视图、布局、事件、动画、绘制  ≈ UIView、NSView
+  View/           应用、窗口、视图、布局、事件、动画  ≈ NSApplication、NSWindow、NSView
   Graphics/       GPU 绘制、矢量图形、图片解码  ≈ Core Graphics、Metal、Image I/O
   Text/           字体、富文本、排版            ≈ Core Text、TextKit
   Platform/       各个系统不同的部分
@@ -63,6 +80,8 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 | 文件 | 用途 |
 | --- | --- |
+| `Application` | 主循环、应用的状态，用法与 `NSApplication` 相同 |
+| `Window` | 窗口，用法与 `NSWindow` 相同，可以同时打开任意多个 |
 | `View` | 视图的属性、父子关系 |
 | `ViewTransform` | 旋转、缩放、平移和透视，以及视图之间的坐标换算 |
 | `ViewClass.h` | 一种视图怎样计算大小、排列子视图、绘制和更新，由同一种控件共用一份 |
@@ -131,6 +150,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemDrag` | 与其他应用之间的拖放 | `.m` | 只能拖进来，由 SDL 处理 | 只能拖进来，由 SDL 处理 |
 | `SystemMenu` | 系统的菜单和菜单栏，用键盘打开右键菜单的键 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
 | `SystemMouse` | 窗口没有激活时的第一次点击，双击的时间 | `.m` | `.c` | `.c` |
+| `SystemApplication` | 点击程序坞中的图标 | `.m` | 没有 | 没有 |
 | `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |
 | `TouchpadGesture` | 触控板双指缩放、旋转和轻点两下 | `.m` | 只有缩放，需要 Wayland | 不支持 |
 | `SystemWindow` | 由系统的窗口找到 SDL 的窗口，只供其他 `.m` 使用 | `.m` | 不需要 | 不需要 |

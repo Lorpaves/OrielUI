@@ -306,10 +306,29 @@ static TTF_TextEngine *create_text_engine(SDL_GPUDevice *device) {
 	return engine;
 }
 
-static bool create_shared(Renderer *r) {
+// MARK: ---共用---
+static struct { SDL_GPUDevice *device; int users; } gpu;
+static RenderShared *shared_list;
+
+static SDL_GPUDevice *retain_device(void) {
+	if (!gpu.device) gpu.device = SDL_CreateGPUDevice(SHADER_FORMATS, GPU_DEBUG, NULL);
+	if (gpu.device) gpu.users++;
+	return gpu.device;
+}
+
+static void release_device(void) {
+	if (--gpu.users > 0) return;
+	SDL_DestroyGPUDevice(gpu.device);
+	SDL_zero(gpu);
+}
+
+static bool create_shared(Renderer *r, SDL_GPUTextureFormat format) {
 	RenderShared *shared = r->shared = SDL_calloc(1, sizeof *shared);
 	if (!shared) return false;
-	shared->format = r->window ? SDL_GetGPUSwapchainTextureFormat(r->device, r->window) : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+	shared->users = 1;
+	shared->format = format;
+	shared->next = shared_list;
+	shared_list = shared;
 	if (!load_pipelines(r->device, shared->format, shared->pipelines[0], NULL)) return false;
 
 	SDL_GPUSamplerCreateInfo sampler = {
@@ -326,8 +345,21 @@ static bool create_shared(Renderer *r) {
 	return shared->text_sampler && shared->image_sampler;
 }
 
-static void destroy_shared(RenderShared *shared, SDL_GPUDevice *device) {
-	if (!shared) return;
+static bool retain_shared(Renderer *r) {
+	SDL_GPUTextureFormat format = r->window ? SDL_GetGPUSwapchainTextureFormat(r->device, r->window) : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+	RenderShared *shared = shared_list;
+	while (shared && shared->format != format) shared = shared->next;
+	if (!shared) return create_shared(r, format);
+	shared->users++;
+	r->shared = shared;
+	return true;
+}
+
+static void release_shared(RenderShared *shared, SDL_GPUDevice *device) {
+	if (!shared || --shared->users > 0) return;
+	RenderShared **link = &shared_list;
+	while (*link != shared) link = &(*link)->next;
+	*link = shared->next;
 	if (shared->text_sampler) SDL_ReleaseGPUSampler(device, shared->text_sampler);
 	if (shared->image_sampler) SDL_ReleaseGPUSampler(device, shared->image_sampler);
 	SDL_GPUGraphicsPipeline *others[] = {
@@ -365,11 +397,11 @@ Renderer *renderer_find(SDL_Window *window) {
 
 bool renderer_init(Renderer *renderer, SDL_Window *window) {
 	if (!renderer) return SDL_SetError("Renderer is NULL");
-	renderer->device = SDL_CreateGPUDevice(SHADER_FORMATS, GPU_DEBUG, NULL);
+	renderer->device = retain_device();
 	bool ok = renderer->device && (!window || SDL_ClaimWindowForGPUDevice(renderer->device, window));
 	if (ok) renderer->window = window;
 	if (ok && window) SDL_SetPointerProperty(SDL_GetWindowProperties(window), RENDERER_PROPERTY, renderer);
-	if (ok && create_shared(renderer) && init_own(renderer)) return true;
+	if (ok && retain_shared(renderer) && init_own(renderer)) return true;
 	SDL_Log("Renderer init failed: %s", SDL_GetError());
 	renderer_deinit(renderer);
 	return false;
@@ -1046,9 +1078,9 @@ void renderer_deinit(Renderer *renderer) {
 		SDL_ReleaseGPUBuffer(device, renderer->shadow_buffer);
 
 	if (!renderer->owner) { // 其余的由 owner 释放
-		destroy_shared(renderer->shared, device);
+		release_shared(renderer->shared, device);
 		if (renderer->window) SDL_ReleaseWindowFromGPUDevice(device, renderer->window);
-		if (device) SDL_DestroyGPUDevice(device);
+		if (device) release_device();
 	}
 
 	*renderer = (Renderer){0};

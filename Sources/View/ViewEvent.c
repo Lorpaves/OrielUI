@@ -26,17 +26,50 @@
 #define SELECTION_DISTANCE 5.0f // 用键盘打开的菜单与选中内容的距离
 
 // MARK: ---重新绘制---
-static bool needs_display;
+static bool needs_display; // 不知道是哪个窗口，用于还没有添加到窗口中的最外层的视图
 
-void view_set_needs_display(View *view) {
-	(void)view;
-	needs_display = true;
+static View *get_root(View *view) {
+	while (view && view->parent) view = view->parent;
+	return view;
 }
 
-bool view_take_needs_display(void) {
-	bool result = needs_display;
-	needs_display = false;
+// 每个窗口分别记录。view 为 NULL 或者不在窗口中时，不知道影响到哪里，全部重新绘制。
+void view_set_needs_display(View *view) {
+	View *root = get_root(view);
+	if (root && root->internal.window) {
+		root->internal.needs_display = true;
+		return;
+	}
+	needs_display = true;
+	SDL_Window **windows = SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetWindows(NULL) : NULL;
+	for (int i = 0; windows && windows[i]; i++) {
+		root = view_get_root(windows[i]);
+		if (root) root->internal.needs_display = true;
+	}
+	SDL_free(windows);
+}
+
+bool view_take_needs_display(View *root) {
+	bool result = root->internal.needs_display || (needs_display && !root->internal.window);
+	root->internal.needs_display = needs_display = false;
 	return result;
+}
+
+// MARK: ---最外层的视图---
+static RootGuard *guards;
+
+void view_guard_root(RootGuard *guard, const View *root) {
+	*guard = (RootGuard){root, guards};
+	guards = guard;
+}
+
+bool view_unguard_root(RootGuard *guard) {
+	guards = guard->outer;
+	return guard->root != NULL;
+}
+
+bool view_root_is_alive(void) {
+	return !guards || guards->root;
 }
 
 // MARK: ---正在进行的事件---
@@ -74,9 +107,7 @@ static struct { View *view; float amount; bool responds; } touchpad[2];
 static struct { const View *root, *target; SDL_FPoint location; bool held; } pointer; // 只用来比较
 static bool nested; // 正在由 view_refresh_window 更新，指针在系统的菜单上，或者正在拖到其他应用
 static const View *guarded;
-static const View *window_root; // 正在处理事件的最外层的视图，回调中销毁后为 NULL
 static View *scrolling_view;    // 正在响应触控板手势的视图，直到惯性结束
-static struct { SDL_WindowID id; View *root; } windows[8]; // 各个窗口最外层的视图
 static SDL_WindowID event_window; // 正在处理的事件属于哪个窗口
 static View *menu_view;           // 即将弹出菜单的视图
 
@@ -105,7 +136,9 @@ void view_forget_events(View *view) {
 		if (touchpad[i].view == view) touchpad[i].view = NULL;
 	}
 	if (guarded == view) guarded = NULL;
-	if (window_root == view) window_root = NULL;
+	for (RootGuard *guard = guards; guard; guard = guard->outer) {
+		if (guard->root == view) guard->root = NULL;
+	}
 	view_cancel_scroll(view);
 	view_forget_dragging(view);
 	view_forget_tool_tip(view);
@@ -114,10 +147,13 @@ void view_forget_events(View *view) {
 	while (view->gestures) view_remove_gesture(view, view->gestures);
 }
 
+#define ROOT_PROPERTY "cview.root" // SDL 的窗口的属性，最外层的视图
+#define ATTACHED_PROPERTY "cview.attached"
+
 void view_forget_window(const View *view) {
-	for (size_t i = 0; i < SDL_arraysize(windows); i++) {
-		if (windows[i].root == view) windows[i].root = NULL;
-	}
+	SDL_Window *window = view->internal.window && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetWindowFromID(view->internal.window) : NULL;
+	if (window && view_get_root(window) == view) SDL_ClearProperty(SDL_GetWindowProperties(window), ROOT_PROPERTY);
+	if (pointer.root == view) pointer.root = NULL;
 }
 
 static bool is_inside(const View *view, const View *root) {
@@ -474,7 +510,7 @@ static bool is_captured(void) {
 void view_begin_touch(View *root, const Touch *touch) {
 	view_abort_touch(); // 上一次没有收到松开
 	if (touch->tap_count <= 1 || touch->button != waiting.touch.button) fail_taps();
-	if (!window_root) return; // 回调中已经销毁
+	if (!view_root_is_alive()) return; // 回调中已经销毁
 	current.touch = *touch;
 	current.root = root;
 	current.window = event_window;
@@ -511,23 +547,19 @@ void view_cancel_touch(void) {
 	end_touch(true);
 }
 
+View *view_get_root(SDL_Window *window) {
+	return window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), ROOT_PROPERTY, NULL) : NULL;
+}
+
 View *view_find_window_root(SDL_WindowID window) {
-	for (size_t i = 0; i < SDL_arraysize(windows); i++) {
-		if (windows[i].root && windows[i].id == window) return windows[i].root;
-	}
-	return NULL;
+	return view_get_root(SDL_GetWindowFromID(window));
 }
 
 SDL_Window *view_get_window(const View *view) {
 	while (view && view->parent) view = view->parent;
-	for (size_t i = 0; view && i < SDL_arraysize(windows); i++) {
-		if (windows[i].root == view) return SDL_GetWindowFromID(windows[i].id);
-	}
-	return NULL;
-}
-
-View *view_get_root(SDL_Window *window) {
-	return window ? view_find_window_root(SDL_GetWindowID(window)) : NULL;
+	if (!view || !view->internal.window || !SDL_WasInit(SDL_INIT_VIDEO)) return NULL;
+	SDL_Window *window = SDL_GetWindowFromID(view->internal.window);
+	return view_get_root(window) == view ? window : NULL;
 }
 
 // MARK: ---第一次点击---
@@ -553,24 +585,27 @@ static bool SDLCALL accepts_first_mouse(SDL_Window *window, SDL_FPoint location)
 	return root && view_accepts_first_mouse(root, location);
 }
 
-// 记住窗口最外层的视图，系统的拖放不经过 SDL 的事件。
-static void track_window(View *root, SDL_Window *window) {
-	SDL_WindowID id = window ? SDL_GetWindowID(window) : 0;
-	event_window = id;
-	if (!id) return;
-	size_t index = SDL_arraysize(windows);
-	for (size_t i = 0; i < SDL_arraysize(windows); i++) {
-		if (windows[i].id == id) index = i;
-		else if (index == SDL_arraysize(windows) && !windows[i].root) index = i;
-	}
-	if (index == SDL_arraysize(windows) || (windows[index].id == id && windows[index].root == root)) return;
-	bool attached = windows[index].id == id;
-	windows[index].id = id;
-	windows[index].root = root;
-	if (attached) return;
+// 记在 SDL 的窗口上，系统的拖放不经过 SDL 的事件。
+void view_attach_window(View *root, SDL_Window *window) {
+	View *old = view_get_root(window);
+	SDL_WindowID id = SDL_GetWindowID(window);
+	SDL_PropertiesID properties = SDL_GetWindowProperties(window);
+	if (old == root && root->internal.window == id) return;
+	if (old) old->internal.window = 0;
+	view_forget_window(root); // 之前在另一个窗口中
+	root->internal.window = id;
+	root->internal.needs_display |= needs_display;
+	SDL_SetPointerProperty(properties, ROOT_PROPERTY, root);
+	if (SDL_GetBooleanProperty(properties, ATTACHED_PROPERTY, false)) return;
+	SDL_SetBooleanProperty(properties, ATTACHED_PROPERTY, true);
 	view_attach_dragging(window);
 	system_mouse_attach(window, accepts_first_mouse);
 	system_menu_attach_key(window);
+}
+
+static void track_window(View *root, SDL_Window *window) {
+	event_window = window ? SDL_GetWindowID(window) : 0;
+	if (window) view_attach_window(root, window);
 }
 
 static SDL_FPoint get_translation(void) {
@@ -700,7 +735,7 @@ void view_send_touchpad(View *root, const TouchpadGesture *gesture) {
 			cancelled.change = 0;
 			send_touchpad(previous, touchpad[index].responds, &cancelled);
 		}
-		if (!window_root) return;
+		if (!view_root_is_alive()) return;
 		touchpad[index].amount = gesture->total;
 		bool responds;
 		View *view = find_touchpad_target(root, gesture, &responds);
@@ -770,7 +805,7 @@ static void update_hover(View *root) {
 static void move_hover(View *root) {
 	update_hover(root);
 	View *target;
-	if (!window_root || !find_hovered(root, &target)) return;
+	if (!view_root_is_alive() || !find_hovered(root, &target)) return;
 	while (target && send_hover(target, GESTURE_CHANGED)) target = target->parent;
 }
 
@@ -830,6 +865,12 @@ void view_refresh_window(SDL_Window *window) {
 		if (!view_draw(root, renderer)) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Draw in a nested loop: %s", SDL_GetError());
 	}
 	nested = false;
+}
+
+void view_refresh_windows(void) {
+	SDL_Window **windows = SDL_GetWindows(NULL);
+	for (int i = 0; windows && windows[i]; i++) view_refresh_window(windows[i]);
+	SDL_free(windows);
 }
 
 // MARK: ---滚动---
@@ -894,7 +935,7 @@ static bool send_to_monitors(View *root, MonitoredEvent event, SDL_FPoint locati
 	if (!event_has_monitor((Uint32)event.type) || view_find_modal(root) || view_is_dragging()) return true;
 	event.root = root;
 	event.location = location;
-	return event_send_to_monitors(&event) && window_root; // 回调中可能已经销毁
+	return event_send_to_monitors(&event) && view_root_is_alive(); // 回调中可能已经销毁
 }
 
 bool view_send_to_monitors(View *root, MonitoredEvent event) {
@@ -958,7 +999,7 @@ static void handle_motion(View *root, SDL_FPoint location, SDL_MouseButtonFlags 
 		view_abort_touch(); // 没有收到松开
 		move_hover(root);
 	}
-	if (window_root) update_cursor(root);
+	if (view_root_is_alive()) update_cursor(root);
 }
 
 // 右键先交给正在显示的菜单，返回它是否处理。
@@ -998,14 +1039,14 @@ static void handle_button(View *root, const SDL_MouseButtonEvent *button, SDL_FP
 		pointer.held = false;
 		view_move_dragging(location);
 		view_end_dragging(false);
-		if (window_root) update_cursor(root);
+		if (view_root_is_alive()) update_cursor(root);
 		return;
 	}
 	if (!monitor_button(root, &touch, pressed)) return;
 	if (pressed) view_abort_tool_tip();
 	if (is_captured() && current.touch.button != touch.button) return; // 按住一个键时不响应其他键
 	View *modal = touch.button == SDL_BUTTON_LEFT ? NULL : view_find_modal(root);
-	if (modal && (touch.button != SDL_BUTTON_RIGHT || send_right_button(modal, &touch, pressed) || !window_root)) return;
+	if (modal && (touch.button != SDL_BUTTON_RIGHT || send_right_button(modal, &touch, pressed) || !view_root_is_alive())) return;
 	touch.view = NULL;
 	if (pressed) {
 		press_button(root, &touch);
@@ -1022,7 +1063,7 @@ static bool handle_dragging_key(View *root, const SDL_Event *event) {
 	if ((event->type != SDL_EVENT_KEY_DOWN && event->type != SDL_EVENT_KEY_UP) || !view_is_dragging()) return false;
 	if (event->type == SDL_EVENT_KEY_DOWN && event->key.key == SDLK_ESCAPE) view_end_dragging(true);
 	else view_move_dragging(pointer.location);
-	if (window_root) update_cursor(root);
+	if (view_root_is_alive()) update_cursor(root);
 	return true;
 }
 
@@ -1045,6 +1086,8 @@ static bool handle_finger(View *root, SDL_Window *window, const SDL_TouchFingerE
 
 static bool handle_event(View *root, const SDL_Event *event) {
 	SDL_Window *window = SDL_GetWindowFromEvent(event);
+	static Sint64 order;
+	if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED && window) SDL_SetNumberProperty(SDL_GetWindowProperties(window), VIEW_WINDOW_ORDER_PROPERTY, ++order);
 	float unit = view_get_window_unit(window);
 	track_window(root, window);
 	if (handle_dragging_key(root, event)) return false;
@@ -1099,8 +1142,10 @@ static bool handle_event(View *root, const SDL_Event *event) {
 			}
 			if (event->type == SDL_EVENT_WINDOW_RESIZED) break;
 			// fallthrough
-		case SDL_EVENT_WINDOW_FOCUS_GAINED: // 焦点框、液态玻璃的高光和透出的桌面随窗口激活显示
-			return view_get_first_responder(root) != NULL || follows_window_state(root);
+		case SDL_EVENT_WINDOW_FOCUS_GAINED: { // 焦点框、液态玻璃的高光和透出的桌面随窗口激活显示，文字输入也在绘制时打开和关闭
+			const Renderer *renderer = renderer_find(window);
+			return view_get_first_responder(root) != NULL || follows_window_state(root) || (renderer && renderer->text_input.started);
+		}
 		case SDL_EVENT_DROP_POSITION:
 		case SDL_EVENT_DROP_FILE:
 		case SDL_EVENT_DROP_TEXT:
@@ -1112,7 +1157,10 @@ static bool handle_event(View *root, const SDL_Event *event) {
 }
 
 bool view_handle_event(View *root, const SDL_Event *event) {
-	window_root = root;
-	bool changed = root && handle_event(root, event);
-	return view_take_needs_display() || changed;
+	if (!root) return false;
+	RootGuard guard;
+	view_guard_root(&guard, root);
+	bool changed = handle_event(root, event);
+	if (!view_unguard_root(&guard)) return true; // 回调中已经销毁
+	return view_take_needs_display(root) || changed;
 }

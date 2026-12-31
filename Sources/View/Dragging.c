@@ -5,6 +5,7 @@
 
 // 在窗口中拖动时由我们自己处理，主循环照常运行，各个系统相同。拖出窗口后交给系统，
 // 这时主循环停在 SDL_PumpEvents 中，直到松开，所以在系统的回调中更新和绘制。
+// 系统不支持时，仍然由我们自己处理，可以拖到自己的其他窗口。
 
 // 以下数值来自 AppKit 的 NSDragDestination 和 NSMorphingDragImageController。
 #define PERIODIC_INTERVAL SDL_MS_TO_NS(50)
@@ -13,27 +14,29 @@
 
 typedef enum DragKind {
 	DRAG_NONE,
-	DRAG_LOCAL,   // 在自己的窗口中拖动
+	DRAG_LOCAL,   // 在自己的窗口中拖动，包括拖到另一个窗口
 	DRAG_SYSTEM,  // 从自己的窗口拖出后，由系统处理
 	DRAG_EXTERNAL // 来自其他应用
 } DragKind;
 
 static struct {
 	DragKind kind;
-	const View *root;
-	SDL_WindowID window;
+	const View *home;        // 从哪个窗口开始拖动，来自其他应用时为 NULL
+	const View *root;        // 指针在哪个窗口中
+	SDL_WindowID window;     // home 所在的窗口
 	View *source, *target;   // 视图销毁时清空
 	DraggingSource rules;
 	DraggingItem *items;     // 复制的一份，frame 换算到窗口中的位置
 	int item_count;
 	bool contents_known;     // 可以交给接收的一方
 	DragTypes types;
-	SDL_FPoint start, location;
+	SDL_FPoint start, point; // 按下的位置和现在的位置，以 home 的左上角为原点，items 和预览图也是
+	SDL_FPoint location;     // 现在的位置，以 root 的左上角为原点
 	DragOperation allowed, operation; // 来源允许的操作，target 接受的操作
 	Uint64 edge_time, scroll_time;    // 开始停在边缘的时间，上次滚动的时间
 	Uint64 update_time;               // 上次询问 target 的时间
 	double held;                      // 已经滚动了多久
-	bool stays_inside;                // 系统不支持拖出窗口
+	bool stays_inside;                // 系统不支持拖出窗口，由我们自己处理
 	SDL_FRect *landing;               // 松开后预览图滑到哪里，没有时为 NULL
 } drag;
 
@@ -47,7 +50,7 @@ static struct {
 	int item_count;
 	DragOperation operation;
 	DragTypes types;
-	SDL_FPoint location;
+	SDL_FPoint location, point; // 松开的位置，见 drag
 	Uint64 start; // 0 表示还没有开始
 	float progress;
 } returning;
@@ -213,7 +216,7 @@ static DragOperation filter_operations(DragOperation operations) {
 }
 
 static SDL_FPoint get_offset(void) {
-	return (SDL_FPoint){drag.location.x - drag.start.x, drag.location.y - drag.start.y};
+	return (SDL_FPoint){drag.point.x - drag.start.x, drag.point.y - drag.start.y};
 }
 
 static void end_returning(void) {
@@ -225,6 +228,7 @@ static void end_returning(void) {
 		get_destination(target)->ended(target, &info); // 可能销毁 source
 	}
 	View *source = returning.source;
+	SDL_FPoint point = returning.point;
 	void (SDLCALL *ended)(View *view, SDL_FPoint location, DragOperation operation) = returning.rules.ended;
 	DragOperation operation = returning.operation;
 	free_items(returning.items, returning.item_count);
@@ -232,21 +236,24 @@ static void end_returning(void) {
 	SDL_zero(returning);
 	if (!source) return;
 	view_set_needs_display(source);
-	if (ended) ended(source, info.location, operation);
+	if (ended) ended(source, point, operation);
 }
 
 // 取消时预览图先滑回原来的位置，放下时滑到 landing，再告诉双方。slides 为假时已经由系统移动过。
 static void end_session(DragOperation operation, bool slides) {
 	View *source = drag.source;
 	DraggingSource rules = drag.rules;
-	SDL_FPoint location = drag.location, offset = get_offset();
+	SDL_FPoint point = drag.point, offset = get_offset();
 	SDL_FRect *frames = slides && drag.root ? drag.landing : NULL;
-	if (slides && drag.root && !frames && !operation) {
+	if (frames) { // landing 以 root 的左上角为原点
+		offset.x += drag.location.x - drag.point.x;
+		offset.y += drag.location.y - drag.point.y;
+	} else if (slides && drag.home && !operation) {
 		frames = SDL_malloc((size_t)drag.item_count * sizeof *frames);
 		for (int i = 0; frames && i < drag.item_count; i++) frames[i] = drag.items[i].frame;
 	}
 	if (frames) {
-		returning.root = drag.root;
+		returning.root = drag.landing ? drag.root : drag.home;
 		returning.source = source;
 		returning.target = drag.landing ? drag.target : NULL;
 		returning.rules = rules;
@@ -255,7 +262,8 @@ static void end_session(DragOperation operation, bool slides) {
 		returning.frames = frames;
 		returning.operation = operation;
 		returning.types = drag.types;
-		returning.location = location;
+		returning.location = drag.location;
+		returning.point = point;
 		for (int i = 0; i < drag.item_count; i++) {
 			returning.items[i].frame.x += offset.x;
 			returning.items[i].frame.y += offset.y;
@@ -269,7 +277,7 @@ static void end_session(DragOperation operation, bool slides) {
 	}
 	clear_drag();
 	view_set_needs_display(source);
-	if (source && rules.ended) rules.ended(source, location, operation);
+	if (source && rules.ended) rules.ended(source, point, operation);
 }
 
 SDL_Surface *view_create_dragging_image(View *view) {
@@ -317,14 +325,14 @@ bool view_begin_dragging_session(View *view, const DraggingItem *items, int coun
 		}
 	}
 	drag.kind = DRAG_LOCAL;
-	drag.root = root;
+	drag.root = drag.home = root;
 	drag.window = window;
 	drag.source = view;
 	drag.rules = *source;
 	drag.contents_known = true;
 	drag.types = get_types(drag.items, drag.item_count);
 	drag.start = start;
-	drag.location = touch.location;
+	drag.location = drag.point = touch.location;
 	view_cancel_touch(); // 之后的移动和松开由这里处理，可能销毁 view
 	if (!drag.root) return true;
 	drag.allowed = filter_operations(drag.rules.within_application);
@@ -333,12 +341,49 @@ bool view_begin_dragging_session(View *view, const DraggingItem *items, int coun
 	return true;
 }
 
-// 拖出窗口，交给系统。
+// MARK: ---离开窗口---
+static bool covers(const View *root, SDL_FPoint point) {
+	return point.x >= root->x && point.y >= root->y && point.x < root->x + root->width && point.y < root->y + root->height;
+}
+
+// 指针在自己的哪个窗口中，都不在时为 home。location 为在其中的位置。最近激活的窗口在上面。
+// Wayland 不告诉应用窗口在屏幕上的位置，只能留在原来的窗口中。
+static const View *find_window(SDL_FPoint *location) {
+	SDL_Window *home = SDL_GetWindowFromID(drag.window);
+	const char *driver = SDL_GetCurrentVideoDriver();
+	SDL_Window **windows = home && driver && SDL_strcmp(driver, "wayland") != 0 && !covers(drag.home, drag.point) ? SDL_GetWindows(NULL) : NULL;
+	const View *found = drag.home;
+	Sint64 highest = -1;
+	*location = drag.point;
+	for (int i = 0; windows && windows[i]; i++) {
+		const View *root = view_get_root(windows[i]);
+		Sint64 order = SDL_GetNumberProperty(SDL_GetWindowProperties(windows[i]), VIEW_WINDOW_ORDER_PROPERTY, 0);
+		int x, y, home_x, home_y;
+		if (!root || windows[i] == home || order <= highest || SDL_GetWindowFlags(windows[i]) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) continue;
+		if (!SDL_GetWindowPosition(windows[i], &x, &y) || !SDL_GetWindowPosition(home, &home_x, &home_y)) continue;
+		float unit = view_get_window_unit(windows[i]), home_unit = view_get_window_unit(home);
+		SDL_FPoint point = {((float)(home_x - x) + drag.point.x * home_unit) / unit, ((float)(home_y - y) + drag.point.y * home_unit) / unit};
+		if (!covers(root, point)) continue;
+		found = root;
+		highest = order;
+		*location = point;
+	}
+	SDL_free(windows);
+	return found;
+}
+
+static bool has_other_window(void) {
+	SDL_Window **windows = SDL_GetWindows(NULL);
+	bool found = false;
+	for (int i = 0; windows && windows[i] && !found; i++) found = SDL_GetWindowID(windows[i]) != drag.window && view_get_root(windows[i]);
+	SDL_free(windows);
+	return found;
+}
+
+// 拖出窗口，交给系统。没有其他窗口，也不能放到其他应用时，留在窗口中。
 static bool hand_over(void) {
-	const View *root = drag.root;
-	SDL_FPoint point = drag.location;
-	bool inside = point.x >= root->x && point.y >= root->y && point.x < root->x + root->width && point.y < root->y + root->height;
-	if (inside || drag.stays_inside || !drag.rules.outside_application) return false;
+	SDL_FPoint point = drag.point;
+	if (covers(drag.home, point) || drag.stays_inside || !(drag.rules.outside_application || has_other_window())) return false;
 	leave_target();
 	SDL_Window *window = SDL_GetWindowFromID(drag.window);
 	SDL_FPoint offset = get_offset();
@@ -371,9 +416,14 @@ DragOperation view_get_dragging_operation(void) {
 
 void view_move_dragging(SDL_FPoint location) {
 	if (drag.kind != DRAG_LOCAL) return;
-	drag.location = location;
+	drag.point = location;
 	view_set_needs_display(NULL);
 	if (hand_over()) return;
+	const View *root = find_window(&location);
+	if (root != drag.root) leave_target();
+	if (drag.kind != DRAG_LOCAL) return; // 回调中已经取消
+	drag.root = root;
+	drag.location = location;
 	drag.allowed = filter_operations(drag.rules.within_application);
 	update_target();
 }
@@ -395,9 +445,17 @@ void view_forget_dragging(const View *view) {
 		SDL_free(returning.frames);
 		SDL_zero(returning);
 	}
-	if (drag.root != view) return;
-	if (drag.kind == DRAG_SYSTEM) drag.root = NULL; // 等系统结束
-	else clear_drag();
+	bool leaves = drag.home == view;
+	if (leaves) drag.home = NULL;
+	if (drag.root != view && !leaves) return;
+	if (drag.root == view) drag.root = NULL;
+	if (drag.kind == DRAG_SYSTEM) return; // 等系统结束
+	if (leaves || !drag.home) {
+		clear_drag();
+		return;
+	}
+	drag.root = drag.home; // 只是指针所在的另一个窗口关闭了
+	drag.location = drag.point;
 }
 
 // 其他应用的内容进入窗口。
@@ -461,7 +519,7 @@ static DragOperation handle_system_drag(SDL_Window *window, const SystemDragEven
 	if (event->phase == SYSTEM_DRAG_ENDED) {
 		if (!ours) return DRAG_OPERATION_NONE;
 		leave_target();
-		drag.location = event->location;
+		drag.location = drag.point = event->location;
 		end_session(event->operation, false); // 系统已经把预览图移回去
 		wake_main_loop(window);
 		return DRAG_OPERATION_NONE;
@@ -487,8 +545,9 @@ static DragOperation handle_system_drag(SDL_Window *window, const SystemDragEven
 			operation = drag.operation;
 		}
 	}
-	if (ours) view_refresh_window(window);
-	else wake_main_loop(window);
+	if (!ours) wake_main_loop(window);
+	else if (event->phase == SYSTEM_DRAG_TICK) view_refresh_windows();
+	else view_refresh_window(window);
 	return operation;
 }
 
@@ -542,10 +601,14 @@ bool view_update_dragging(const View *root, Uint64 now, Uint64 *next) {
 
 bool view_draw_dragging(const View *root, ViewDrawContext *ctx) {
 	bool slides = returning.root == root;
-	if (!slides && (drag.kind != DRAG_LOCAL || drag.root != root)) return true;
+	if (!slides && (drag.kind != DRAG_LOCAL || (drag.root != root && drag.home != root))) return true;
 	const DraggingItem *items = slides ? returning.items : drag.items;
 	int count = slides ? returning.item_count : drag.item_count;
 	SDL_FPoint offset = slides ? (SDL_FPoint){0} : get_offset();
+	if (!slides && root != drag.home) { // 在另一个窗口中的部分
+		offset.x += drag.location.x - drag.point.x;
+		offset.y += drag.location.y - drag.point.y;
+	}
 	for (int i = 0; i < count; i++) {
 		SDL_FRect frame = items[i].frame;
 		frame.x += offset.x;

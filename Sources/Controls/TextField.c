@@ -127,7 +127,7 @@ static float get_origin(TextField *field, TextLayout *layout) {
 static void reveal_caret(TextField *field) {
 	TextLayout *layout = get_layout(field);
 	float visible = get_visible_width(field), width = layout ? text_layout_get_width(layout) : 0;
-	if (!field->base.is_first_responder || width <= visible) {
+	if (!field->base.is_first_responder || width <= visible || field->shows_start) {
 		field->scroll = 0;
 		return;
 	}
@@ -244,6 +244,16 @@ static bool has_selection(const TextField *field) {
 static void reset_caret(TextField *field) {
 	field->blink_start = SDL_GetTicksNS();
 	field->caret_alpha = 1;
+	field->shows_start = false;
+	reveal_caret(field);
+}
+
+// 与 selectText: 相同，全选并从头显示。
+static void select_text(TextField *field) {
+	field->anchor = 0;
+	field->caret = field->length;
+	reset_caret(field);
+	field->shows_start = true;
 	reveal_caret(field);
 }
 
@@ -460,6 +470,27 @@ static Command get_command(const KeyPress *press) {
 	}
 }
 
+// 正在处理回车的输入框，回调中销毁后为 NULL。可以嵌套。
+typedef struct Submission {
+	TextField *field;
+	struct Submission *outer;
+} Submission;
+static Submission *submissions;
+
+// 顺序与 NSTextField 的 textDidEndEditing: 相同：先提交，没有设置时触发默认按钮。之后仍然是第一响应者时全选，继续输入。
+static void submit(TextField *field, const KeyPress *press) {
+	View *view = &field->base, *root = view;
+	while (root->parent) root = root->parent;
+	Submission submission = {field, submissions};
+	submissions = &submission;
+	end_step(field);
+	view_set_needs_display(view);
+	if (field->on_submit) field->on_submit(field);
+	else view_perform_key_equivalent(root, press);
+	submissions = submission.outer;
+	if (submission.field && view->is_first_responder) select_text(field);
+}
+
 static bool SDLCALL press_began(View *view, const KeyPress *press) {
 	TextField *field = TO_VIEW(view, TextField);
 	if (!(press->modifiers & COMMAND_MOD)) cursor_set_hidden_until_mouse_moves(true); // 与 NSTextView 相同
@@ -480,10 +511,7 @@ static bool SDLCALL press_began(View *view, const KeyPress *press) {
 		if (validate_command(view, command, NULL) == COMMAND_ENABLED) perform_command(view, command);
 		return true;
 	} else if (press->key == SDLK_RETURN || press->key == SDLK_KP_ENTER) {
-		if (!field->on_submit) return false;
-		text_field_select(field, 0, field->length);
-		view_set_needs_display(view);
-		field->on_submit(field);
+		submit(field, press); // 之后不能再使用 field，可能已经销毁
 		return true;
 	} else if (press->key < SDLK_SPACE || press->key & (SDLK_SCANCODE_MASK | SDLK_EXTENDED_MASK)) {
 		return false; // Tab、Esc 和功能键
@@ -677,13 +705,11 @@ static void SDLCALL first_responder_changed(View *view) {
 	TextField *field = TO_VIEW(view, TextField);
 	finish_composition(field);
 	end_step(field);
+	bool selects = view->is_first_responder && !field->selecting && !field->keeps_selection;
 	if (!view->is_first_responder) field->selecting = false;
-	else if (!field->selecting && !field->keeps_selection) {
-		field->anchor = 0;
-		field->caret = field->length;
-	}
 	field->keeps_selection = false;
-	reset_caret(field);
+	if (selects) select_text(field);
+	else reset_caret(field);
 }
 
 // MARK: ---Blink---
@@ -854,6 +880,9 @@ static void SDLCALL deinit_view(View *view) {
 void text_field_deinit(TextField *field) {
 	if (!field) return;
 	if (edit_menu && edit_menu->is_open && edit_menu->view == &field->base) menu_cancel_tracking();
+	for (Submission *submission = submissions; submission; submission = submission->outer) {
+		if (submission->field == field) submission->field = NULL;
+	}
 	label_deinit(&field->label);
 	destroy_history(field);
 	if (field->capacity) SDL_free((char *)field->text);
