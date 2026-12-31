@@ -225,3 +225,13 @@ bool system_application_get_name(char *name, size_t size) {
 	(void)size;
 	return false;
 }
+
+void system_menu_attach_key(SDL_Window *window) {
+	(void)window;
+}
+
+bool system_menu_is_key(const SDL_KeyboardEvent *key) {
+	const SDL_Keymod others = SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI;
+	if (key->type != SDL_EVENT_KEY_DOWN || key->mod & others) return false;
+	return key->key == SDLK_APPLICATION || key->key == SDLK_MENU || (key->key == SDLK_F10 && key->mod & SDL_KMOD_SHIFT);
+}

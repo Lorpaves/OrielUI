@@ -1,4 +1,5 @@
 #include "Platform/ScrollGesture.h"
+#include "Platform/SystemMenu.h"
 #include "Platform/SystemMouse.h"
 #include "Graphics/Renderer.h"
 #include "ViewInternal.h"
@@ -14,6 +15,10 @@
 #define VELOCITY_WEIGHT 0.8f      // 最近一次移动所占的比例
 #define VELOCITY_MIN_TIME 0.002   // 间隔太短的移动不计算
 #define VELOCITY_MAX_TIME 0.2     // 停了这么久之后重新计算
+
+#define OUTSIDE -1e6f // 指针离开窗口之后的位置
+// 以下从 NSView 中读取。
+#define SELECTION_DISTANCE 5.0f // 用键盘打开的菜单与选中内容的距离
 
 // MARK: ---重新绘制---
 static bool needs_display;
@@ -68,6 +73,7 @@ static struct { View *view; float amount; bool responds; } touchpad[2];
 
 // 鼠标最近的位置，内容在它下面移动之后还需要使用。
 static struct { const View *root, *target; SDL_FPoint location; bool held; } pointer; // 只用来比较
+static bool nested; // 正在由 view_refresh_window 更新，指针在系统的菜单上，或者正在拖到其他应用
 static const View *guarded;
 static const View *window_root; // 正在处理事件的最外层的视图，回调中销毁后为 NULL
 static View *scrolling_view;    // 正在响应触控板手势的视图，直到惯性结束
@@ -101,6 +107,7 @@ void view_forget_events(View *view) {
 	if (window_root == view) window_root = NULL;
 	view_cancel_scroll(view);
 	view_forget_dragging(view);
+	view_forget_tool_tip(view);
 	view_forget_window(view);
 	while (view->gestures) view_remove_gesture(view, view->gestures);
 }
@@ -311,6 +318,7 @@ static Menu *get_menu(View *view, SDL_FPoint location) {
 }
 
 static void show_menu(Menu *menu, View *view, SDL_FPoint location) {
+	view_abort_tool_tip();
 	present_menu(menu, view, location);
 	view_set_needs_display(view);
 }
@@ -321,6 +329,28 @@ static bool open_menu(View *root, SDL_FPoint location) {
 		Menu *menu = get_menu(view, location);
 		if (!menu) continue;
 		show_menu(menu, view, location);
+		return true;
+	}
+	return false;
+}
+
+// 位置与 NSView 的 showContextMenuForSelection: 相同：没有说明选中内容的位置时在正中，否则在它的下面，又高又窄的在旁边。
+bool view_show_context_menu_for_selection(View *view) {
+	View *root = view;
+	while (root && root->parent) root = root->parent;
+	for (; view; view = view->parent) {
+		if (!has_menu(view)) continue;
+		SDL_FPoint center = {SDL_floorf(view->x + view->width / 2), SDL_floorf(view->y + view->height / 2)}, point = center;
+		if (view->responder && view->responder->selection_anchor_rect) {
+			SDL_FRect rect;
+			if (!view->responder->selection_anchor_rect(view, &rect)) continue;
+			center = (SDL_FPoint){rect.x + rect.w / 2, rect.y + rect.h / 2};
+			point = rect.w <= rect.h ? (SDL_FPoint){rect.x + rect.w, rect.y} : (SDL_FPoint){rect.x, rect.y + rect.h + SELECTION_DISTANCE};
+		}
+		Menu *menu = get_menu(view, view_convert_to_root(view, center));
+		if (!menu) continue;
+		point = view_convert_to_root(view, point);
+		show_menu(menu, view, (SDL_FPoint){SDL_clamp(point.x, root->x, root->x + root->width), SDL_clamp(point.y, root->y, root->y + root->height)});
 		return true;
 	}
 	return false;
@@ -493,6 +523,7 @@ static void track_window(View *root, SDL_Window *window) {
 	if (attached) return;
 	view_attach_dragging(window);
 	system_mouse_attach(window, accepts_first_mouse);
+	system_menu_attach_key(window);
 }
 
 static SDL_FPoint get_translation(void) {
@@ -684,41 +715,6 @@ static void move_hover(View *root) {
 }
 
 // MARK: ---指针的形状---
-static SDL_SystemCursor shown_cursor = SDL_SYSTEM_CURSOR_DEFAULT;
-static bool drag_cursor_shown; // 正在显示拖动时的指针
-static bool nested;            // 正在由 view_refresh_window 更新，指针在系统的菜单上，或者正在拖到其他应用
-
-// 只在需要改变时设置，不影响应用自己设置的指针。
-static void set_cursor(SDL_SystemCursor shape) {
-	static SDL_Cursor *cursor;
-	if ((shape == shown_cursor && !drag_cursor_shown) || !SDL_WasInit(SDL_INIT_VIDEO)) return;
-	shown_cursor = shape;
-	drag_cursor_shown = false;
-	SDL_Cursor *created = SDL_CreateSystemCursor(shape);
-	if (!created) return; // 系统没有这种形状，保持不变
-	SDL_SetCursor(created);
-	SDL_DestroyCursor(cursor);
-	cursor = created;
-}
-
-// 拖动时表示松开后会做什么。
-static void set_drag_cursor(DragOperation operation) {
-	static SDL_Cursor *cursors[3]; // 与程序同生命周期
-	if (!SDL_WasInit(SDL_INIT_VIDEO)) return;
-	int index = operation & DRAG_OPERATION_COPY ? 1 : operation & DRAG_OPERATION_LINK ? 2 : 0;
-	if (index && !cursors[index]) cursors[index] = system_drag_create_cursor(operation);
-	drag_cursor_shown = index && cursors[index];
-	if (drag_cursor_shown) {
-		SDL_SetCursor(cursors[index]);
-		return;
-	}
-#ifdef SDL_PLATFORM_APPLE
-	set_cursor(SDL_SYSTEM_CURSOR_DEFAULT);
-#else
-	set_cursor(operation ? SDL_SYSTEM_CURSOR_DEFAULT : SDL_SYSTEM_CURSOR_NOT_ALLOWED);
-#endif
-}
-
 // 由最里面设置了形状的视图决定。按住时为响应的视图。
 static SDL_SystemCursor find_cursor(View *root) {
 	View *view = current.active && current.touch.view ? current.touch.view : view_hit_test(root, pointer.location);
@@ -731,20 +727,26 @@ static SDL_SystemCursor find_cursor(View *root) {
 }
 
 static void update_cursor(View *root) {
-	if (view_is_dragging()) set_drag_cursor(view_get_dragging_operation());
-	else set_cursor(find_cursor(root));
+	if (view_is_dragging()) cursor_show_drag(view_get_dragging_operation());
+	else cursor_show(find_cursor(root));
 }
 
 // MARK: ---内容在指针下面移动---
 // 指针没有动，但是滚动、布局或动画之后下面换了视图，或者松开时在别的视图上。
 static bool is_cursor_stale(View *root) {
-	if (pointer.root != root || nested || view_is_dragging() || !SDL_WasInit(SDL_INIT_VIDEO)) return false;
-	return drag_cursor_shown || find_cursor(root) != shown_cursor;
+	return pointer.root == root && !nested && !view_is_dragging() && !cursor_is_shown(find_cursor(root));
 }
 
 bool view_needs_pointer_update(View *root) {
 	View *target;
 	return (find_hovered(root, &target) && is_hover_stale(target)) || is_cursor_stale(root);
+}
+
+bool view_get_pointed(View *root, View **target, SDL_FPoint *location) {
+	*target = NULL;
+	*location = pointer.location;
+	if (pointer.root != root) return true; // 指针在别的窗口中
+	return !nested && !view_is_dragging() && find_hovered(root, target);
 }
 
 void view_update_pointer(View *root) {
@@ -812,15 +814,56 @@ bool view_send_scroll(View *root, const ScrollGesture *gesture) {
 }
 
 // MARK: ---分发---
+bool view_send_to_monitors(View *root, MonitoredEvent event) {
+	// 菜单打开和拖放时的事件由它们处理，与 AppKit 的跟踪循环相同。
+	if (!event_has_monitor((Uint32)event.type) || view_find_modal(root) || view_is_dragging()) return true;
+	event.root = root;
+	event.location = pointer.location;
+	return event_send_to_monitors(&event) && window_root; // 回调中可能已经销毁
+}
+
+static bool monitor_button(View *root, const Touch *touch, bool pressed) {
+	static const EventMask types[3][2] = {
+		{EVENT_MASK_LEFT_MOUSE_UP, EVENT_MASK_LEFT_MOUSE_DOWN}, {EVENT_MASK_RIGHT_MOUSE_UP, EVENT_MASK_RIGHT_MOUSE_DOWN},
+		{EVENT_MASK_OTHER_MOUSE_UP, EVENT_MASK_OTHER_MOUSE_DOWN}
+	};
+	int index = touch->button == SDL_BUTTON_LEFT ? 0 : touch->button == SDL_BUTTON_RIGHT ? 1 : 2;
+	return view_send_to_monitors(root, (MonitoredEvent){
+		.type = types[index][pressed], .button = touch->button, .click_count = touch->tap_count, .modifiers = touch->modifiers, .timestamp = touch->timestamp
+	});
+}
+
+static bool monitor_motion(View *root, SDL_MouseButtonFlags held, Uint64 time) {
+	Uint8 button = 0;
+	for (Uint8 i = 1; i <= 32 && !button; i++) button = held & SDL_BUTTON_MASK(i) ? i : 0;
+	return view_send_to_monitors(root, (MonitoredEvent){
+		.type = button ? EVENT_MASK_MOUSE_DRAGGED : EVENT_MASK_MOUSE_MOVED, .button = button, .modifiers = SDL_GetModState(), .timestamp = time
+	});
+}
+
 static bool follows_window_state(const View *view) {
 	bool found = view->background.type == BACKGROUND_GLASS || view->background.type == BACKGROUND_MATERIAL_BEHIND_WINDOW;
 	for (const View *child = view->first_child; child && !found; child = child->next_sibling) found = follows_window_state(child);
 	return found;
 }
 
-static void handle_motion(View *root, SDL_FPoint location, bool held, Uint64 time) {
+// 事件发生的时间，不是处理它的时间。连续处理几个移动时，才能算出正确的速度。
+static Uint64 get_event_time(Uint64 timestamp) {
+	return timestamp ? timestamp : SDL_GetTicksNS();
+}
+
+// 正在响应的键，没有时为左键。
+static SDL_MouseButtonFlags get_held_mask(void) {
+	return SDL_BUTTON_MASK(current.active ? current.touch.button : SDL_BUTTON_LEFT);
+}
+
+// flags 为按住的全部键。
+static void handle_motion(View *root, SDL_FPoint location, SDL_MouseButtonFlags flags, Uint64 time) {
+	bool held = flags & get_held_mask();
+	if (location.x != pointer.location.x || location.y != pointer.location.y) cursor_set_hidden_until_mouse_moves(false);
 	pointer.root = root;
 	pointer.location = location;
+	if (location.x > OUTSIDE && !monitor_motion(root, flags, time)) return;
 	pointer.held = held;
 	if (view_is_dragging()) {
 		if (held) view_move_dragging(location);
@@ -832,16 +875,6 @@ static void handle_motion(View *root, SDL_FPoint location, bool held, Uint64 tim
 		move_hover(root);
 	}
 	if (window_root) update_cursor(root);
-}
-
-// 事件发生的时间，不是处理它的时间。连续处理几个移动时，才能算出正确的速度。
-static Uint64 get_event_time(Uint64 timestamp) {
-	return timestamp ? timestamp : SDL_GetTicksNS();
-}
-
-// 正在响应的键，没有时为左键。
-static SDL_MouseButtonFlags get_held_mask(void) {
-	return SDL_BUTTON_MASK(current.active ? current.touch.button : SDL_BUTTON_LEFT);
 }
 
 // 右键先交给正在显示的菜单，返回它是否处理。
@@ -880,6 +913,8 @@ static void handle_button(View *root, const SDL_MouseButtonEvent *button, SDL_FP
 		if (window_root) update_cursor(root);
 		return;
 	}
+	if (!monitor_button(root, &touch, pressed)) return;
+	if (pressed) view_abort_tool_tip();
 	if (is_captured() && current.touch.button != touch.button) return; // 按住一个键时不响应其他键
 	View *modal = touch.button == SDL_BUTTON_LEFT ? NULL : view_find_modal(root);
 	if (modal && (touch.button != SDL_BUTTON_RIGHT || send_right_button(modal, &touch, pressed) || !window_root)) return;
@@ -913,14 +948,17 @@ static bool handle_event(View *root, const SDL_Event *event) {
 	if (touchpad_gesture_from_event(event, &pinch)) {
 		pinch.x /= unit;
 		pinch.y /= unit;
-		view_send_touchpad(root, &pinch);
+		static const EventMask types[] = {[TOUCHPAD_MAGNIFY] = EVENT_MASK_MAGNIFY, [TOUCHPAD_ROTATE] = EVENT_MASK_ROTATE, [TOUCHPAD_SMART_MAGNIFY] = EVENT_MASK_SMART_MAGNIFY};
+		MonitoredEvent monitored = {.type = types[pinch.type], .modifiers = SDL_GetModState(), .timestamp = get_event_time(event->common.timestamp), .touchpad = &pinch};
+		if (view_send_to_monitors(root, monitored)) view_send_touchpad(root, &pinch);
 		return false;
 	}
 	ScrollGesture gesture;
 	if (scroll_gesture_from_event(event, &gesture)) {
 		gesture.x /= unit;
 		gesture.y /= unit;
-		return view_send_scroll(root, &gesture);
+		MonitoredEvent monitored = {.type = EVENT_MASK_SCROLL_WHEEL, .modifiers = SDL_GetModState(), .timestamp = get_event_time(event->common.timestamp), .scroll = &gesture};
+		return view_send_to_monitors(root, monitored) && view_send_scroll(root, &gesture);
 	}
 	switch (event->type) {
 		case SDL_EVENT_KEY_DOWN:
@@ -928,18 +966,21 @@ static bool handle_event(View *root, const SDL_Event *event) {
 		case SDL_EVENT_TEXT_INPUT: view_send_text(root, event->text.text); break;
 		case SDL_EVENT_TEXT_EDITING: view_send_marked_text(root, event->edit.text, event->edit.start, event->edit.length); break;
 		case SDL_EVENT_MOUSE_MOTION:
-			handle_motion(root, (SDL_FPoint){event->motion.x / unit, event->motion.y / unit}, event->motion.state & get_held_mask(), get_event_time(event->motion.timestamp));
+			handle_motion(root, (SDL_FPoint){event->motion.x / unit, event->motion.y / unit}, event->motion.state, get_event_time(event->motion.timestamp));
 			break;
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
 		case SDL_EVENT_MOUSE_BUTTON_UP:
 			handle_button(root, &event->button, (SDL_FPoint){event->button.x / unit, event->button.y / unit});
 			break;
 		case SDL_EVENT_WINDOW_MOUSE_LEAVE: // 取消悬停。按住时仍由原来的视图响应
-			if (!(SDL_GetMouseState(NULL, NULL) & get_held_mask())) handle_motion(root, (SDL_FPoint){-1e6f, -1e6f}, false, SDL_GetTicksNS());
+			if (!(SDL_GetMouseState(NULL, NULL) & get_held_mask())) handle_motion(root, (SDL_FPoint){OUTSIDE, OUTSIDE}, 0, SDL_GetTicksNS());
 			break;
 		case SDL_EVENT_WINDOW_RESIZED:
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
-			if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) view_end_dragging(true);
+			if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+				view_end_dragging(true);
+				cursor_set_hidden_until_mouse_moves(false);
+			}
 			if (present_menu && view_find_modal(root)) {
 				present_menu(NULL, NULL, (SDL_FPoint){0}); // 关闭菜单
 				return true;

@@ -6,7 +6,7 @@
 cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate
-./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state
+./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey
 ```
 
 ## 目录
@@ -69,7 +69,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `ViewLayout` | 计算大小和位置 |
 | `Responder` | 响应事件的方法和手势，用法与 `UIResponder`、`UIGestureRecognizer` 相同。鼠标的各个键、第一响应者、按下和松开按键、修饰键、文字、拷贝等命令和 Tab 切换 |
 | `Dragging` | 拖放，用法与 `NSDraggingSource`、`NSDraggingDestination` 相同 |
-| `ViewEvent` | 把鼠标的按下、移动、松开、悬停和滚动交给对应的视图，识别手势，更新指针的形状 |
+| `ViewEvent` | 把鼠标的按下、移动、松开、悬停和滚动交给对应的视图，识别手势，更新指针的形状，弹出右键菜单 |
+| `EventMonitor` | 在交给视图之前拦截事件，与 `NSEvent` 的 `addLocalMonitorForEventsMatchingMask:handler:` 相同 |
+| `Cursor` | 指针的形状，可以使用自己的图片，打字时隐藏，与 `NSCursor` 相同 |
+| `ToolTip` | 视图的 `tool_tip`，指针停一会儿后显示，画在窗口的最上面 |
 | `ViewState` | 视图进入窗口、隐藏、改变外观和窗口激活时告诉它们，与 `NSView` 的 `viewDidMoveToWindow` 等相同 |
 | `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪、按渐变淡出、滤镜，以及跳过屏幕以外的视图 |
 | `ViewCapture` | 把视图存成图片，与 `NSView` 的 `cacheDisplayInRect:toBitmapImageRep:` 相同 |
@@ -125,7 +128,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |
 | `SystemBackdrop` | 透出窗口后面的桌面 | `.m` | 不支持 | 不支持 |
 | `SystemDrag` | 与其他应用之间的拖放 | `.m` | 只能拖进来，由 SDL 处理 | 只能拖进来，由 SDL 处理 |
-| `SystemMenu` | 系统的菜单和菜单栏 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
+| `SystemMenu` | 系统的菜单和菜单栏，用键盘打开右键菜单的键 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
 | `SystemMouse` | 窗口没有激活时的第一次点击，双击的时间 | `.m` | `.c` | `.c` |
 | `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |
 | `TouchpadGesture` | 触控板双指缩放、旋转和轻点两下 | `.m` | 只有缩放，需要 Wayland | 不支持 |

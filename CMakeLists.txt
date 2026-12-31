@@ -41,7 +41,10 @@ add_library(
 	Sources/Graphics/SystemColor.c
 	Sources/Graphics/Transform.c
 	Sources/View/Animation.c
+	Sources/View/Cursor.c
+	Sources/View/EventMonitor.c
 	Sources/View/Responder.c
+	Sources/View/ToolTip.c
 	Sources/View/ImageDraw.c
 	Sources/View/PathDraw.c
 	Sources/View/TextDraw.c

@@ -5,6 +5,7 @@
 #include "Platform/SystemFocus.h"
 #include "Platform/SystemText.h"
 #include "Foundation/utils.h"
+#include "View/Cursor.h"
 #include <float.h>
 
 // 以下数值与 macOS 27 的 NSTextField 一致，由实测得到。
@@ -461,6 +462,7 @@ static Command get_command(const KeyPress *press) {
 
 static bool SDLCALL press_began(View *view, const KeyPress *press) {
 	TextField *field = TO_VIEW(view, TextField);
+	if (!(press->modifiers & COMMAND_MOD)) cursor_set_hidden_until_mouse_moves(true); // 与 NSTextView 相同
 	if (field->mark_length) return true; // 组字时按键由输入法处理
 	bool changed = false;
 	Movement movement = get_movement(field, press->key, press->modifiers);
@@ -631,6 +633,18 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	view_become_first_responder(view);
 	view_set_needs_display(view);
 	return view->menu ? view->menu : get_edit_menu();
+}
+
+// 选中的文字，没有选中时为光标。
+static bool SDLCALL selection_anchor_rect(View *view, SDL_FRect *rect) {
+	TextField *field = TO_VIEW(view, TextField);
+	TextLayout *layout = get_layout(field);
+	float origin = get_origin(field, layout), height = get_line_height(field);
+	float start = layout ? text_layout_get_x(layout, get_start(field)) : 0, end = layout ? text_layout_get_x(layout, get_end(field)) : 0;
+	float left = SDL_max(origin + SDL_min(start, end), view->x), right = SDL_min(origin + SDL_max(start, end), view->x + view->width);
+	float inner_height = view->height - view->padding.top - view->padding.bottom;
+	*rect = (SDL_FRect){left, view->y + view->padding.top + (inner_height - height) / 2, SDL_max(0, right - left), height};
+	return true;
 }
 
 // 用键盘切换过来时全选，离开后从头显示。
@@ -830,7 +844,7 @@ static const ViewResponder responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
 	.accepts_first_mouse = view_always_accepts_first_mouse, .cursor_for_location = cursor_for_location, .press_began = press_began, .insert_text = insert_typed_text, .set_marked_text = set_marked_text,
 	.can_become_first_responder = can_become_first_responder, .first_responder_changed = first_responder_changed, .menu_for_location = menu_for_location,
-	.validate_command = validate_command, .perform_command = perform_command
+	.selection_anchor_rect = selection_anchor_rect, .validate_command = validate_command, .perform_command = perform_command
 };
 
 static const ViewClass text_field_class = {

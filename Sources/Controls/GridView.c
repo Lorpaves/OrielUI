@@ -1296,6 +1296,16 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	return view->menu;
 }
 
+static bool SDLCALL selection_anchor_rect(View *view, SDL_FRect *rect) {
+	const GridView *grid = TO_VIEW(view, GridView);
+	if (!grid->loaded || !has_path(grid, grid->selected_path)) return false;
+	SDL_FPoint offset = scroll_view_get_offset(&grid->scroll);
+	*rect = get_shown_frame(grid, grid->selected_path);
+	rect->x -= offset.x;
+	rect->y -= offset.y;
+	return true;
+}
+
 static void select_pressed(GridView *grid, GridPath path, SDL_Keymod modifiers) {
 	bool multiple = grid->allows_multiple_selection;
 	if (multiple && modifiers & SDL_KMOD_SHIFT) select_range(grid, has_path(grid, grid->anchor_path) ? grid->anchor_path : path, path);
@@ -1991,6 +2001,7 @@ static const ViewResponder *get_responder(void) {
 	responder.validate_command = validate_command;
 	responder.perform_command = perform_command;
 	responder.menu_for_location = menu_for_location;
+	responder.selection_anchor_rect = selection_anchor_rect;
 	return &responder;
 }
 

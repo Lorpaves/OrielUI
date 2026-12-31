@@ -2930,6 +2930,259 @@ static void create_states(ReviewDemo *review) {
 	add_control(review, "外层的外观", toggle_outer_appearance);
 }
 
+// MARK: ---悬停提示---
+static int tip_count;
+
+static const char *SDLCALL describe_location(View *view, SDL_FPoint location) {
+	static char text[64];
+	SDL_snprintf(text, sizeof text, "第 %d 次显示，指针在 (%.0f, %.0f)", ++tip_count, (double)(location.x - view->x), (double)(location.y - view->y));
+	return text;
+}
+
+static View *add_tip_card(ReviewDemo *review, SDL_FRect frame, char *title, const char *tip, SDL_Color color) {
+	View *card = add_box(review, frame, 12, color);
+	card->tool_tip = tip;
+	view_add_subview(card, &create_text(review, title, 14, (SDL_Color){255, 255, 255, 255})->base);
+	return card;
+}
+
+static void create_tool_tips(ReviewDemo *review) {
+	static const ViewResponder responder = {.string_for_tool_tip = describe_location};
+	static char *const names[] = {"剪切", "拷贝", "粘贴", "删除"};
+	static const char *const tips[] = {"剪切选中的内容", "拷贝选中的内容", "粘贴到光标的位置", "删除选中的内容"};
+	tip_count = 0;
+	add_tip_card(review, (SDL_FRect){0, 0, 210, 80}, "一行", "保存文稿", drag_colors[0]);
+	add_tip_card(review, (SDL_FRect){230, 0, 210, 80}, "很长的文字",
+		"把选中的内容拷贝到剪贴板，之后可以粘贴到其他应用中使用，不会改变原来的内容。再次拷贝时，会代替剪贴板中已有的内容。", drag_colors[0]);
+	View *outer = add_tip_card(review, (SDL_FRect){0, 96, 210, 120}, "外层", "外层的提示", drag_colors[1]);
+	View *inner = &review->boxes[review->box_count++];
+	view_init(inner);
+	set_size(inner, 110, 50);
+	inner->corner_radius = (CornerRadii){10, 10, 10, 10};
+	inner->alignment_x = inner->alignment_y = 0.5f;
+	inner->background = background_color((SDL_Color){20, 120, 60, 255});
+	inner->tool_tip = "里面的提示";
+	view_add_subview(inner, &create_text(review, "里面", 14, (SDL_Color){255, 255, 255, 255})->base);
+	outer->spacing = 8;
+	view_add_subview(outer, inner);
+	add_tip_card(review, (SDL_FRect){230, 96, 210, 120}, "内容会变化", NULL, drag_colors[1])->responder = &responder;
+	for (int i = 0; i < 4; i++) add_tip_card(review, (SDL_FRect){(float)i * 112, 232, 104, 60}, names[i], tips[i], drag_colors[2]);
+	add_tip_card(review, (SDL_FRect){300, 356, 140, 64}, "靠近边缘", "指针停在这张卡片的下半部分时，\n下面放不下三行文字，\n提示显示在指针的上面。", drag_colors[0]);
+}
+
+// MARK: ---自己的指针---
+// boxes 依次为画布和画上的点，用完后重复使用最早的。
+enum { DOT_COUNT = 60, BRUSH_IMAGE_SCALE = 2 };
+static struct { SDL_SystemCursor cursors[2]; int size, next; SDL_FPoint last; } brush;
+static const float brush_sizes[2] = {14, 32};
+
+// 黑白两圈，在任何颜色上都看得清。尖端在正中。
+static SDL_SystemCursor create_brush_cursor(float size) {
+	int width = (int)(size + 4) * BRUSH_IMAGE_SCALE;
+	SDL_Surface *image = SDL_CreateSurface(width, width, SDL_PIXELFORMAT_RGBA32);
+	for (int y = 0; image && y < width; y++) {
+		for (int x = 0; x < width; x++) {
+			float dx = ((float)x + 0.5f - (float)width / 2) / BRUSH_IMAGE_SCALE, dy = ((float)y + 0.5f - (float)width / 2) / BRUSH_IMAGE_SCALE;
+			float distance = SDL_sqrtf(dx * dx + dy * dy) - size / 2, alpha = SDL_clamp((1.5f - SDL_fabsf(distance)) * 2, 0, 1);
+			Uint8 shade = distance > 0 ? 255 : 0;
+			SDL_WriteSurfacePixel(image, x, y, shade, shade, shade, (Uint8)(alpha * 255));
+		}
+	}
+	SDL_SystemCursor cursor = cursor_create(image, BRUSH_IMAGE_SCALE, (SDL_FPoint){size / 2 + 2, size / 2 + 2});
+	SDL_DestroySurface(image);
+	return cursor;
+}
+
+static void add_dot(View *board, SDL_FPoint point) {
+	float size = brush_sizes[brush.size];
+	View *dot = &current->boxes[1 + brush.next++ % DOT_COUNT];
+	dot->hidden = false;
+	dot->width = dot->height = size;
+	dot->corner_radius = (CornerRadii){size / 2, size / 2, size / 2, size / 2};
+	*find_position(current, dot) = (SDL_FPoint){point.x - board->x - size / 2, point.y - board->y - size / 2};
+	brush.last = point;
+	request_layout(current);
+}
+
+static void SDLCALL paint_dots(GestureRecognizer *pan) {
+	float dx = pan->location.x - brush.last.x, dy = pan->location.y - brush.last.y;
+	if (pan->state == GESTURE_BEGAN || SDL_sqrtf(dx * dx + dy * dy) > brush_sizes[brush.size] / 3) add_dot(pan->view, pan->location);
+}
+
+static void SDLCALL switch_brush(Button *button) {
+	brush.size = !brush.size;
+	current->boxes[0].cursor = brush.cursors[brush.size];
+	button->label.text = brush.size ? "画笔：大" : "画笔：小";
+	view_set_needs_layout(&button->base);
+	request_layout(current);
+}
+
+static void destroy_brush(void) {
+	for (int i = 0; i < 2; i++) cursor_destroy(brush.cursors[i]);
+	SDL_zero(brush);
+}
+
+static void create_brush(ReviewDemo *review) {
+	for (int i = 0; i < 2; i++) brush.cursors[i] = create_brush_cursor(brush_sizes[i]);
+	View *board = add_box(review, (SDL_FRect){0, 0, STAGE_WIDTH, 260}, 14, (SDL_Color){255, 255, 255, 255});
+	board->view_class = &placed_class;
+	board->clip_to_bounds = true;
+	board->cursor = brush.cursors[0];
+	view_add_pan_gesture(board, paint_dots);
+	for (int i = 0; i < DOT_COUNT; i++) {
+		View *dot = &review->boxes[review->box_count++];
+		view_init(dot);
+		set_size(dot, 10, 10);
+		dot->hidden = true;
+		dot->user_interaction_enabled = false;
+		dot->background = background_color(drag_colors[i / 20]);
+		place(review, board, dot, 0, 0);
+	}
+	add_caption(review, "指针停在输入框上打字，再移动鼠标：", 0, 278);
+	add_field(review, 0, 0, 302, "");
+	add_control(review, "画笔：小", switch_brush);
+}
+
+// MARK: ---事件拦截---
+// boxes 只有面板。
+static struct { EventMonitor *clicks, *keys; bool blocks; int outside, inside; } watching;
+
+static void show_watching(const char *text) {
+	SDL_snprintf(current->info_text, sizeof current->info_text, "%s。外面的按钮 %d 次，里面的 %d 次", text, watching.outside, watching.inside);
+	update_info(current);
+}
+
+static void set_panel_shown(bool shown) {
+	current->boxes[0].hidden = !shown;
+	view_set_needs_layout(&current->boxes[0]);
+	request_layout(current);
+}
+
+// 点在面板外面时关闭它，拦截时外面的按钮不会响应。
+static bool SDLCALL close_outside(const MonitoredEvent *event, void *userdata) {
+	View *panel = userdata, *hit = view_hit_test(event->root, event->location);
+	while (hit && hit != panel) hit = hit->parent;
+	if (hit || panel->hidden) return true;
+	set_panel_shown(false);
+	show_watching("在外面点击，面板关闭");
+	return !watching.blocks;
+}
+
+static bool SDLCALL block_digits(const MonitoredEvent *event, void *userdata) {
+	(void)userdata;
+	bool digit = event->press->key >= SDLK_0 && event->press->key <= SDLK_9 && !(event->modifiers & (SDL_KMOD_SHIFT | SDL_KMOD_GUI | SDL_KMOD_CTRL));
+	if (digit) show_watching("拦住了一个数字");
+	return !digit;
+}
+
+static void SDLCALL open_panel(Button *button) {
+	(void)button;
+	set_panel_shown(true);
+}
+
+static void SDLCALL count_outside(Button *button) {
+	(void)button;
+	watching.outside++;
+	show_watching("点了外面的按钮");
+}
+
+static void SDLCALL count_inside(Button *button) {
+	(void)button;
+	watching.inside++;
+	show_watching("点了里面的按钮");
+}
+
+static void SDLCALL toggle_blocking(Button *button) {
+	watching.blocks = !watching.blocks;
+	button->label.text = watching.blocks ? "拦住外面的点击：开" : "拦住外面的点击：关";
+	view_set_needs_layout(&button->base);
+	request_layout(current);
+}
+
+static void stop_watching(void) {
+	event_remove_monitor(watching.clicks);
+	event_remove_monitor(watching.keys);
+	SDL_zero(watching);
+}
+
+static void create_monitors(ReviewDemo *review) {
+	static char *const titles[] = {"打开面板", "外面的按钮", "里面的按钮"};
+	static void (SDLCALL *const actions[])(Button *button) = {open_panel, count_outside, count_inside};
+	for (int i = 0; i < 3; i++) {
+		Button *button = &review->buttons[review->button_count++];
+		button_init(button, titles[i]);
+		button->on_click = actions[i];
+		if (i < 2) place(review, &review->stage, &button->base, (float)i * 110, 0);
+	}
+	add_caption(review, "这个输入框不能输入数字：", 0, 256);
+	add_field(review, 0, 0, 280, "");
+	View *panel = add_box(review, (SDL_FRect){0, 44, 260, 150}, 14, COLOR_WINDOW_BACKGROUND);
+	panel->shadow = (Shadow){.color = {0, 0, 0, 255}, .radius = 16, .offset_y = 6, .opacity = 0.25f};
+	panel->spacing = 14;
+	view_add_subview(panel, &create_text(review, "点外面会关闭", 15, COLOR_LABEL)->base);
+	view_add_subview(panel, &review->buttons[2].base);
+	watching.clicks = event_add_local_monitor(EVENT_MASK_MOUSE_DOWN, close_outside, panel);
+	watching.keys = event_add_local_monitor(EVENT_MASK_KEY_DOWN, block_digits, NULL);
+	add_control(review, "拦住外面的点击：关", toggle_blocking);
+	add_info(review, 0, 392);
+	show_watching("面板已经打开");
+}
+
+// MARK: ---用键盘打开右键菜单---
+static void SDLCALL report_menu_item(MenuItem *item) {
+	int row = current->table.clicked_row;
+	if (item->menu->view == &current->table.base && row >= 0) SDL_snprintf(current->info_text, sizeof current->info_text, "%s：%s", item->title, current->rows[row]);
+	else SDL_snprintf(current->info_text, sizeof current->info_text, "%s", item->title);
+	update_info(current);
+}
+
+static int SDLCALL count_menu_rows(TableView *table) {
+	(void)table;
+	return 8;
+}
+
+static View *SDLCALL create_menu_row(TableView *table, int row) {
+	(void)table;
+	Label *label = label_create(current->rows[row]);
+	View *cell = view_create();
+	label_set_font(label, 14, FONT_WEIGHT_REGULAR);
+	label->text_color = COLOR_LABEL;
+	cell->padding.left = 12;
+	cell->alignment_y = 0.5f;
+	view_add_subview(cell, &label->base);
+	return cell;
+}
+
+static void create_menu_keys(ReviewDemo *review) {
+	static char *const names[] = {"苹果", "香蕉", "橙子", "葡萄", "西瓜", "草莓", "桃子", "梨"};
+	for (int i = 0; i < 8; i++) review->rows[i] = names[i];
+	Menu *row_menu = review->menus[review->menu_count++] = menu_create(), *button_menu = review->menus[review->menu_count++] = menu_create();
+	menu_add_item(row_menu, "打开这一行", report_menu_item, 0);
+	menu_add_item(row_menu, "删除这一行", report_menu_item, 0);
+	menu_add_item(button_menu, "按钮自己的菜单", report_menu_item, 0);
+	TableView *table = &review->table;
+	table_view_init(table);
+	table->row_count = count_menu_rows;
+	table->cell_for_row = create_menu_row;
+	table->row_height = 30;
+	table->base.menu = row_menu;
+	table->base.background = background_color((SDL_Color){255, 255, 255, 255});
+	table->base.corner_radius = (CornerRadii){12, 12, 12, 12};
+	set_size(&table->base, STAGE_WIDTH, 210);
+	place(review, &review->stage, &table->base, 0, 0);
+	add_field(review, 0, 0, 230, "选中几个字再按");
+	Button *button = &review->buttons[review->button_count++];
+	button_init(button, "有菜单的按钮");
+	button->base.focus_rule = FOCUS_ALWAYS;
+	button->base.menu = button_menu;
+	place(review, &review->stage, &button->base, 225, 230);
+	add_caption(review, "按 Tab 在三个控件之间切换", 0, 272);
+	SDL_strlcpy(review->info_text, "还没有选择", sizeof review->info_text);
+	add_info(review, 0, 392);
+	table_view_select(table, 1);
+	view_become_first_responder(&table->base);
+}
+
 // MARK: ---换页---
 static const ReviewPage pages[] = {
 	{"press", "按钮按压", "操作：按住每个按钮不放，再松开。看不清时打开“慢放”。",
@@ -2993,7 +3246,15 @@ static const ReviewPage pages[] = {
 	{"fling", "甩动和双击", "操作：拖动小球，移动中松开；再停住不动，然后松开。单击、双击下面的卡片，切换按钮后再试。",
 		"应看到：移动中松开时小球按当时的速度滑出，停住再松开就不动。等待打开时，单击稍慢，双击只改变大小；关闭后双击还会先改变颜色。", create_fling},
 	{"state", "视图的状态", "操作：依次点下面三个按钮，再切换到别的应用，然后回来。隐藏外层时，移除并放回卡片。",
-		"应看到：右边按顺序记录卡片收到的通知，隐藏外层时卡片也收到。窗口激活时卡片为蓝色，否则为灰色。", create_states}
+		"应看到：右边按顺序记录卡片收到的通知，隐藏外层时卡片也收到。窗口激活时卡片为蓝色，否则为灰色。", create_states},
+	{"tooltip", "悬停提示", "操作：指针停在卡片上不动，约一秒半。移到旁边的卡片，再移到空白处。显示时点一下，或者按一个键。",
+		"应看到：提示在指针下面，很长时自动换行。移到旁边的卡片时很快换成新的，离开后淡出，点击和按键后立即消失。右下角的显示在指针上面。", create_tool_tips},
+	{"cursor", "自己的指针", "操作：在白色的画布上拖动，点“画笔”换大小。再点输入框打字，然后移动鼠标。",
+		"应看到：画布上的指针是一个圆圈，和画出的点一样大。打字时指针消失，一移动鼠标就回来。", create_brush},
+	{"monitor", "事件拦截", "操作：点面板里外的按钮，关闭后再打开。打开“拦住外面的点击”再试。最后在输入框里输入字母和数字。",
+		"应看到：点外面时面板关闭。拦截关闭时外面的按钮也响应，打开时只关闭面板。数字输入不进去。", create_monitors},
+	{"menukey", "用键盘打开右键菜单", "操作：选中一行，按 Control-Return（Windows 和 Linux 为菜单键或 Shift+F10）。再对输入框和按钮试一次。",
+		"应看到：菜单出现在选中的那一行、文字或按钮旁边，选择后下面显示对应的一行。需要 macOS 15 或更新。", create_menu_keys}
 };
 
 static void destroy_paths(ReviewDemo *review) {
@@ -3008,6 +3269,8 @@ static void show_page(ReviewDemo *review, int page) {
 	while (review->stage.first_child) view_destroy(review->stage.first_child);
 	view_destroy(review->detached);
 	review->detached = NULL;
+	stop_watching();
+	destroy_brush();
 	review->image_count = review->box_count = review->label_count = review->button_count = review->glass_count = review->control_count = review->placed_count = 0;
 	review->container = (GlassEffectContainerView){0};
 	while (review->menu_count) menu_destroy(review->menus[--review->menu_count]);
@@ -3110,6 +3373,8 @@ void review_destroy(ReviewDemo *review) {
 	while (review->menu_count) menu_destroy(review->menus[--review->menu_count]);
 	destroy_paths(review);
 	view_destroy(review->detached);
+	stop_watching();
+	destroy_brush();
 	if (current == review) current = NULL;
 	SDL_free(review); // 其中的视图已经随 root 释放
 }

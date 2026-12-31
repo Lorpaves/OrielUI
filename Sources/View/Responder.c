@@ -1,11 +1,18 @@
 #include "Foundation/utils.h"
 #include "Graphics/Renderer.h"
 #include "Platform/SystemFocus.h"
+#include "Platform/SystemMenu.h"
 #include "ViewInternal.h"
 
 // 以下数值与 macOS 27 的焦点框一致，由实测得到。
 #define RING_OUTSET 3.0f // 比视图大一圈
 #define RING_WIDTH 3.5f  // 向内盖住视图边缘 0.5
+
+#ifdef SDL_PLATFORM_APPLE
+#define COMMAND_MOD SDL_KMOD_GUI
+#else
+#define COMMAND_MOD SDL_KMOD_CTRL
+#endif
 
 // MARK: ---第一响应者---
 static bool can_become(const View *view, bool keyboard_navigation) {
@@ -161,7 +168,20 @@ static bool changes_modifiers(const SDL_KeyboardEvent *key) {
 	return changed && !key->repeat;
 }
 
+static bool ignores_text; // 按下时已经处理，随后收到的文字不再输入
+
+// 与 NSApplication 相同：先从第一响应者开始询问，都不处理时弹出菜单。
+static void send_context_menu_key(View *root, const KeyPress *press) {
+	for (View *view = view_get_first_responder(root); view; view = view->parent) {
+		if (!view->responder || !view->responder->context_menu_key_down) continue;
+		view_guard(view);
+		if (view->responder->context_menu_key_down(view, press) || !view_is_guarded()) return;
+	}
+	if (!press->repeats) view_show_context_menu_for_selection(view_get_first_responder(root));
+}
+
 void view_send_key(View *root, const SDL_KeyboardEvent *key) {
+	ignores_text = false;
 	PressType type = is_modifier(key->key) ? PRESS_MODIFIERS : key->type == SDL_EVENT_KEY_DOWN ? PRESS_BEGAN : PRESS_ENDED;
 	if (type == PRESS_MODIFIERS && !changes_modifiers(key)) return;
 	const KeyPress press = {
@@ -173,13 +193,24 @@ void view_send_key(View *root, const SDL_KeyboardEvent *key) {
 		if (type == PRESS_BEGAN) modal->responder->press_began(modal, &press);
 		return;
 	}
+	static const EventMask types[] = {[PRESS_BEGAN] = EVENT_MASK_KEY_DOWN, [PRESS_ENDED] = EVENT_MASK_KEY_UP, [PRESS_MODIFIERS] = EVENT_MASK_FLAGS_CHANGED};
+	if (!view_send_to_monitors(root, (MonitoredEvent){.type = types[type], .modifiers = press.modifiers, .timestamp = press.timestamp, .press = &press})) {
+		ignores_text = type == PRESS_BEGAN;
+		return;
+	}
 	if (type != PRESS_BEGAN) {
 		send_press(view_get_first_responder(root), type, &press);
 		return;
 	}
+	if (!(press.modifiers & COMMAND_MOD)) view_abort_tool_tip();
 	// 顺序与 NSApplication 的 sendEvent: 相同。
 	bool is_command = press.modifiers & (SDL_KMOD_CTRL | SDL_KMOD_GUI);
 	if (is_command && perform_shortcut(root, &press)) return;
+	if (system_menu_is_key(key)) {
+		ignores_text = true;
+		send_context_menu_key(root, &press);
+		return;
+	}
 	if (send_press(view_get_first_responder(root), PRESS_BEGAN, &press)) return;
 	if (!is_command && perform_shortcut(root, &press)) return;
 	bool is_tab = press.key == SDLK_TAB && !(press.modifiers & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI));
@@ -210,7 +241,7 @@ bool view_send_command(View *view, Command command) {
 
 // MARK: ---文字---
 static View *get_text_receiver(View *root) {
-	View *view = view_find_modal(root) ? NULL : view_get_first_responder(root); // 菜单打开时不输入文字
+	View *view = ignores_text || view_find_modal(root) ? NULL : view_get_first_responder(root); // 菜单打开时不输入文字
 	return view && view->responder ? view : NULL;
 }
 

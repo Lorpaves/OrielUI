@@ -799,6 +799,16 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	return view->menu;
 }
 
+static bool SDLCALL selection_anchor_rect(View *view, SDL_FRect *rect) {
+	const TableView *table = TO_VIEW(view, TableView);
+	if (!table->loaded || table->selected_row < 0) return false;
+	SDL_FPoint offset = scroll_view_get_offset(&table->scroll);
+	*rect = get_row_rect(table, table->selected_row);
+	rect->x -= offset.x;
+	rect->y -= offset.y;
+	return true;
+}
+
 static void select_pressed(TableView *table, int row, SDL_Keymod modifiers) {
 	bool multiple = table->allows_multiple_selection;
 	if (multiple && modifiers & SDL_KMOD_SHIFT) select_range(table, table->anchor_row >= 0 ? table->anchor_row : row, row);
@@ -1429,6 +1439,7 @@ static const ViewResponder *get_responder(void) {
 	responder.validate_command = validate_command;
 	responder.perform_command = perform_command;
 	responder.menu_for_location = menu_for_location;
+	responder.selection_anchor_rect = selection_anchor_rect;
 	responder.autoscroll = autoscroll;
 	return &responder;
 }

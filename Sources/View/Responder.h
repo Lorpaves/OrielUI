@@ -136,6 +136,14 @@ typedef struct ViewResponder {
 	View *(SDLCALL *hit_test)(View *view, SDL_FPoint point);
 	// 与 menuForEvent: 相同，在 location 处点右键时弹出的菜单，代替 view 的 menu。返回 NULL 时使用外层的。
 	Menu *(SDLCALL *menu_for_location)(View *view, SDL_FPoint location);
+	// 按下打开右键菜单的键：macOS 为系统设置中的快捷键，默认为 Control-Return，其他系统为菜单键和 Shift+F10。
+	// 从第一响应者开始，与 contextMenuKeyDown: 相同。返回 true 时已经处理，否则调用 view_show_context_menu_for_selection。
+	bool (SDLCALL *context_menu_key_down)(View *view, const KeyPress *press);
+	// 选中的内容占据的范围，用键盘打开的菜单显示在它旁边，与 selectionAnchorRect 相同。rect 与 view 的 x、y 使用同一坐标。
+	// 没有选中内容时返回 false，由外层的视图弹出。没有设置时，菜单显示在 view 的正中。
+	bool (SDLCALL *selection_anchor_rect)(View *view, SDL_FRect *rect);
+	// 与 view:stringForToolTip:point:userData: 相同，显示提示之前调用，代替 view 的 tool_tip。返回 NULL 时不显示。
+	const char *(SDLCALL *string_for_tool_tip)(View *view, SDL_FPoint location);
 
 	// 接收拖放，见 Dragging.h。没有设置时由外层的视图接收。
 	const DraggingDestination *dragging_destination;
@@ -143,6 +151,9 @@ typedef struct ViewResponder {
 	// held 为已经滚动了多少秒，越久越快，可以清零重新计时；steps 为滚动几次，可以是小数。held 为 NULL 时只查询，不滚动。
 	bool (SDLCALL *autoscroll)(View *view, SDL_FPoint location, double *held, double steps);
 } ViewResponder;
+
+// 从 view 开始向外，由第一个有菜单的视图在选中的内容旁边弹出，与 showContextMenuForSelection: 相同。都没有时返回 false。
+bool view_show_context_menu_for_selection(View *view);
 
 // 用作 accepts_first_mouse，总是返回 true。
 bool SDLCALL view_always_accepts_first_mouse(View *view, SDL_FPoint location);

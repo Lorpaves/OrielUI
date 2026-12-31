@@ -1088,6 +1088,7 @@ bool view_update(View *root, Uint64 now, Uint64 *next) {
 	view_update_gestures(root, now, next);
 	changed |= view_update_dragging(root, now, next);
 	view_update_pointer(root);
+	view_update_tool_tip(root, now, next);
 	return view_take_needs_display() || changed;
 }
 
@@ -1148,7 +1149,7 @@ bool view_prepare_draw(View *root, Renderer *renderer) {
 	bool ok = view_build_list(root, renderer, (SDL_FPoint){0}, view_is_dark(root));
 	animation_restore(root, animated);
 	ViewDrawContext above = create_context(renderer, (SDL_FPoint){0}, view_is_dark(root));
-	ok = ok && view_draw_dragging(root, &above);
+	ok = ok && view_draw_dragging(root, &above) && view_draw_tool_tip(root, renderer, view_is_dark(root));
 	renderer->animating |= view_needs_pointer_update(root) || view_needs_state_update(root); // 内容移到了指针下面，或者刚刚隐藏等，在 view_update 中更新
 	renderer_finish_list(renderer, ok);
 	update_text_input(renderer);

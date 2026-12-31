@@ -1,5 +1,6 @@
 #include "SystemMenu.h"
 #import "SystemWindow.h"
+#import <objc/runtime.h>
 
 @class CViewMenu;
 
@@ -301,4 +302,32 @@ bool system_application_get_name(char *name, size_t size) {
 		NSString *found = info[@"CFBundleDisplayName"] ?: plain[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: plain[@"CFBundleName"] ?: NSProcessInfo.processInfo.processName;
 		return [found isKindOfClass:NSString.class] && [found getCString:name maxLength:size encoding:NSUTF8StringEncoding];
 	}
+}
+
+// MARK: ---键盘---
+static Uint64 menu_key_time; // 最近一次打开右键菜单的按键，SDL 的时间
+
+// 系统认出快捷键之后调用。SDL 已经把这次按键放进队列，记下它的时间，轮到它时再处理。
+static void context_menu_key_down(id self, SEL selector, NSEvent *event) {
+	(void)self;
+	(void)selector;
+	(void)event;
+	SDL_Event events[64];
+	int count = SDL_PeepEvents(events, SDL_arraysize(events), SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN);
+	if (count > 0) menu_key_time = events[count - 1].key.timestamp;
+}
+
+void system_menu_attach_key(SDL_Window *window) {
+	NSWindow *owner = (__bridge NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+	if (!owner) return;
+	// 没有正在输入的文字时，第一响应者是窗口自己。只改变 SDL 的类，已经添加过时什么也不做。
+	Class types[] = {[owner class], [owner.contentView class]}, plain[] = {NSWindow.class, NSView.class};
+	SEL selector = NSSelectorFromString(@"contextMenuKeyDown:"); // macOS 15 开始才有
+	for (int i = 0; i < 2; i++) {
+		if (types[i] && types[i] != plain[i]) class_addMethod(types[i], selector, (IMP)context_menu_key_down, "v@:@");
+	}
+}
+
+bool system_menu_is_key(const SDL_KeyboardEvent *key) {
+	return key->type == SDL_EVENT_KEY_DOWN && menu_key_time && key->timestamp == menu_key_time;
 }

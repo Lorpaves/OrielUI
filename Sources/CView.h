@@ -6,6 +6,8 @@
 #include "View/View.h"
 #include "View/ViewClass.h"
 #include "View/Animation.h"
+#include "View/Cursor.h"
+#include "View/EventMonitor.h"
 #include "View/Responder.h"
 #include "View/Dragging.h"
 #include "View/ImageDraw.h"

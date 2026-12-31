@@ -191,7 +191,10 @@ typedef struct View {
 	FocusRule focus_rule;             // 能否成为第一响应者，默认不能
 	bool shows_focus_ring;            // 为第一响应者时在边缘外显示焦点框，view_init 默认开启
 	Menu *menu;                       // 在自己或子视图上点右键时弹出，macOS 上包括按住 Control 点击。用 menu_create 创建，借用
-	SDL_SystemCursor cursor;          // 指针在上面时的形状，如 SDL_SYSTEM_CURSOR_POINTER。里面的视图优先
+	SDL_SystemCursor cursor;          // 指针在上面时的形状，如 SDL_SYSTEM_CURSOR_POINTER，自己的图片见 Cursor.h。里面的视图优先
+	// 指针停一会儿之后显示的提示，与 NSView 的 toolTip 相同，借用。里面的视图优先，内容会变化时使用 string_for_tool_tip。
+	// 画在窗口以内，在指针的下面，放不下时在上面。很长时自动换行。
+	const char *tool_tip;
 	bool is_first_responder;          // 只读，正在接收键盘，用 view_become_first_responder 修改
 	bool hovered;                     // 只读，指针在自己或子视图上
 

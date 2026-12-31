@@ -1,6 +1,8 @@
 #pragma once
 #include "Platform/SystemDrag.h"
 #include "Platform/TouchpadGesture.h"
+#include "Cursor.h"
+#include "EventMonitor.h"
 #include "View.h"
 
 // View.c、ViewLayout.c、ViewEvent.c、ViewState.c、ViewDraw.c、Responder.c 和 Animation.c 共用的部分，其他文件不要使用。
@@ -35,8 +37,28 @@ void view_forget_window(const View *view); // view 不再是窗口最外层的�
 // 指针没有动，但下面的视图与上次不同，需要更新 hovered 和指针的形状。
 bool view_needs_pointer_update(View *root);
 void view_update_pointer(View *root);
+// 指针下面最里面的视图，没有时为 NULL。现在不应该改变时返回 false，如按住鼠标或打开了菜单。
+bool view_get_pointed(View *root, View **target, SDL_FPoint *location);
 // 窗口没有激活时，在 location 处点击是否也交给视图，见 accepts_first_mouse。
 bool view_accepts_first_mouse(View *root, SDL_FPoint location);
+
+// MARK: ---指针---
+void cursor_show(SDL_SystemCursor shape);   // 只在需要改变时设置，不影响应用自己设置的指针
+void cursor_show_drag(DragOperation operation); // 拖动时表示松开后会做什么
+bool cursor_is_shown(SDL_SystemCursor shape); // 还不能设置指针时也返回 true
+
+// MARK: ---悬停提示---
+void view_update_tool_tip(View *root, Uint64 now, Uint64 *next);
+void view_abort_tool_tip(void); // 按下鼠标、按键或打开菜单时立即消失，指针再次进入时才重新开始
+void view_forget_tool_tip(const View *view);
+bool view_draw_tool_tip(const View *root, Renderer *renderer, bool dark); // 画在最上面
+const View *view_get_tool_tip(const char **text); // 现在显示的提示，包括正在淡出的，没有时返回 NULL
+
+// MARK: ---事件拦截---
+bool event_has_monitor(Uint32 mask);
+bool event_send_to_monitors(const MonitoredEvent *event);
+// 填写 root 和 location 后交给应用添加的 EventMonitor。返回 false 时不再处理，root 可能已经销毁。
+bool view_send_to_monitors(View *root, MonitoredEvent event);
 
 // 盖在最上面、接收全部事件的视图，如菜单。没有时返回 NULL。
 View *view_find_modal(const View *root);

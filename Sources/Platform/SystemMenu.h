@@ -46,6 +46,10 @@ bool system_menu_show(const SystemMenuSource *source);
 bool system_menu_pop_up(const SystemMenuSource *source, SDL_Window *window, const void *menu, SDL_FPoint point, bool is_context, bool dark);
 void system_menu_cancel(void); // 关闭弹出的菜单，不再调用 close
 
+// 用键盘打开右键菜单的键。macOS 为系统设置中的快捷键，默认为 Control-Return，需要 macOS 15；其他系统为菜单键和 Shift+F10。
+void system_menu_attach_key(SDL_Window *window); // 窗口接收到第一个事件时调用，可以重复调用
+bool system_menu_is_key(const SDL_KeyboardEvent *key); // 按下的是不是这个键
+
 typedef enum SystemApplicationAction {
 	SYSTEM_APPLICATION_HIDE,
 	SYSTEM_APPLICATION_HIDE_OTHERS,
