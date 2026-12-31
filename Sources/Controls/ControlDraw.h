@@ -5,6 +5,19 @@
 // 几种控件共用的画法。坐标都与视图的 x、y 相同。
 bool control_draw_shape(SDL_FRect rect, float corner_radius, SDL_Color color, ViewDrawContext *ctx); // 圆角矩形
 
+// 按钮、下拉选择和分段选择共用的尺寸。
+typedef struct ControlBezelMetrics {
+	float height, corner_radius;
+	float padding, vertical_padding; // 到文字的距离
+	float font_size;
+	float icon_size;    // 图标的边长
+	float icon_padding; // 分段选择中只有图标时，左右的距离
+} ControlBezelMetrics;
+
+const ControlBezelMetrics *control_get_bezel_metrics(ControlSize size);
+#define CONTROL_ICON_GAP 2.0f // 图标到文字的距离
+void control_set_icon_size(View *icon, ControlSize size); // 大小固定为 icon_size
+
 // 开关和滑块上可以拖动的白色滑钮，两端为半圆。按住时变大并变成液态玻璃，不支持液态玻璃时仍然是白色。
 typedef struct ControlKnob {
 	SDL_FPoint center;

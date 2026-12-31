@@ -68,6 +68,7 @@ add_library(
 	Sources/Controls/GridLayout.c
 	Sources/Controls/GridView.c
 	Sources/Controls/Image.c
+	Sources/Controls/PopUpButton.c
 	Sources/Controls/ProgressIndicator.c
 	Sources/Controls/Reorder.c
 	Sources/Controls/Label.c
@@ -75,6 +76,7 @@ add_library(
 	Sources/Controls/Menu.c
 	Sources/Controls/MenuSource.c
 	Sources/Controls/ScrollView.c
+	Sources/Controls/SegmentedControl.c
 	Sources/Controls/Shape.c
 	Sources/Controls/Slider.c
 	Sources/Controls/Switch.c

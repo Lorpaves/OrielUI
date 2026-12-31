@@ -41,9 +41,18 @@ typedef struct SystemMenuSource {
 // 快捷键由 view_handle_event 处理，macOS 上这里只负责让菜单的标题闪一下；没有窗口接收按键时才交给 choose。
 bool system_menu_show(const SystemMenuSource *source);
 
-// 弹出 menu，不等它关闭就返回，在下一次 SDL_PumpEvents 中显示。point 为窗口中的位置。
-// is_context 为真时由右键弹出，point 为点击的位置；否则为菜单的左上角。返回 false 时系统没有菜单，需要自己画。
-bool system_menu_pop_up(const SystemMenuSource *source, SDL_Window *window, const void *menu, SDL_FPoint point, bool is_context, bool dark);
+// 怎样弹出，长度都以窗口坐标为单位。
+typedef struct SystemMenuPlacement {
+	SDL_FPoint point;    // 窗口中的位置。由右键弹出时为点击的位置，否则为菜单的左上角
+	const void *item;    // 不为 NULL 时，point 为这一项的左上角，见 system_menu_can_position_item
+	float minimum_width; // 菜单至少多宽，只有 macOS 支持
+	bool is_context;     // 由右键弹出
+	bool dark;
+} SystemMenuPlacement;
+
+// 弹出 menu，不等它关闭就返回，在下一次 SDL_PumpEvents 中显示。返回 false 时系统没有菜单，需要自己画。
+bool system_menu_pop_up(const SystemMenuSource *source, SDL_Window *window, const void *menu, const SystemMenuPlacement *placement);
+bool system_menu_can_position_item(void); // 能否让某一项对准 point，Windows 不能
 void system_menu_cancel(void); // 关闭弹出的菜单，不再调用 close
 
 // 用键盘打开右键菜单的键。macOS 为系统设置中的快捷键，默认为 Control-Return，需要 macOS 15；其他系统为菜单键和 Shift+F10。

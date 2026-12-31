@@ -3,8 +3,9 @@
 
 // 把 Menu 交给系统显示，由 Menu.c 和 MainMenu.c 使用，应用不需要。
 
-// 在 view 所在的窗口中弹出系统的菜单。返回 false 时没有，需要自己画。
-bool menu_source_pop_up(Menu *menu, View *view, SDL_FPoint point, bool is_context);
+// 在 view 所在的窗口中弹出系统的菜单，item 不为 NULL 时让它对准 point。返回 false 时没有，需要自己画。
+bool menu_source_pop_up(Menu *menu, const MenuItem *item, View *view, SDL_FPoint point, bool is_context);
+bool menu_source_uses_system(void); // 设置为总是自己画时为 false
 void menu_source_cancel(void);              // 关闭弹出的菜单，立即调用 did_close
 void menu_source_forget(const Menu *menu);  // menu 即将销毁
 

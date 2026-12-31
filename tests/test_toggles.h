@@ -58,7 +58,7 @@ static void test_check_box(void) {
 	Button box;
 	init_box(&root, 200, 100);
 	// 没有标题时只有方框，大小与 NSButton 相同。
-	const float lengths[] = {[CONTROL_SIZE_REGULAR] = 16, [CONTROL_SIZE_SMALL] = 14, [CONTROL_SIZE_MINI] = 12, [CONTROL_SIZE_LARGE] = 18};
+	const float lengths[] = {[CONTROL_SIZE_REGULAR] = 16, [CONTROL_SIZE_SMALL] = 14, [CONTROL_SIZE_MINI] = 12, [CONTROL_SIZE_LARGE] = 18, [CONTROL_SIZE_EXTRA_LARGE] = 18};
 	for (int i = 0; i < CONTROL_SIZE_COUNT; i++) {
 		button_init(&box, NULL);
 		button_set_type(&box, BUTTON_TYPE_SWITCH);
@@ -258,7 +258,7 @@ static void test_switch(void) {
 	Switch control;
 	init_box(&root, 200, 100);
 	root.padding = (EdgeInset){.top = 20, .left = 50};
-	const Size sizes[] = {[CONTROL_SIZE_REGULAR] = {54, 24}, [CONTROL_SIZE_SMALL] = {44, 20}, [CONTROL_SIZE_MINI] = {36, 16}, [CONTROL_SIZE_LARGE] = {64, 28}};
+	const Size sizes[] = {[CONTROL_SIZE_REGULAR] = {54, 24}, [CONTROL_SIZE_SMALL] = {44, 20}, [CONTROL_SIZE_MINI] = {36, 16}, [CONTROL_SIZE_LARGE] = {64, 28}, [CONTROL_SIZE_EXTRA_LARGE] = {64, 28}};
 	for (int i = 0; i < CONTROL_SIZE_COUNT; i++) {
 		switch_init(&control);
 		switch_set_control_size(&control, (ControlSize)i);

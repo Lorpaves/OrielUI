@@ -48,6 +48,27 @@ static const struct { char *title; ControlSize size; } sizes[] = {
 	{"大", CONTROL_SIZE_LARGE}, {"标准", CONTROL_SIZE_REGULAR}, {"小", CONTROL_SIZE_SMALL}, {"最小", CONTROL_SIZE_MINI}
 };
 
+// MARK: ---图标---
+typedef enum IconName { ICON_SHARE, ICON_STAR, ICON_LIST, ICON_GRID, ICON_CHART, ICON_LEFT, ICON_RIGHT, ICON_PLUS, ICON_TRASH, ICON_NEXT, ICON_COUNT } IconName;
+
+// 线条图标，大小为 16×16。
+static View *create_icon(IconName name) {
+	static const char *const data[ICON_COUNT] = {
+		[ICON_SHARE] = "M8 10V1.8M5.2 4.4L8 1.6L10.8 4.4M5 6.5H3.4V14.2H12.6V6.5H11", [ICON_STAR] = "M8 1.9L9.9 5.8L14.2 6.4L11.1 9.4L11.8 13.7L8 11.7L4.2 13.7L4.9 9.4L1.8 6.4L6.1 5.8Z",
+		[ICON_LIST] = "M5.5 4H14.1M5.5 8H14.1M5.5 12H14.1M2 4H2.1M2 8H2.1M2 12H2.1", [ICON_GRID] = "M2.2 2.2H6.6V6.6H2.2ZM9.4 2.2H13.8V6.6H9.4ZM2.2 9.4H6.6V13.8H2.2ZM9.4 9.4H13.8V13.8H9.4Z",
+		[ICON_CHART] = "M2.5 13.8V8.6M6.2 13.8V2.4M9.8 13.8V6M13.5 13.8V10.8", [ICON_LEFT] = "M10 3L5 8L10 13", [ICON_RIGHT] = "M6 3L11 8L6 13", [ICON_PLUS] = "M8 3V13M3 8H13",
+		[ICON_TRASH] = "M2.6 4H13.4M6 4V2.4H10V4M4 4L4.6 13.6H11.4L12 4M6.6 6.6V11.2M9.4 6.6V11.2", [ICON_NEXT] = "M3 8H12.4M9 4.4L12.6 8L9 11.6"
+	};
+	static Path *paths[ICON_COUNT]; // 一直保留
+	if (!paths[name]) paths[name] = path_create_svg(data[name]);
+	Shape *icon = shape_create(paths[name]);
+	icon->view_box = (SDL_FRect){0, 0, 16, 16};
+	icon->fill_color.a = 0;
+	icon->stroke_color = COLOR_LABEL;
+	icon->stroke = (StrokeStyle){.width = 1.4f, .cap = LINE_CAP_ROUND, .join = LINE_JOIN_ROUND, .trim_end = 1};
+	return &icon->base;
+}
+
 // MARK: ---复选框---
 // 第一项控制下面几项，它的 userdata 为放置下面几项的视图。
 static void SDLCALL change_all(Button *button) {
@@ -284,6 +305,143 @@ static void create_indicators(View *panel) {
 	view_add_subview(panel, &button->base);
 }
 
+// MARK: ---按钮---
+static void SDLCALL count_click(Button *button) {
+	const char *title = button->label.text ? button->label.text : "图标";
+	const char *state = button->type != BUTTON_TYPE_PUSH_ON_PUSH_OFF ? "" : button->state == CONTROL_STATE_ON ? "，现在按下" : "，现在恢复";
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "点了“%s”%s，一共 %d 次", title, state, ++demo.changes);
+	update_info();
+}
+
+static Button *add_button(View *parent, char *title, int icon, ImagePosition position) {
+	Button *button = button_create(title);
+	if (icon >= 0) button_set_image(button, create_icon((IconName)icon), position);
+	button->on_click = count_click;
+	view_add_subview(parent, &button->base);
+	return button;
+}
+
+static View *add_button_row(View *panel) {
+	View *row = add_stack(panel, AXIS_HORIZONTAL, 8);
+	row->alignment_y = 0.5f;
+	return row;
+}
+
+static void create_buttons(View *panel) {
+	panel->spacing = 14;
+	View *row = add_button_row(panel);
+	add_button(row, "取消", -1, 0);
+	add_button(row, "保存", -1, 0)->shortcut = SDLK_RETURN;
+	add_button(row, "不可用", -1, 0)->enabled = false;
+	row = add_button_row(panel);
+	add_button(row, "分享", ICON_SHARE, IMAGE_POSITION_LEADING);
+	add_button(row, "下一步", ICON_NEXT, IMAGE_POSITION_TRAILING);
+	add_button(row, "添加", ICON_PLUS, IMAGE_POSITION_ONLY);
+	row = add_button_row(panel);
+	button_set_type(add_button(row, "粗体", -1, 0), BUTTON_TYPE_PUSH_ON_PUSH_OFF);
+	Button *button = add_button(row, "收藏", ICON_STAR, IMAGE_POSITION_ONLY);
+	button_set_type(button, BUTTON_TYPE_PUSH_ON_PUSH_OFF);
+	button_set_state(button, CONTROL_STATE_ON);
+	button = add_button(row, "不可用", ICON_STAR, IMAGE_POSITION_LEADING);
+	button_set_type(button, BUTTON_TYPE_PUSH_ON_PUSH_OFF);
+	button_set_state(button, CONTROL_STATE_ON);
+	button->enabled = false;
+	row = add_button_row(panel);
+	row->spacing = 16;
+	static const IconName plain[] = {ICON_SHARE, ICON_STAR, ICON_TRASH, ICON_TRASH};
+	for (int i = 0; i < 4; i++) {
+		button = add_button(row, "没有底色", plain[i], IMAGE_POSITION_ONLY);
+		button_set_bordered(button, false);
+		button->enabled = i < 3;
+	}
+	static const struct { char *title; ControlSize size; } all[] = {
+		{"特大", CONTROL_SIZE_EXTRA_LARGE}, {"大", CONTROL_SIZE_LARGE}, {"标准", CONTROL_SIZE_REGULAR}, {"小", CONTROL_SIZE_SMALL}, {"最小", CONTROL_SIZE_MINI}
+	};
+	for (size_t i = 0; i < SDL_arraysize(all); i++) {
+		row = add_button_row(panel);
+		button_set_control_size(add_button(row, all[i].title, -1, 0), all[i].size);
+		button_set_control_size(add_button(row, all[i].title, ICON_STAR, IMAGE_POSITION_LEADING), all[i].size);
+		button_set_control_size(add_button(row, all[i].title, ICON_STAR, IMAGE_POSITION_ONLY), all[i].size);
+	}
+}
+
+// MARK: ---下拉选择---
+static void SDLCALL show_choice(PopUpButton *button) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "%s“%s”", button->pulls_down ? "执行了" : "选中了", button->selected_item->title);
+	update_info();
+}
+
+static PopUpButton *add_pop_up(View *parent, bool pulls_down, ControlSize size) {
+	static char *const choices[] = {"标准", "较大", "非常大的字号"}, *const actions[] = {"拷贝", "重命名", "删除"};
+	PopUpButton *button = pop_up_button_create(pulls_down);
+	for (int i = 0; i < 3; i++) {
+		if (pulls_down && i == 2) menu_add_separator(button->menu);
+		pop_up_button_add_item(button, pulls_down ? actions[i] : choices[i]);
+	}
+	if (pulls_down) pop_up_button_set_title(button, "操作");
+	pop_up_button_set_control_size(button, size);
+	button->on_change = show_choice;
+	view_add_subview(parent, &button->base);
+	return button;
+}
+
+static void create_pop_ups(View *panel) {
+	static const struct { char *title; ControlSize size; } all[] = {
+		{"标准", CONTROL_SIZE_REGULAR}, {"特大", CONTROL_SIZE_EXTRA_LARGE}, {"大", CONTROL_SIZE_LARGE}, {"小", CONTROL_SIZE_SMALL}, {"最小", CONTROL_SIZE_MINI}
+	};
+	panel->spacing = 14;
+	View *row = add_row(panel, "不可用", false);
+	add_pop_up(row, false, CONTROL_SIZE_REGULAR)->enabled = false;
+	for (size_t i = 0; i < SDL_arraysize(all); i++) {
+		row = add_row(panel, all[i].title, true);
+		pop_up_button_select_index(add_pop_up(row, false, all[i].size), (int)i % 3);
+	}
+	for (size_t i = 0; i < SDL_arraysize(all); i += 2) {
+		row = add_button_row(panel); // 每行放两个
+		for (size_t k = i; k < i + 2 && k < SDL_arraysize(all); k++) add_pop_up(row, true, all[k].size);
+	}
+}
+
+// MARK: ---分段选择---
+static void SDLCALL show_segment(SegmentedControl *control, int segment) {
+	bool selected = segmented_control_is_selected(control, segment);
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "第 %d 段%s，一共点了 %d 次", segment + 1,
+		control->tracking_mode == SEGMENT_SWITCH_TRACKING_MOMENTARY ? "点了一下" : selected ? "选中" : "取消", ++demo.changes);
+	update_info();
+}
+
+static SegmentedControl *add_segments(View *parent, SegmentSwitchTracking mode, char *const *titles, const IconName *icons, int count) {
+	SegmentedControl *control = segmented_control_create(mode);
+	for (int i = 0; i < count; i++) segmented_control_add_segment(control, titles ? titles[i] : NULL, icons ? create_icon(icons[i]) : NULL);
+	segmented_control_set_selected(control, 0, true);
+	control->on_change = show_segment;
+	view_add_subview(parent, &control->base);
+	return control;
+}
+
+static void create_segments(View *panel) {
+	static char *const views[] = {"列表", "网格", "时间线", "图库"}, *const styles[] = {"粗体", "斜体", "下划线"}, *const steps[] = {"减少", "增加"};
+	static const IconName icons[] = {ICON_LIST, ICON_GRID, ICON_CHART}, arrows[] = {ICON_LEFT, ICON_RIGHT};
+	static const ControlSize all[] = {CONTROL_SIZE_EXTRA_LARGE, CONTROL_SIZE_LARGE, CONTROL_SIZE_REGULAR, CONTROL_SIZE_SMALL, CONTROL_SIZE_MINI};
+	panel->spacing = 14;
+	add_segments(panel, SEGMENT_SWITCH_TRACKING_SELECT_ONE, views, NULL, 4);
+	SegmentedControl *control = add_segments(panel, SEGMENT_SWITCH_TRACKING_SELECT_ANY, styles, NULL, 3);
+	segmented_control_set_selected(control, 1, true);
+	View *row = add_button_row(panel);
+	add_segments(row, SEGMENT_SWITCH_TRACKING_MOMENTARY, NULL, arrows, 2);
+	add_segments(row, SEGMENT_SWITCH_TRACKING_MOMENTARY, steps, NULL, 2);
+	control = add_segments(panel, SEGMENT_SWITCH_TRACKING_SELECT_ONE, views, icons, 3); // 图标和文字，占满宽度
+	control->base.sizing_rule_horizontal = SIZING_RULE_GROW;
+	control = add_segments(panel, SEGMENT_SWITCH_TRACKING_SELECT_ONE, views, NULL, 3); // 单独关闭一段
+	segmented_control_set_enabled(control, 1, false);
+	add_segments(panel, SEGMENT_SWITCH_TRACKING_SELECT_ONE, views, NULL, 3)->enabled = false;
+	for (size_t i = 0; i < SDL_arraysize(all); i++) {
+		row = add_button_row(panel);
+		segmented_control_set_control_size(add_segments(row, SEGMENT_SWITCH_TRACKING_SELECT_ONE, styles, NULL, 2), all[i]);
+		segmented_control_set_control_size(add_segments(row, SEGMENT_SWITCH_TRACKING_SELECT_ONE, NULL, icons, 3), all[i]);
+	}
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -295,7 +453,13 @@ static const ControlPage pages[] = {
 	{"slider", "滑块", "操作：拖动滑钮，再点轨道的别处，也可以点住接着拖。“大小”只能停在刻度上。竖着的上下拖。",
 		"应看到：点轨道时滑钮滑过去，数值立即改变。按住时变成玻璃。按在滑钮的边上时不会跳动。“平衡”从中间开始填充。", create_sliders, true},
 	{"progress", "进度条", "操作：连续点“加 10%”。取消“转圈”再打开。再切换到别的应用。",
-		"应看到：进度平滑地变长。不确定的来回移动，前端清楚，后面渐淡。取消后停下，最右边的一个消失。没有激活时变成灰色。", create_indicators, true}
+		"应看到：进度平滑地变长。不确定的来回移动，前端清楚，后面渐淡。取消后停下，最右边的一个消失。没有激活时变成灰色。", create_indicators, true},
+	{"button", "按钮", "操作：依次点每个按钮，按住时移到外面再松开。按回车。点两次“粗体”。再切换到别的应用。",
+		"应看到：“保存”为强调色，按回车等于点它。“粗体”点一下变成强调色，再点恢复。切换到别的应用后都没有强调色。", create_buttons, false},
+	{"popup", "下拉选择", "操作：点一下，选择一项。再按住不放，滑到另一项上松开。“操作”也试一次。",
+		"应看到：选中的一项正好盖在按钮上，文字对齐，前面有对勾。“操作”的菜单在按钮下面。换选项时按钮的宽度不变。", create_pop_ups, false},
+	{"segmented", "分段选择", "操作：点每一段，再按住拖到别的段，也移到外面松开。第二行可以选几个。",
+		"应看到：按住的一段变深，松开才选中，移到外面松开不改变。第二行相邻的两段选中时连成一块。第三行点完恢复。", create_segments, false}
 };
 
 static void SDLCALL toggle_slow(Button *button) {
@@ -354,9 +518,9 @@ static void SDLCALL select_row(TableView *table, int row) {
 }
 
 static bool open_window(const char *name) {
-	Window *window = window_create("组件", 720, 640, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
+	Window *window = window_create("组件", 800, 660, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
 	if (!window) return false;
-	window_set_content_min_size(window, 680, 640);
+	window_set_content_min_size(window, 780, 660);
 	View *content = window->content_view;
 	content->axis = AXIS_HORIZONTAL;
 	TableView *list = demo.list = table_view_create();

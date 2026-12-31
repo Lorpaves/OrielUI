@@ -33,6 +33,7 @@
 #include "test_windows.h"
 #include "test_toggles.h"
 #include "test_slider.h"
+#include "test_buttons.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -255,5 +256,13 @@ void test(){
 	test_progress_bar();
 	test_progress_circle();
 	test_range_accessibility();
+	test_button_sizes();
+	test_button_colors();
+	test_label_color();
+	test_pop_up_button();
+	test_pull_down_button();
+	test_segmented_control();
+	test_segmented_draw();
+	test_button_accessibility();
 	test_color_capacity();
 }

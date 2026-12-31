@@ -191,16 +191,19 @@ bool system_menu_show(const SystemMenuSource *new_source) {
 	return shows_bar;
 }
 
-bool system_menu_pop_up(const SystemMenuSource *new_source, SDL_Window *window, const void *menu, SDL_FPoint point, bool is_context, bool dark) {
-	(void)is_context;
-	(void)dark; // 系统没有提供深色的菜单
+bool system_menu_can_position_item(void) {
+	return false;
+}
+
+// 系统没有提供深色的菜单，也不能设置宽度。
+bool system_menu_pop_up(const SystemMenuSource *new_source, SDL_Window *window, const void *menu, const SystemMenuPlacement *placement) {
 	HWND handle = attach(window);
 	if (!handle) return false;
 	system_menu_cancel();
 	source = new_source;
 	popup.window = handle;
 	popup.menu = menu;
-	popup.point = (POINT){SDL_lroundf(point.x), SDL_lroundf(point.y)};
+	popup.point = (POINT){SDL_lroundf(placement->point.x), SDL_lroundf(placement->point.y)};
 	// 现在正在处理事件，回到 SDL_PumpEvents 中再打开。
 	if (PostMessageW(handle, open_message, 0, 0)) return true;
 	popup.menu = NULL;

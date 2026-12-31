@@ -6,7 +6,8 @@
 // 以下从 macOS 27 的 NSButton 的图层读取。
 static const ButtonMarkMetrics metrics[CONTROL_SIZE_COUNT] = {
 	[CONTROL_SIZE_REGULAR] = {16, 5.5f, 6, 13}, [CONTROL_SIZE_SMALL] = {14, 4.5f, 4, 11},
-	[CONTROL_SIZE_MINI] = {12, 3.5f, 4, 9}, [CONTROL_SIZE_LARGE] = {18, 6.5f, 6, 13}
+	[CONTROL_SIZE_MINI] = {12, 3.5f, 4, 9}, [CONTROL_SIZE_LARGE] = {18, 6.5f, 6, 13},
+	[CONTROL_SIZE_EXTRA_LARGE] = {18, 6.5f, 6, 13}
 };
 
 typedef struct Glyph {
@@ -26,7 +27,8 @@ typedef struct Glyph {
 
 static const Glyph glyphs[CONTROL_SIZE_COUNT] = {
 	[CONTROL_SIZE_REGULAR] = {REGULAR_CHECK, {3, 3.5f}, 1, 6.5f, 5}, [CONTROL_SIZE_SMALL] = {SMALL_CHECK, {2.5f, 3}, 1, 6.5f, 5},
-	[CONTROL_SIZE_MINI] = {MINI_CHECK, {2.5f, 2.5f}, 1, 5.5f, 4}, [CONTROL_SIZE_LARGE] = {REGULAR_CHECK, {3, 3.5f}, 1.2f, 8, 5}
+	[CONTROL_SIZE_MINI] = {MINI_CHECK, {2.5f, 2.5f}, 1, 5.5f, 4}, [CONTROL_SIZE_LARGE] = {REGULAR_CHECK, {3, 3.5f}, 1.2f, 8, 5},
+	[CONTROL_SIZE_EXTRA_LARGE] = {REGULAR_CHECK, {3, 3.5f}, 1.2f, 8, 5}
 };
 
 const ButtonMarkMetrics *button_mark_get_metrics(ControlSize size) {

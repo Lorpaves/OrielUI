@@ -15,11 +15,13 @@ typedef struct Metrics {
 static const Metrics metrics[2][CONTROL_SIZE_COUNT] = {
 	{ // 没有刻度
 		[CONTROL_SIZE_REGULAR] = {16, 6, 20, 16, 0}, [CONTROL_SIZE_SMALL] = {14, 4, 18, 14, 0},
-		[CONTROL_SIZE_MINI] = {12, 4, 16, 12, 0}, [CONTROL_SIZE_LARGE] = {20, 6, 24, 20, 0}
+		[CONTROL_SIZE_MINI] = {12, 4, 16, 12, 0}, [CONTROL_SIZE_LARGE] = {20, 6, 24, 20, 0},
+		[CONTROL_SIZE_EXTRA_LARGE] = {20, 6, 24, 20, 0}
 	},
 	{
 		[CONTROL_SIZE_REGULAR] = {16, 6, 20, 16, 3}, [CONTROL_SIZE_SMALL] = {18, 4, 10, 18, 3},
-		[CONTROL_SIZE_MINI] = {16, 4, 8, 16, 2}, [CONTROL_SIZE_LARGE] = {20, 6, 24, 20, 3}
+		[CONTROL_SIZE_MINI] = {16, 4, 8, 16, 2}, [CONTROL_SIZE_LARGE] = {20, 6, 24, 20, 3},
+		[CONTROL_SIZE_EXTRA_LARGE] = {20, 6, 24, 20, 3}
 	}
 };
 

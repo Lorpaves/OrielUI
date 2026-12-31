@@ -43,6 +43,9 @@ struct ViewDrawContext {
 	bool transformed; // 位于旋转或缩放过的视图之内
 	bool dark;        // 当前视图为深色外观，用 color_resolve 换算动态颜色。view_draw_* 会自动处理
 	Uint32 mask;    // 圆角裁剪，指向 RenderList.clips，0 表示没有
+	// 代替 COLOR_LABEL 和 COLOR_TEXT 的颜色，a 为 0 时不代替，与 NSCell 的 backgroundStyle 相同。
+	// 控件在 draw_content 中设置，只影响自己的内容和子视图，如选中的一段变成强调色之后，里面的文字和图标变成白色。
+	SDL_Color label_color;
 	const View *punched; // 这个视图已经在外层透出桌面，见 ViewDraw.c
 	TransformMatrix to_window; // 现在的坐标怎样换算到窗口中的物理像素。旋转和缩放过的视图中，毛玻璃按它取景
 };

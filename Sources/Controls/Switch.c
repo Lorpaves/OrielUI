@@ -13,7 +13,8 @@ typedef struct Metrics {
 
 static const Metrics metrics[CONTROL_SIZE_COUNT] = {
 	[CONTROL_SIZE_REGULAR] = {54, 24, 32, 20, 2, 50, 31}, [CONTROL_SIZE_SMALL] = {44, 20, 26, 16, 2, 40, 25},
-	[CONTROL_SIZE_MINI] = {36, 16, 21, 13, 1.5f, 33, 20}, [CONTROL_SIZE_LARGE] = {64, 28, 38, 24, 2, 59, 37}
+	[CONTROL_SIZE_MINI] = {36, 16, 21, 13, 1.5f, 33, 20}, [CONTROL_SIZE_LARGE] = {64, 28, 38, 24, 2, 59, 37},
+	[CONTROL_SIZE_EXTRA_LARGE] = {64, 28, 38, 24, 2, 59, 37}
 };
 
 #define LIFT_ANIMATION ANIMATION_EASE_IN_OUT(0.2f)

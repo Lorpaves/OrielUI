@@ -17,7 +17,8 @@ typedef struct Metrics {
 
 static const Metrics metrics[CONTROL_SIZE_COUNT] = {
 	[CONTROL_SIZE_REGULAR] = {8, 20, 32, 32}, [CONTROL_SIZE_SMALL] = {6, 12, 16, 16},
-	[CONTROL_SIZE_MINI] = {6, 12, 10, 16}, [CONTROL_SIZE_LARGE] = {8, 20, 32, 32}
+	[CONTROL_SIZE_MINI] = {6, 12, 10, 16}, [CONTROL_SIZE_LARGE] = {8, 20, 32, 32},
+	[CONTROL_SIZE_EXTRA_LARGE] = {8, 20, 32, 32}
 };
 
 #define EMPTY_LENGTH 4.8f    // 进度为 0 时仍然露出一点

@@ -18,6 +18,13 @@ static SDL_FRect get_bounds(const SDL_FPoint points[4]) {
 }
 
 SDL_FColor view_resolve_color(const ViewDrawContext *ctx, SDL_Color color) {
+	static const SDL_Color replaced[] = {COLOR_LABEL, COLOR_TEXT};
+	for (size_t i = 0; ctx->label_color.a && i < SDL_arraysize(replaced); i++) {
+		if (SDL_memcmp(&color, &replaced[i], sizeof color) == 0) {
+			color = ctx->label_color;
+			break;
+		}
+	}
 	SDL_FColor components = color_get_components(color, ctx->dark);
 	if (color_is_wide(components)) ctx->renderer->list.has_deep_color = true;
 	return components;

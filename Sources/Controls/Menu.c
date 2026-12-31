@@ -15,6 +15,7 @@
 #define ROW_RADIUS 8.0f
 #define TITLE_X 16.0f       // 没有对勾时文字的位置
 #define MARKED_TITLE_X 30.0f
+#define ITEM_X (MARKED_TITLE_X - MENU_ITEM_TITLE_X) // 每一项的左边，用于对准某一项
 #define MARK_X 13.0f
 #define TRAILING 18.0f      // 快捷键和箭头到右边的距离
 #define COLUMN_GAP 20.0f
@@ -71,6 +72,7 @@ typedef struct MenuWindow {
 	SDL_FPoint opened_at, pointer; // 与 base 的 x、y 使用同一坐标
 	Uint64 opened_time, scroll_time;
 	bool pressed; // 在菜单中按下，还没有松开
+	bool follows_touch; // 按下控件时弹出，还没有松开
 	struct { int panel, row; Uint64 time; } pending; // 等待选中的行，panel 为 -1 时没有
 	int waiting;  // 等待展开子菜单的一级，-1 时没有
 	Uint64 waiting_time;
@@ -503,12 +505,12 @@ static MenuPanel *create_panel(Menu *menu, View *view, bool is_context) {
 		shortcuts = maxf(shortcuts, item->submenu ? 8 : row->shortcut_text[0] ? row->shortcut.base.width : 0);
 	}
 	panel->title_x = marked ? MARKED_TITLE_X : TITLE_X;
-	panel->frame.w = SDL_ceilf(panel->title_x + titles + (shortcuts > 0 ? COLUMN_GAP + shortcuts + TRAILING : TITLE_X));
+	panel->frame.w = maxf(menu->minimum_width, SDL_ceilf(panel->title_x + titles + (shortcuts > 0 ? COLUMN_GAP + shortcuts + TRAILING : TITLE_X)));
 	panel->content_height = get_row_top(panel, panel->count) + PADDING;
 	return panel;
 }
 
-// 放在 (x, y)。右边放不下时改为右边对齐 other_x，上下超出时移进来，比窗口还高时可以滚动。
+// 放在 (x, y)。右边放不下时改为右边对齐 other_x，为 0 时向左移进来。上下超出时移进来，比窗口还高时可以滚动。
 static void place_panel(const MenuWindow *window, MenuPanel *panel, float x, float y, float other_x) {
 	SDL_FRect *frame = &panel->frame;
 	float width = window->root->width, height = window->root->height;
@@ -707,8 +709,8 @@ static void SDLCALL touch_ended(View *view, Touch *touch) {
 	find_row(window, location, &level, &row);
 	// 弹出时按住右键不放，移到一项上松开就选择它。只是点一下时菜单保留。
 	bool dragged = SDL_fabsf(location.x - window->opened_at.x) + SDL_fabsf(location.y - window->opened_at.y) > 5 || touch->timestamp > window->opened_time + HOLD_TIME;
-	bool accepts = window->pressed || (touch->button == SDL_BUTTON_RIGHT && dragged);
-	window->pressed = false;
+	bool accepts = window->pressed || ((touch->button == SDL_BUTTON_RIGHT || window->follows_touch) && dragged);
+	window->pressed = window->follows_touch = false;
 	if (accepts && row >= 0 && choose(window, level, row)) finish();
 }
 
@@ -871,12 +873,22 @@ static const ViewClass window_class = {
 };
 
 // MARK: ---Public---
+// 选中 item，并让它对准 point。超出窗口时移进来，放不下时滚动到能看见它为止。
+static void position_item(MenuWindow *window, MenuPanel *panel, const MenuItem *item, SDL_FPoint point) {
+	int row = 0;
+	while (row < panel->count && panel->rows[row]->item != item) row++;
+	if (row == panel->count) return;
+	float top = get_row_top(panel, row);
+	place_panel(window, panel, point.x - ITEM_X, point.y - top, 0);
+	if (is_selectable(item)) panel->selected = row;
+}
+
 // point 为最外层视图中的位置。menu 为 NULL 时关闭正在显示的菜单。
-static void present(Menu *menu, View *view, SDL_FPoint point, bool is_context) {
+static void present(Menu *menu, const MenuItem *item, View *view, SDL_FPoint point, bool is_context) {
 	menu_cancel_tracking();
 	if (!menu) return;
 	menu->view = view;
-	if (menu_source_pop_up(menu, view, point, is_context)) return;
+	if (menu_source_pop_up(menu, item, view, point, is_context)) return;
 	View *root = view;
 	while (root->parent) root = root->parent;
 	MenuPanel *panel = create_panel(menu, view, is_context);
@@ -897,20 +909,45 @@ static void present(Menu *menu, View *view, SDL_FPoint point, bool is_context) {
 	base->view_class = &window_class;
 	base->responder = &window_responder;
 	menu->is_open = true;
-	place_panel(window, panel, point.x, point.y, point.x);
+	place_panel(window, panel, point.x, point.y, is_context ? point.x : 0); // 从按钮弹出时仍然靠着按钮
+	if (item) position_item(window, panel, item, point);
 	view_attach_subview(base, &panel->base);
 	view_attach_subview(root, base);
 	layout_now(window);
+	if (panel->selected >= 0) reveal_row(panel, panel->selected);
+	update_colors(window);
 	window->opened_at = window->pointer = view_convert_from_root(base, point);
 	current = window;
 }
 
 void menu_pop_up(Menu *menu, View *view, SDL_FPoint point) {
-	if (menu && view) present(menu, view, view_convert_to_root(view, point), false);
+	if (menu && view) present(menu, NULL, view, view_convert_to_root(view, point), false);
+}
+
+void menu_pop_up_positioning_item(Menu *menu, MenuItem *item, View *view, SDL_FPoint point) {
+	if (menu && view) present(menu, item, view, view_convert_to_root(view, point), false);
+}
+
+bool menu_can_position_item(void) {
+	return !menu_source_uses_system() || system_menu_can_position_item();
+}
+
+void menu_begin_touch(Touch *touch) {
+	if (!current) return;
+	current->follows_touch = true;
+	current->opened_at = current->pointer = touch_get_location(touch, &current->base);
+}
+
+void menu_move_touch(Touch *touch) {
+	if (current && current->follows_touch) touch_moved(&current->base, touch);
+}
+
+void menu_end_touch(Touch *touch) {
+	if (current && current->follows_touch) touch_ended(&current->base, touch);
 }
 
 static void SDLCALL present_context_menu(Menu *menu, View *view, SDL_FPoint point) {
-	present(menu, view, point, true);
+	present(menu, NULL, view, point, true);
 }
 
 Menu *menu_create(void) {

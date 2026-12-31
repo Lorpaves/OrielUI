@@ -6,14 +6,16 @@ bool system_menu_show(const SystemMenuSource *source) {
 	return false;
 }
 
-bool system_menu_pop_up(const SystemMenuSource *source, SDL_Window *window, const void *menu, SDL_FPoint point, bool is_context, bool dark) {
+bool system_menu_pop_up(const SystemMenuSource *source, SDL_Window *window, const void *menu, const SystemMenuPlacement *placement) {
 	(void)source;
 	(void)window;
 	(void)menu;
-	(void)point;
-	(void)is_context;
-	(void)dark;
+	(void)placement;
 	return false;
+}
+
+bool system_menu_can_position_item(void) {
+	return true; // 自己画
 }
 
 void system_menu_cancel(void) {

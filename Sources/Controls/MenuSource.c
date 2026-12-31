@@ -130,9 +130,13 @@ bool menu_source_show_main(const MainMenuSource *source, bool shown) {
 	return system_menu_show(shown ? get_source() : NULL) || (get_source(), false);
 }
 
-bool menu_source_pop_up(Menu *menu, View *view, SDL_FPoint point, bool is_context) {
+bool menu_source_uses_system(void) {
 	// 设置为 0 时总是自己画，用来在 macOS 和 Windows 上检查 Linux 的菜单。
-	if (!SDL_GetHintBoolean("CVIEW_SYSTEM_MENU", true)) return false;
+	return SDL_GetHintBoolean("CVIEW_SYSTEM_MENU", true);
+}
+
+bool menu_source_pop_up(Menu *menu, const MenuItem *item, View *view, SDL_FPoint point, bool is_context) {
+	if (!menu_source_uses_system()) return false;
 	SDL_Window *window = view_get_window(view);
 	if (!window) return false;
 	float unit = view_get_window_unit(window);
@@ -141,7 +145,10 @@ bool menu_source_pop_up(Menu *menu, View *view, SDL_FPoint point, bool is_contex
 	popped.window = window;
 	popped.is_context = is_context;
 	menu->is_open = true;
-	if (system_menu_pop_up(get_source(), window, menu, (SDL_FPoint){point.x * unit, point.y * unit}, is_context, view_is_dark(view))) return true;
+	const SystemMenuPlacement placement = {
+		.point = {point.x * unit, point.y * unit}, .item = item, .minimum_width = menu->minimum_width * unit, .is_context = is_context, .dark = view_is_dark(view)
+	};
+	if (system_menu_pop_up(get_source(), window, menu, &placement)) return true;
 	menu->is_open = false;
 	popped.menu = NULL;
 	return false;

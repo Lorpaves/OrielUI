@@ -7,7 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
-./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -63,13 +63,15 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- |
 | `Label` | 一种样式的文字 |
 | `AttributedLabel` | 富文本，可以有链接、图片和视图 |
-| `Button` | 按钮、复选框和单选按钮，用法与 `NSButton` 相同，其中有一个 `Label` |
+| `Button` | 按钮、复选框和单选按钮，用法与 `NSButton` 相同，其中有一个 `Label`，可以有图标 |
+| `PopUpButton` | 下拉选择和执行操作的菜单按钮，用法与 `NSPopUpButton` 相同，菜单为 `Menu` |
+| `SegmentedControl` | 分段选择，用法与 `NSSegmentedControl` 相同，每一段可以是文字或图标 |
 | `ButtonMark` | 复选框的方框和单选按钮的圆圈，由 `Button` 使用 |
 | `Switch` | 开关，用法与 `NSSwitch` 相同，按住时滑块变成液态玻璃 |
 | `Slider` | 滑块，用法与 `NSSlider` 相同，可以有刻度，也可以竖着 |
 | `ProgressIndicator` | 进度条、圆环和转圈，用法与 `NSProgressIndicator` 相同 |
 | `Control` | 几种控件共用的大小、状态和底色 |
-| `ControlDraw` | 开关和滑块共用的白色滑钮，按住时变成液态玻璃 |
+| `ControlDraw` | 按钮类控件共用的尺寸，以及开关和滑块共用的白色滑钮，按住时变成液态玻璃 |
 | `Menu` | 右键菜单和弹出菜单。macOS 和 Windows 上显示为系统的菜单，Linux 上自己画，放不下时用其中的 `ScrollView` 滚动 |
 | `MenuSource` | 把 `Menu` 交给系统显示，由 `Menu` 和 `MainMenu` 使用 |
 | `MainMenu` | 主菜单，快捷键随时有效，显示在菜单栏中：macOS 在屏幕顶部，Windows 在窗口顶部。标准的应用菜单、“编辑”和“窗口”菜单，以及退出、最小化等动作 |

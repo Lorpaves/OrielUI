@@ -127,6 +127,11 @@ static void set_properties(NSMenuItem *item, const SystemMenuItem *info) {
 	line.hidden = YES;
 }
 
+- (NSMenuItem *)findItem:(const void *)target {
+	for (NSMenuItem *item in _items) if (((NSValue *)item.representedObject).pointerValue == target) return item;
+	return nil;
+}
+
 - (void)menuNeedsUpdate:(NSMenu *)menu {
 	(void)menu;
 	source->update(_source);
@@ -235,19 +240,20 @@ static void release_keys(void) {
 }
 
 // 直到菜单关闭才返回。
-static void open_popup(CViewMenu *menu, NSWindow *window, NSPoint location, bool is_context) {
+static void open_popup(CViewMenu *menu, NSWindow *window, SystemMenuPlacement placement) {
 	if (menu != popup) return; // 已经取消
 	NSView *view = window.contentView;
-	location.y = view.bounds.size.height - location.y;
+	NSPoint location = {placement.point.x, view.bounds.size.height - placement.point.y};
 	[menu reload];
 	if (!menu.numberOfItems) {
 		// 没有内容时不弹出
-	} else if (is_context) {
+	} else if (placement.is_context) {
 		NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:[view convertPoint:location toView:nil] modifierFlags:NSEvent.modifierFlags
 			timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
 		if (event) [NSMenu popUpContextMenu:menu withEvent:event forView:view];
 	} else {
-		[menu popUpMenuPositioningItem:nil atLocation:location inView:view];
+		menu.minimumWidth = placement.minimum_width;
+		[menu popUpMenuPositioningItem:placement.item ? [menu findItem:placement.item] : nil atLocation:location inView:view];
 	}
 	release_buttons(view);
 	release_keys();
@@ -256,7 +262,11 @@ static void open_popup(CViewMenu *menu, NSWindow *window, NSPoint location, bool
 	source->close();
 }
 
-bool system_menu_pop_up(const SystemMenuSource *new_source, SDL_Window *window, const void *menu, SDL_FPoint point, bool is_context, bool dark) {
+bool system_menu_can_position_item(void) {
+	return true;
+}
+
+bool system_menu_pop_up(const SystemMenuSource *new_source, SDL_Window *window, const void *menu, const SystemMenuPlacement *placement) {
 	NSWindow *owner = (__bridge NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
 	if (!owner) return false;
 	@autoreleasepool {
@@ -265,11 +275,12 @@ bool system_menu_pop_up(const SystemMenuSource *new_source, SDL_Window *window, 
 		cancelled = false;
 		follow_tracking();
 		CViewMenu *created = popup = [[CViewMenu alloc] initWithSource:menu inBar:false];
-		created.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+		created.appearance = [NSAppearance appearanceNamed:placement->dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+		const SystemMenuPlacement copy = *placement;
 		// 现在正在处理事件，回到 SDL_PumpEvents 中再打开。
 		CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{
 			@autoreleasepool {
-				open_popup(created, owner, NSMakePoint(point.x, point.y), is_context);
+				open_popup(created, owner, copy);
 			}
 		});
 		CFRunLoopWakeUp(CFRunLoopGetMain());

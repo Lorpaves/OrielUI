@@ -2,6 +2,20 @@
 #include "Graphics/Renderer.h"
 #include <math.h>
 
+// 以下从 macOS 27 的 NSButton、NSPopUpButton 和 NSSegmentedControl 的图层读取。
+const ControlBezelMetrics *control_get_bezel_metrics(ControlSize size) {
+	static const ControlBezelMetrics metrics[CONTROL_SIZE_COUNT] = {
+		[CONTROL_SIZE_REGULAR] = {24, 6, 12, 4, 13, 16, 5}, [CONTROL_SIZE_SMALL] = {20, 5, 10, 3, 11, 14, 5}, [CONTROL_SIZE_MINI] = {16, 4, 8, 2, 9, 11, 4},
+		[CONTROL_SIZE_LARGE] = {28, 14, 14, 6, 13, 16, 6}, [CONTROL_SIZE_EXTRA_LARGE] = {36, 18, 18, 10, 13, 16, 12}
+	};
+	return &metrics[size];
+}
+
+void control_set_icon_size(View *icon, ControlSize size) {
+	icon->sizing_rule_horizontal = icon->sizing_rule_vertical = SIZING_RULE_FIXED;
+	icon->width = icon->height = control_get_bezel_metrics(size)->icon_size;
+}
+
 static View create_shape(SDL_FRect rect, float radius, Background background) {
 	View shape;
 	view_init(&shape);

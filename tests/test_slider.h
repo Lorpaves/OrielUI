@@ -323,8 +323,8 @@ static float get_darkness(const SDL_Surface *surface, float x, float y) {
 
 static void test_progress_circle(void) {
 	const float diameters[2][CONTROL_SIZE_COUNT] = {
-		{[CONTROL_SIZE_REGULAR] = 32, [CONTROL_SIZE_SMALL] = 16, [CONTROL_SIZE_MINI] = 16, [CONTROL_SIZE_LARGE] = 32},
-		{[CONTROL_SIZE_REGULAR] = 32, [CONTROL_SIZE_SMALL] = 16, [CONTROL_SIZE_MINI] = 10, [CONTROL_SIZE_LARGE] = 32}
+		{[CONTROL_SIZE_REGULAR] = 32, [CONTROL_SIZE_SMALL] = 16, [CONTROL_SIZE_MINI] = 16, [CONTROL_SIZE_LARGE] = 32, [CONTROL_SIZE_EXTRA_LARGE] = 32},
+		{[CONTROL_SIZE_REGULAR] = 32, [CONTROL_SIZE_SMALL] = 16, [CONTROL_SIZE_MINI] = 10, [CONTROL_SIZE_LARGE] = 32, [CONTROL_SIZE_EXTRA_LARGE] = 32}
 	};
 	ProgressIndicator spinner;
 	progress_indicator_init(&spinner, PROGRESS_INDICATOR_STYLE_SPINNING);

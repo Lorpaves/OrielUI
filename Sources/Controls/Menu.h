@@ -50,6 +50,7 @@ struct Menu {
 	void (SDLCALL *needs_update)(Menu *menu);
 	void (SDLCALL *did_close)(Menu *menu);    // 与 menuDidClose: 相同，在菜单项的 action 之前调用
 	void *userdata;
+	float minimum_width; // 弹出时至少多宽，与 NSMenu 的 minimumWidth 相同，默认为 0。Windows 的系统菜单不支持
 	MenuRole role; // 在主菜单中的用途，由系统补充内容，见 MainMenu.h
 	View *view;    // 在哪个视图上弹出的。由快捷键触发时为第一响应者，没有时为窗口最外层的视图
 	bool is_context; // 点右键弹出的
@@ -68,7 +69,18 @@ void menu_remove_all_items(Menu *menu);
 //
 //	menu_pop_up(menu, &button->base, (SDL_FPoint){button->base.x, button->base.y + button->base.height + 4});
 void menu_pop_up(Menu *menu, View *view, SDL_FPoint point);
+// 与 popUpMenuPositioningItem:atLocation:inView: 相同，让 item 的左上角对准 point，它的标题在右边 MENU_ITEM_TITLE_X 处，行高为 MENU_ITEM_HEIGHT。
+// Windows 的系统菜单不能对准某一项，menu_can_position_item 返回 false，这时使用 menu_pop_up。
+void menu_pop_up_positioning_item(Menu *menu, MenuItem *item, View *view, SDL_FPoint point);
+bool menu_can_position_item(void);
+#define MENU_ITEM_TITLE_X 24.0f // 菜单中有对勾时
+#define MENU_ITEM_HEIGHT 24.0f
 void menu_cancel_tracking(void); // 立即关闭正在显示的菜单，不执行任何一项
+
+// 按下鼠标时弹出之后，由控件把同一次按下交给菜单，这样不用松开就能滑到某一项。系统的菜单自己处理，这时什么也不做。
+void menu_begin_touch(Touch *touch);
+void menu_move_touch(Touch *touch);
+void menu_end_touch(Touch *touch); // 按下之后没有移动，而且很快松开时，菜单仍然打开
 
 // MARK: ---快捷键---
 // 与 performKeyEquivalent: 相同，执行快捷键对应的一项，包括子菜单里的。没有对应的，或者已经关闭、隐藏时返回 false。

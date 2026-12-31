@@ -9,8 +9,16 @@ typedef struct Button Button;
 typedef enum ButtonType {
 	BUTTON_TYPE_PUSH,   // 普通按钮
 	BUTTON_TYPE_SWITCH, // 复选框，每次点击在选中和不选之间切换
-	BUTTON_TYPE_RADIO   // 单选按钮，点击后选中，同一组的其他按钮取消选中
+	BUTTON_TYPE_RADIO,  // 单选按钮，点击后选中，同一组的其他按钮取消选中
+	BUTTON_TYPE_PUSH_ON_PUSH_OFF // 每次点击在按下和恢复之间切换，如“粗体”，按下时为强调色
 } ButtonType;
+
+// 与 NSControl.ImagePosition 相同。
+typedef enum ImagePosition {
+	IMAGE_POSITION_LEADING,  // 在标题左边
+	IMAGE_POSITION_TRAILING, // 在标题右边
+	IMAGE_POSITION_ONLY      // 只有图标，不显示标题。标题仍然供读屏软件使用
+} ImagePosition;
 
 typedef enum BezelStyle {
 	BEZEL_STYLE_PUSH, // 普通按钮
@@ -18,7 +26,7 @@ typedef enum BezelStyle {
 } BezelStyle;
 
 // 默认外观和点击方式与 macOS 的普通按钮一致。大小、背景、圆角直接修改 base，文字修改 label，
-// 图标等其他内容直接添加到 base。
+// 图标用 button_set_image 设置，其他内容直接添加到 base。
 // 为第一响应者时，按空格等于点击。默认只在系统打开“键盘导航”后才能用 Tab 切换到，由 base.focus_rule 决定。
 typedef struct Button {
 	View base;
@@ -29,12 +37,15 @@ typedef struct Button {
 	void *userdata;          // 供 on_click 使用
 	bool enabled;            // 默认开启。关闭后变淡，不再响应点击和按键
 	// 按下这个键等于点击，不需要是第一响应者。对话框的默认按钮用 SDLK_RETURN（包括小键盘），取消按钮用 SDLK_ESCAPE。
+	// 与 NSButton 相同，默认按钮在窗口激活时为强调色，自己设置过背景时除外。
 	SDL_Keycode shortcut;
 	SDL_Color pressed_color; // 按下时叠加在背景上的颜色，默认随外观变化
 
 	ButtonType type;          // 用 button_set_type 修改
-	ControlState state;       // 复选框和单选按钮是否选中，调用 on_click 之前已经改变。用 button_set_state 修改
-	ControlSize control_size; // 复选框和单选按钮的大小，用 button_set_control_size 修改。普通按钮直接修改 base 和 label
+	ControlState state;       // 复选框、单选按钮和 PUSH_ON_PUSH_OFF 是否选中，调用 on_click 之前已经改变。用 button_set_state 修改
+	ControlSize control_size; // 用 button_set_control_size 修改
+	bool bordered;            // 是否有底色，用 button_set_bordered 修改
+	View *image;              // 图标，用 button_set_image 修改
 
 	BezelStyle bezel_style; // 用 button_set_bezel_style 修改
 	// 玻璃样式的参数，直接修改，与 NSButton 的 bezelColor 相同的是 glass.tint_color。默认深浅随外观变化，色调跟随系统。
@@ -69,7 +80,17 @@ void button_set_type(Button *button, ButtonType type);
 // 与 NSButton 的 state 相同，不调用 on_click。选中单选按钮时，同一组的其他按钮取消选中。
 // 半选只能在这里设置，点击之后变成选中。NSButton 打开 allowsMixedState 之后，点击也会经过半选，这里不会。
 void button_set_state(Button *button, ControlState state);
-void button_set_control_size(Button *button, ControlSize size); // 之后需要重新布局，已经自动标记
+// 以下几项都会重新设置边距、圆角和字号，之后可以再修改。
+void button_set_control_size(Button *button, ControlSize size);
+void button_set_bordered(Button *button, bool bordered); // 与 NSButton 的 bordered 相同，关闭后没有底色和边距，适合只有图标的按钮
+
+// 与 NSButton 的 image 和 imagePosition 相同，可以是 Shape 或 Image，由按钮持有，大小改为这种按钮的图标的大小。为 NULL 时去掉图标。
+// 图标使用 COLOR_LABEL 或 COLOR_TEXT（Shape 默认的颜色）时，与标题一起变化，如默认按钮中变成白色。图片需要打开 tinted。
+//
+//	Shape *icon = shape_create(share_path);
+//	icon->view_box = (SDL_FRect){0, 0, 16, 16};
+//	button_set_image(share, &icon->base, IMAGE_POSITION_LEADING);
+void button_set_image(Button *button, View *image, ImagePosition position);
 
 // 与 NSButton 的 bezelStyle 相同，同时换成这种样式的背景和圆角，之后可以再修改。
 //
