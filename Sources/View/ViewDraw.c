@@ -451,11 +451,18 @@ static void get_window_corners(const ViewDrawContext *ctx, SDL_Rect region, SDL_
 	}
 }
 
+static SDL_Window *get_top_window(SDL_Window *window) {
+	for (SDL_Window *parent; (parent = SDL_GetWindowParent(window));) window = parent;
+	return window;
+}
+
 bool view_window_is_active(const ViewDrawContext *ctx) {
 	Renderer *renderer = ctx->renderer;
 	renderer->list.follows_window_state = true;
 	SDL_Window *window = renderer->owner ? renderer->owner->window : renderer->window; // 存成图片时与窗口中的样子相同
-	return !window || SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS;
+	if (!window || SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) return true;
+	SDL_Window *focus = SDL_GetKeyboardFocus(); // 列表和弹出框等小窗口，与所属的窗口一起激活
+	return focus && get_top_window(focus) == get_top_window(window);
 }
 
 // 系统把模糊后的桌面画在整个窗口的下面，我们在窗口的内容上挖一个洞露出它。画到离屏纹理时挖不到窗口。

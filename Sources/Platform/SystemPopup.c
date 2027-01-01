@@ -35,3 +35,24 @@ float system_popup_set_corner_radius(SDL_Window *window, float radius, bool dark
 	return 0;
 }
 #endif
+
+bool system_popup_supports_shape(void) {
+	return false;
+}
+
+bool system_popup_set_shape(SDL_Window *window, const SystemPathElement *elements, int count, bool dark) {
+	(void)window, (void)elements, (void)count, (void)dark;
+	return false;
+}
+
+void system_popup_set_scale(SDL_Window *window, float scale, SDL_FPoint center) {
+	(void)window, (void)scale, (void)center;
+}
+
+void system_popup_ignore_mouse(SDL_Window *window) {
+	(void)window;
+}
+
+void system_popup_make_key(SDL_Window *window) {
+	(void)window;
+}

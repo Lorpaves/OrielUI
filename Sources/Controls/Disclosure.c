@@ -18,20 +18,11 @@ static SDL_FRect get_arrow_area(const Disclosure *disclosure) {
 
 // MARK: ---绘制---
 static bool SDLCALL draw_header(const View *view, ViewDrawContext *ctx) {
-	// 系统图标 chevron.right 和 chevron.down 的轮廓，9.5 磅，粗体，坐标为两倍。
-	static ControlSymbol arrows[2] = {
-		{.data = "M10.077 8.489C10.072 8.025 9.912 7.652 9.531 7.278L2.519 .418C2.238 .132 1.902 0 1.495 0C.671 0 0 .659 0 1.473C0 1.875 .171 2.253 .477 2.56L6.591 8.483L.477 14.417C.176 14.724 0 15.097 0 15.51"
-			"C0 16.324 .671 16.983 1.495 16.983C1.897 16.983 2.238 16.851 2.519 16.565L9.531 9.699C9.917 9.325 10.077 8.947 10.077 8.489Z", .size = {10.077f, 16.983f}},
-		{.data = "M8.501 10.084C8.965 10.079 9.346 9.91 9.717 9.534L16.572 2.517C16.853 2.236 16.991 1.902 16.991 1.495C16.991 .67 16.331 0 15.518 0C15.116 0 14.732 .169 14.429 .477L8.5 6.6L2.567 .477C2.265 .174 1.89 0 1.478 0"
-			"C.665 0 0 .67 0 1.495C0 1.897 .145 2.23 .42 2.518L7.286 9.535C7.661 9.916 8.036 10.084 8.501 10.084Z", .size = {16.991f, 10.084f}}
-	};
 	const Disclosure *disclosure = (const Disclosure *)((const char *)view - offsetof(Disclosure, header));
-	ControlSymbol *arrow = &arrows[disclosure->expanded];
 	const Uint8 light = !disclosure->enabled ? 229 : disclosure->pressed ? 127 : 191, dark = !disclosure->enabled ? 64 : disclosure->pressed ? 230 : 128;
 	const Uint8 level = ctx->dark ? dark : light;
-	const float width = arrow->size.width / 2, height = arrow->size.height / 2;
-	const SDL_FRect rect = {view->x + ARROW_CENTER - width / 2, view->y + (view->height - height) / 2, width, height};
-	return control_draw_symbol(arrow, rect, (SDL_Color){level, level, level, 255}, (struct PathCache **)&disclosure->arrow_caches[disclosure->expanded], ctx);
+	const SDL_FPoint center = {view->x + ARROW_CENTER, view->y + view->height / 2};
+	return control_draw_disclosure(center, disclosure->expanded, (SDL_Color){level, level, level, 255}, (struct PathCache **)&disclosure->arrow_caches[disclosure->expanded], ctx);
 }
 
 static const ViewClass header_class = {.draw_content = draw_header, .get_drawn_bounds = view_draws_nearby};

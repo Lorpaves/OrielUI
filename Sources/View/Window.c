@@ -1,4 +1,5 @@
 #include "Window.h"
+#include "Platform/SystemPopup.h"
 #include "ViewInternal.h"
 #include <stdlib.h>
 
@@ -154,11 +155,13 @@ Window *window_create(const char *title, float width, float height, WindowStyle 
 	return window;
 }
 
-Window *window_create_popup(Window *parent, SDL_FRect frame) {
+// 不能在创建之后再改为接收键盘：主窗口没有激活过时，SDL_SetWindowFocusable 会读取空指针（SDL 3.4.20）。
+Window *window_create_popup(Window *parent, SDL_FRect frame, bool becomes_key) {
 	float unit = view_get_window_unit(parent->handle);
+	const SDL_WindowFlags focus = becomes_key ? 0 : SDL_WINDOW_NOT_FOCUSABLE;
 	return attach(SDL_CreatePopupWindow(parent->handle, (int)SDL_lroundf(frame.x * unit), (int)SDL_lroundf(frame.y * unit),
 		SDL_max(1, (int)SDL_ceilf(frame.w * unit)), SDL_max(1, (int)SDL_ceilf(frame.h * unit)),
-		SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY), parent);
+		SDL_WINDOW_POPUP_MENU | focus | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY), parent);
 }
 
 SDL_FPoint window_get_popup_origin(const Window *popup) {
@@ -166,6 +169,18 @@ SDL_FPoint window_get_popup_origin(const Window *popup) {
 	SDL_GetWindowPosition(popup->handle, &x, &y); // 小窗口的位置相对于 parent
 	float unit = view_get_window_unit(popup->handle);
 	return (SDL_FPoint){(float)x / unit, (float)y / unit};
+}
+
+void window_set_popup_frame(Window *popup, SDL_FRect frame) {
+	float unit = view_get_window_unit(popup->handle);
+	SDL_SetWindowSize(popup->handle, SDL_max(1, (int)SDL_ceilf(frame.w * unit)), SDL_max(1, (int)SDL_ceilf(frame.h * unit)));
+	SDL_SetWindowPosition(popup->handle, (int)SDL_lroundf(frame.x * unit), (int)SDL_lroundf(frame.y * unit));
+	popup->needs_redraw = true;
+}
+
+void window_resign_popup_key(Window *popup) {
+	SDL_SetWindowFocusable(popup->handle, false);
+	system_popup_make_key(popup->parent->handle); // 否则 SDL 隐藏它时又会让它回到最前面
 }
 
 void window_close(Window *window) {
@@ -176,6 +191,14 @@ void window_close(Window *window) {
 	window->closed = window->released_when_closed;
 	SDL_HideWindow(window->handle);
 	if (!window->parent) any_closed = true;
+}
+
+void window_close_all(void) {
+	for (Window *window; (window = window_get_first());) {
+		window->released_when_closed = true; // 否则只是隐藏，永远关不完
+		window_close(window);
+	}
+	window_release_closed();
 }
 
 bool window_take_closed(void) {
@@ -298,6 +321,11 @@ static void notify(Window *window, Uint32 type) {
 }
 
 void window_send_event(Window *window, const SDL_Event *event) {
+	if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED || event->type == SDL_EVENT_WINDOW_FOCUS_LOST) { // 小窗口与所属的窗口一起激活，见 view_window_is_active
+		for (Window *other = windows; other; other = other->next) {
+			if (other != window && !other->closed && other->content_view->internal.follows_window_state) view_set_needs_display(other->content_view);
+		}
+	}
 	if (window->closed) return;
 	if (window->delegate.handle_event && window->delegate.handle_event(window, event)) return;
 	if (window->closed) return;

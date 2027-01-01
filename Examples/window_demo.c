@@ -167,8 +167,7 @@ Window *window_demo_open(void) {
 
 void window_demo_reset(void (SDLCALL *did_change)(void)) {
 	demo.did_change = NULL;
-	for (Window *window; (window = window_get_first());) window_close(window);
-	window_release_closed();
+	window_close_all();
 	demo.did_change = did_change;
 	demo.opened = demo.clicks = demo.chips = 0;
 	demo.asks = demo.ends_editing = false;

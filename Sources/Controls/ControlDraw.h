@@ -38,3 +38,5 @@ typedef struct ControlSymbol {
 // 等比例放大到 rect 并居中。cache 由每个控件各自保存，开始时为 NULL，用 control_clear_symbol 释放。
 bool control_draw_symbol(ControlSymbol *symbol, SDL_FRect rect, SDL_Color color, struct PathCache **cache, ViewDrawContext *ctx);
 void control_clear_symbol(struct PathCache **cache);
+// 折叠的箭头，展开时向下，收起时向右。展开和收起使用不同的 cache。
+bool control_draw_disclosure(SDL_FPoint center, bool expanded, SDL_Color color, struct PathCache **cache, ViewDrawContext *ctx);

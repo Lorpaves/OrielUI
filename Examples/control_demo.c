@@ -17,7 +17,7 @@ static struct {
 	int changes;
 	ProgressIndicator *indicators[2][4]; // 浅色和深色面板中显示同一个进度的几个
 	int panel_count;
-	bool slow;
+	bool slow, closed; // closed 为主窗口已经关闭
 	Uint64 real_time, shown_time;
 } demo;
 
@@ -792,6 +792,276 @@ static void create_boxes(View *panel) {
 	}
 }
 
+// MARK: ---弹出框---
+static void SDLCALL release_popover(void *context) {
+	popover_release(context);
+}
+
+static void SDLCALL note_popover_closed(Popover *popover) {
+	(void)popover;
+	SDL_strlcpy(demo.info_text, "弹出框已经关闭", sizeof demo.info_text);
+	update_info();
+}
+
+static void SDLCALL toggle_popover(Button *button, void *context) {
+	Popover *popover = context;
+	popover_toggle(popover, &button->base, NULL, (PopoverEdge)(intptr_t)popover_get_context(popover));
+}
+
+static Popover *add_popover(View *parent, char *title, PopoverEdge edge, View *content) {
+	Popover *popover = popover_create();
+	popover->behavior = POPOVER_BEHAVIOR_TRANSIENT;
+	popover->did_close = note_popover_closed;
+	popover_set_context(popover, (void *)(intptr_t)edge, NULL);
+	popover_set_content_view(popover, content);
+	view_release(content);
+	button_set_action(add_button(parent, title, -1, IMAGE_POSITION_LEADING), toggle_popover, popover, release_popover);
+	return popover;
+}
+
+static View *create_popover_content(char *text) {
+	View *content = view_create();
+	content->padding = (EdgeInset){14, 14, 16, 16};
+	content->spacing = 10;
+	add_text(content, text, 13, FONT_WEIGHT_BOLD, COLOR_LABEL);
+	add_check_box(content, "提前提醒", CONTROL_STATE_ON);
+	return content;
+}
+
+static void create_popovers(View *panel) {
+	static char *const titles[] = {"下面", "上面", "左边", "右边"};
+	panel->spacing = 16;
+	View *row = add_stack(panel, AXIS_HORIZONTAL, 8);
+	for (int i = 0; i < 4; i++) add_popover(row, titles[i], (PopoverEdge)i, create_popover_content("会议"));
+	View *form = create_popover_content("新建日程");
+	TextField *field = text_field_create(NULL);
+	text_field_set_placeholder(field, "标题");
+	field->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
+	field->base.width = 180;
+	view_insert_subview_right(form, &field->base, form->first_child);
+	view_release(&field->base);
+	add_popover(panel, "里面有输入框", POPOVER_EDGE_BOTTOM, form);
+	add_popover(panel, "由应用关闭", POPOVER_EDGE_RIGHT, create_popover_content("再点一次按钮才关闭"))->behavior = POPOVER_BEHAVIOR_APPLICATION_DEFINED;
+}
+
+// MARK: ---日期---
+static void describe_date(const SDL_DateTime *date, bool time) {
+	if (time) SDL_snprintf(demo.info_text, sizeof demo.info_text, "%d 年 %d 月 %d 日 %02d:%02d", date->year, date->month, date->day, date->hour, date->minute);
+	else SDL_snprintf(demo.info_text, sizeof demo.info_text, "%d 年 %d 月 %d 日", date->year, date->month, date->day);
+	update_info();
+}
+
+static void SDLCALL show_date(DatePicker *picker) {
+	describe_date(&picker->value, true);
+}
+
+static void create_date_pickers(View *panel) {
+	const DatePickerElements elements[] = {DATE_PICKER_YEAR_MONTH_DAY | DATE_PICKER_HOUR_MINUTE, DATE_PICKER_YEAR_MONTH_DAY, DATE_PICKER_HOUR_MINUTE_SECOND, DATE_PICKER_YEAR_MONTH_DAY};
+	panel->spacing = 14;
+	for (int i = 0; i < 4; i++) {
+		DatePicker *picker = date_picker_create(elements[i]);
+		picker->on_change = show_date;
+		if (i == 1) picker->presents_calendar = true;
+		if (i == 1) date_picker_set_shows_stepper(picker, false);
+		if (i == 2) date_picker_set_control_size(picker, CONTROL_SIZE_SMALL);
+		if (i == 3) date_picker_set_enabled(picker, false);
+		view_add_subview(panel, &picker->base);
+		view_release(&picker->base);
+	}
+}
+
+static void SDLCALL show_calendar(CalendarView *calendar) {
+	describe_date(&calendar->value, false);
+	if (calendar->day_count > 1) SDL_snprintf(demo.info_text + SDL_strlen(demo.info_text), sizeof demo.info_text - SDL_strlen(demo.info_text), "开始，一共 %d 天", calendar->day_count);
+	update_info();
+}
+
+static void create_calendars(View *panel) {
+	panel->spacing = 14;
+	for (int i = 0; i < 2; i++) {
+		CalendarView *calendar = calendar_view_create();
+		calendar->allows_range = i;
+		calendar->on_change = show_calendar;
+		view_add_subview(panel, &calendar->base);
+		view_release(&calendar->base);
+	}
+}
+
+// MARK: ---颜色---
+static void SDLCALL show_color(ColorWell *well) {
+	const SDL_Color color = well->color;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "#%02X%02X%02X，不透明度 %d%%", color.r, color.g, color.b, (int)SDL_lroundf(color.a / 2.55f));
+	update_info();
+}
+
+static void create_color_wells(View *panel) {
+	static char *const titles[] = {"打开颜色面板", "弹出色板", "两种都有", "可以半透明", "不可用"};
+	static const SDL_Color colors[] = {{255, 59, 48, 255}, {0, 122, 255, 255}, {52, 199, 89, 255}, {175, 82, 222, 150}, {255, 149, 0, 255}};
+	panel->spacing = 14;
+	for (int i = 0; i < 5; i++) {
+		View *row = add_stack(panel, AXIS_HORIZONTAL, 10);
+		row->alignment_y = 0.5f;
+		ColorWell *well = color_well_create(i < 3 ? (ColorWellStyle)i : i == 3 ? COLOR_WELL_STYLE_EXPANDED : COLOR_WELL_STYLE_MINIMAL);
+		well->supports_alpha = i == 3;
+		well->on_change = show_color;
+		color_well_set_color(well, colors[i]);
+		color_well_set_enabled(well, i != 4);
+		view_add_subview(row, &well->base);
+		view_release(&well->base);
+		add_text(row, titles[i], 13, FONT_WEIGHT_REGULAR, COLOR_LABEL);
+	}
+}
+
+// MARK: ---表格---
+typedef struct DemoFile {
+	char name[32];
+	int size, day;
+} DemoFile;
+
+enum { FILE_COUNT = 2000 };
+
+static struct { DemoFile files[FILE_COUNT]; int column; bool ascending; } file_lists[2]; // 浅色和深色各一份
+
+static int SDLCALL count_files(ColumnTableView *table) {
+	(void)table;
+	return FILE_COUNT;
+}
+
+static View *SDLCALL make_file_cell(ColumnTableView *table, int row, int column, View *reused) {
+	const DemoFile *file = &file_lists[(intptr_t)view_get_context(&table->base)].files[row];
+	char text[32];
+	if (column == 1) SDL_snprintf(text, sizeof text, "2026/12/%d", file->day);
+	if (column == 2) SDL_snprintf(text, sizeof text, "%d KB", file->size);
+	return column_table_view_text_cell(reused, column ? text : file->name);
+}
+
+static int SDLCALL compare_files(void *context, const void *a, const void *b) {
+	const DemoFile *left = a, *right = b;
+	const int column = (int)(intptr_t)context;
+	const int order = SDL_abs(column) == 1 ? SDL_strcmp(left->name, right->name) : SDL_abs(column) == 2 ? left->day - right->day : left->size - right->size;
+	return column < 0 ? -order : order;
+}
+
+static void SDLCALL sort_files(ColumnTableView *table, int column, bool ascending) {
+	SDL_qsort_r(file_lists[(intptr_t)view_get_context(&table->base)].files, FILE_COUNT, sizeof(DemoFile), compare_files, (void *)(intptr_t)((column + 1) * (ascending ? 1 : -1)));
+	table_view_reload(&table->rows);
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "按“%s”%s排序", table->columns[column].title, ascending ? "从小到大" : "从大到小");
+	update_info();
+}
+
+static void SDLCALL show_file(ColumnTableView *table, int row) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "选中了 %d 行，最后点的是 %s", table_view_get_selected_count(&table->rows), file_lists[(intptr_t)view_get_context(&table->base)].files[row].name);
+	update_info();
+}
+
+static void SDLCALL open_file(ColumnTableView *table, int row) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "双击打开 %s", file_lists[(intptr_t)view_get_context(&table->base)].files[row].name);
+	update_info();
+}
+
+static void set_list_frame(View *view, float height) {
+	view->sizing_rule_vertical = SIZING_RULE_FIXED;
+	view->height = height;
+	view->border = (Border){.width = 1, .color = COLOR_SEPARATOR};
+}
+
+static void create_tables(View *panel) {
+	static const char *const kinds[] = {"照片", "笔记", "录音", "文稿"};
+	const intptr_t index = panel->appearance == APPEARANCE_DARK;
+	Uint64 state = 3;
+	for (int i = 0; i < FILE_COUNT; i++) {
+		DemoFile *file = &file_lists[index].files[i];
+		SDL_snprintf(file->name, sizeof file->name, "%s %04d", kinds[SDL_rand_r(&state, 4)], i + 1);
+		file->size = SDL_rand_r(&state, 9000) + 10;
+		file->day = SDL_rand_r(&state, 31) + 1;
+	}
+	ColumnTableView *table = column_table_view_create();
+	column_table_view_add_column(table, "名称", 78);
+	column_table_view_add_column(table, "修改日期", 74);
+	column_table_view_add_column(table, "大小", 52);
+	column_table_view_get_column(table, 2)->alignment = 1;
+	column_table_view_set_alternates_rows(table, true);
+	view_set_context(&table->base, (void *)index, NULL);
+	table->row_count = count_files;
+	table->view_for_cell = make_file_cell;
+	table->on_sort = sort_files;
+	table->on_select = show_file;
+	table->on_double_click = open_file;
+	table->rows.allows_multiple_selection = true;
+	set_list_frame(&table->base, 300);
+	view_add_subview(panel, &table->base);
+	view_release(&table->base);
+}
+
+// MARK: ---树形列表---
+typedef struct DemoFolder {
+	char *name;
+	int first, count; // 子项在 folders 中的位置
+} DemoFolder;
+
+static DemoFolder folders[] = {
+	{"", 1, 3}, {"文稿", 4, 3}, {"图片", 7, 2}, {"音乐", 0, 0}, {"工作", 9, 3}, {"学习", 12, 2}, {"旅行计划", 0, 0}, {"截图", 0, 0}, {"相册", 14, 2},
+	{"会议记录", 0, 0}, {"预算", 0, 0}, {"合同", 0, 0}, {"读书笔记", 0, 0}, {"练习", 0, 0}, {"夏天", 0, 0}, {"家人", 0, 0}
+};
+
+static const DemoFolder *get_folder(void *item) {
+	return item ? item : &folders[0];
+}
+
+static int SDLCALL count_folders(OutlineView *outline, void *item) {
+	(void)outline;
+	return get_folder(item)->count;
+}
+
+static void *SDLCALL get_subfolder(OutlineView *outline, void *item, int index) {
+	(void)outline;
+	return &folders[get_folder(item)->first + index];
+}
+
+static View *SDLCALL make_folder_cell(OutlineView *outline, void *item, int column, View *reused) {
+	(void)outline;
+	const int count = get_folder(item)->count;
+	char text[32] = "—";
+	if (count) SDL_snprintf(text, sizeof text, "%d 项", count);
+	return column_table_view_text_cell(reused, column ? text : get_folder(item)->name);
+}
+
+static void SDLCALL show_folder(OutlineView *outline, void *item) {
+	(void)outline;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "选中了“%s”", get_folder(item)->name);
+	update_info();
+}
+
+static void SDLCALL show_folder_state(OutlineView *outline, void *item, bool expanded) {
+	(void)outline;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "%s了“%s”", expanded ? "展开" : "收起", get_folder(item)->name);
+	update_info();
+}
+
+static void create_outlines(View *panel) {
+	panel->spacing = 14;
+	for (int i = 0; i < 2; i++) { // 侧边栏的样式，以及有表头的多列
+		OutlineView *outline = outline_view_create();
+		outline->child_count = count_folders;
+		outline->child_at = get_subfolder;
+		outline->view_for_cell = make_folder_cell;
+		outline->on_select = show_folder;
+		outline->on_expand = show_folder_state;
+		if (i) {
+			column_table_view_set_title(&outline->table, 0, "名称");
+			column_table_view_set_width(&outline->table, 0, 140);
+			column_table_view_add_column(&outline->table, "内容", 60);
+			column_table_view_set_shows_header(&outline->table, true);
+		} else {
+			column_table_view_set_style(&outline->table, COLUMN_TABLE_STYLE_SOURCE_LIST);
+		}
+		outline_view_expand_item(outline, &folders[1], false);
+		set_list_frame(&outline->base, 190);
+		view_add_subview(panel, &outline->base);
+		view_release(&outline->base);
+	}
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -825,7 +1095,19 @@ static const ControlPage pages[] = {
 	{"disclosure", "折叠", "操作：点箭头展开，再点里面的“格式”。点标题。展开“带动画”。",
 		"应看到：箭头变成向下，下面的内容让开。点标题没有反应，与系统相同。“带动画”展开时平滑地让开，内容淡入。", create_disclosures, true},
 	{"box", "分组框", "操作：看第一个有标题的、第二个没有标题的，以及最下面一行。",
-		"应看到：标题在框的上面，字小一些。第二个框里每项之间有横线，最下面一行之间是竖线。", create_boxes, false}
+		"应看到：标题在框的上面，字小一些。第二个框里每项之间有横线，最下面一行之间是竖线。", create_boxes, false},
+	{"popover", "弹出框", "操作：点前四个按钮，再点旁边空白处或按 Esc 关闭。打开“里面有输入框”，直接打字，试试中文输入法。把窗口移到屏幕边缘再打开。打开“慢放”，在动画途中关闭和再次打开。",
+		"应看到：箭头指着按钮，打开时从箭头的尖端放大，关闭时缩回去，可以超出窗口。输入框自动开始输入。放不下时换到另一边。动画途中可以随时关闭或者再打开，从现在的大小继续。“由应用关闭”点外面不会关闭。", create_popovers, true},
+	{"date", "日期选择", "操作：点年、月、日，输入数字，按上下左右键，点步进器。点第二个的日期弹出月历。",
+		"应看到：点到的一段变成强调色。12 月 31 日加一天变成 1 月 1 日。月历里选的日期立即显示在上面，弹出时仍然可以直接输入。顺序与系统设置相同。", create_date_pickers, false},
+	{"calendar", "月历", "操作：点一天，按方向键，点右上角的箭头和圆点。在第二个里拖动选择几天，再按住 Shift 点另一天。",
+		"应看到：有焦点时选中的日期为强调色，否则为灰色。今天的数字为强调色。圆点回到选中的月份。选中的几天连成一片。", create_calendars, false},
+	{"color", "颜色选择", "操作：点每一个颜色，在色板上滑动，点“显示颜色…”。在颜色面板里拖动色轮和滑块，切换到“滑块”后输入数值。",
+		"应看到：指针下面的颜色外面有一圈白边。拖动时颜色立即变化。使用颜色面板时，第一个的外圈变成强调色。", create_color_wells, false},
+	{"table", "多列表格", "操作：点标题排序，拖动标题换位置，拖动分隔线改变宽度，双击分隔线。按住 Command 或 Shift 选择几行，双击一行。",
+		"应看到：排序的一列有箭头，标题加粗。拖动时其他列平滑地让开。选中的几行连在一起。两千行滚动流畅。", create_tables, false},
+	{"outline", "树形列表", "操作：点三角展开和收起，按住 Option 再点。选中一行后按左右方向键。",
+		"应看到：展开时下面的行平滑地让开。收起再展开，里面还是原来的样子。左方向键先收起，再到外层。", create_outlines, true}
 };
 
 static void SDLCALL toggle_slow(Button *button, void *context) {
@@ -884,9 +1166,16 @@ static void SDLCALL select_row(TableView *table, int row) {
 	show_page(&pages[row]);
 }
 
-static bool open_window(const char *name) {
-	Window *window = window_create("组件", 800, 660, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
-	if (!window) return false;
+static void SDLCALL note_closed(Window *window) {
+	(void)window;
+	demo.closed = true;
+}
+
+static Window *open_window(const char *name) {
+	static const WindowDelegate delegate = {.will_close = note_closed};
+	Window *window = window_create("组件", 880, 740, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
+	if (!window) return NULL;
+	window_set_delegate(window, &delegate, NULL, NULL);
 	window_set_content_min_size(window, 780, 660);
 	View *content = window->content_view;
 	content->axis = AXIS_HORIZONTAL;
@@ -914,7 +1203,7 @@ static bool open_window(const char *name) {
 	table_view_select(list, page);
 	show_page(&pages[page]);
 	window_make_key_and_order_front(window);
-	return true;
+	return window;
 }
 
 // 慢放时，动画使用的时间走得更慢。关闭后直接回到现在的时间，正在播放的动画会立即结束。
@@ -926,14 +1215,15 @@ static Uint64 get_shown_time(Uint64 now) {
 }
 
 int control_demo_run(const char *name) {
-	if (!SDL_Init(SDL_INIT_VIDEO) || !font_manager_init() || !open_window(name)) {
+	Window *window = SDL_Init(SDL_INIT_VIDEO) && font_manager_init() ? open_window(name) : NULL;
+	if (!window) {
 		SDL_Log("%s", SDL_GetError());
 		return 1;
 	}
 	// 自己写主循环，才能改变动画使用的时间。一般使用 application_run。
 	bool running = true;
-	for (Uint64 next = 0; running && window_get_first();) {
-		Uint64 now = get_shown_time(renderer_wait_frame(window_get_first()->renderer, next));
+	for (Uint64 next = 0; running && !demo.closed;) { // 颜色面板还开着时，关闭主窗口也退出
+		Uint64 now = get_shown_time(renderer_wait_frame(window->renderer, next));
 		SDL_Event event;
 		while (SDL_PollEvent(&event)) {
 			if (event.type == SDL_EVENT_QUIT) running = false;
@@ -943,10 +1233,7 @@ int control_demo_run(const char *name) {
 		application_update_windows(now, &next);
 		if (next != VIEW_UPDATE_NEVER) next += demo.real_time - demo.shown_time;
 	}
-	while (window_get_first()) {
-		window_close(window_get_first());
-		window_release_closed();
-	}
+	window_close_all();
 	font_manager_deinit();
 	SDL_Quit();
 	return 0;

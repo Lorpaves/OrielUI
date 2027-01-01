@@ -7,7 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
-./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box popover date calendar color table outline
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -111,10 +111,19 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `TabView` | 标签页，用法与 `NSTabView` 相同，标签的文字为 `Label`，选中的下面是液态玻璃 |
 | `Disclosure` | 折叠，点箭头展开或收起下面的内容，标题为 `Label` |
 | `Box` | 分组框和分隔线，用法与 `NSBox` 相同，标题为 `Label` |
+| `Popover` | 弹出框，用法与 `NSPopover` 相同，箭头指着锚点，里面可以有输入框，可以超出窗口 |
+| `DatePicker` | 日期和时间的输入，用法与 `NSDatePicker` 相同，其中有 `Stepper`，可以用 `Popover` 弹出 `CalendarView` |
+| `CalendarView` | 月历，可以选择一天或者一段日期，与 `NSDatePicker` 的月历样式相同，日期为 `Label` |
+| `ColorWell` | 颜色井，用法与 `NSColorWell` 相同，用 `Popover` 弹出 `ColorGrid`，或者打开 `ColorPanel` |
+| `ColorPanel` | 选择颜色的窗口，整个应用共用一个，与 `NSColorPanel` 相同，里面为 `ColorPicker` |
+| `ColorPicker` | 色轮和滑块，其中有 `SegmentedControl` 和 `TextField` |
+| `ColorGrid` | 排成网格的颜色 |
 | `Image` | 图片、动图、图片着色 |
 | `Shape` | 显示 `Graphics/Path` 的矢量图形 |
 | `ScrollView` | 滚动，可以用双指放大内容，内容可以在边缘淡出。滚动条跟随系统设置，只在滚动时显示，或者始终显示并占用一列 |
 | `TableView` | 重复使用行的列表，可以拖动排序，在 `ScrollView` 的基础上实现 |
+| `ColumnTableView` | 多列表格，用法与 `NSTableView` 相同，有标题，可以排序、改变列的宽度和顺序，行为 `TableView` |
+| `OutlineView` | 树形列表，用法与 `NSOutlineView` 相同，在 `ColumnTableView` 的基础上实现 |
 | `Reorder` | 拖动排序时，显示的位置与数据的位置之间的换算，由 `TableView` 和 `GridView` 共用。只有计算 |
 | `GridView` | 重复使用项的网格，用法与 `UICollectionView` 相同，在 `ScrollView` 的基础上实现 |
 | `GridLayout` | `GridView` 的布局，由项、组和分区组合而成，与 `UICollectionViewCompositionalLayout` 相同 |
@@ -187,6 +196,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | 接口 | 用途 | macOS | Linux | Windows |
 | --- | --- | --- | --- | --- |
 | `SystemText` | 系统字体、分词 | `_mac.c` | `_linux.c`、`_icu.c` | `_windows.c`、`_icu.c` |
+| `SystemDate` | 日期和时间的格式，月份和星期的名称 | `_mac.c` | `_linux.c` | `_windows.c` |
 | `SystemImage` | HEIC、RAW、HDR 和 P3 等图片 | `.c` | `.c` | `.c` |
 | `SystemFocus` | 键盘导航的设置，输入密码时不让其他应用读到按键 | `.m` | `.c`，读不到按键的部分没有 | `.c`，读不到按键的部分没有 |
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |
@@ -194,7 +204,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemDrag` | 与其他应用之间的拖放 | `.m` | 只能拖进来，由 SDL 处理 | 只能拖进来，由 SDL 处理 |
 | `SystemMenu` | 系统的菜单和菜单栏，用键盘打开右键菜单的键 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
 | `SystemMouse` | 窗口没有激活时的第一次点击，双击的时间 | `.m` | `.c` | `.c` |
-| `SystemPopup` | 小窗口的圆角和阴影 | `.m` | `.c`，只有直角 | `.c`，需要 Windows 11 |
+| `SystemPopup` | 小窗口的圆角和阴影，以及带箭头的形状 | `.m` | `.c`，只有直角 | `.c`，需要 Windows 11，没有箭头 |
 | `SystemApplication` | 点击程序坞中的图标 | `.m` | 没有 | 没有 |
 | `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |
 | `TouchpadGesture` | 触控板双指缩放、旋转和轻点两下 | `.m` | 只有缩放，需要 Wayland | 不支持 |
@@ -208,6 +218,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- |
 | `utils`、`math` | 字符判断、数组、比较大小、半精度浮点等小工具 |
 | `FontWeight.h` | 字体的粗细，`Text` 和 `Platform` 都要使用 |
+| `DateMath` | 日期的加减和比较 |
 | `CallbackContext` | 交给回调的上下文，回调途中替换或销毁时，等到它返回才释放 |
 | `StringPool` | 保存字符串的副本，相同的只保存一份，用于列表和网格中重复使用的名称 |
 

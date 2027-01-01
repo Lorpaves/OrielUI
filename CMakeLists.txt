@@ -17,9 +17,11 @@ find_package(SDL3_image REQUIRED)
 add_library(
 	cview STATIC
 	Sources/Foundation/CallbackContext.c
+	Sources/Foundation/DateMath.c
 	Sources/Foundation/math.c
 	Sources/Foundation/StringPool.c
 	Sources/Foundation/utils.c
+	Sources/Platform/SystemDate.c
 	Sources/Platform/SystemImage.c
 	Sources/Text/AttributedText.c
 	Sources/Text/Bidi.c
@@ -65,14 +67,23 @@ add_library(
 	Sources/Controls/Box.c
 	Sources/Controls/Button.c
 	Sources/Controls/ButtonMark.c
+	Sources/Controls/CalendarView.c
+	Sources/Controls/ColorGrid.c
+	Sources/Controls/ColorPanel.c
+	Sources/Controls/ColorPicker.c
+	Sources/Controls/ColorWell.c
+	Sources/Controls/ColumnTableView.c
 	Sources/Controls/ComboBox.c
 	Sources/Controls/Control.c
 	Sources/Controls/ControlDraw.c
+	Sources/Controls/DatePicker.c
 	Sources/Controls/Disclosure.c
 	Sources/Controls/GlassEffectView.c
 	Sources/Controls/GridLayout.c
 	Sources/Controls/GridView.c
 	Sources/Controls/Image.c
+	Sources/Controls/OutlineView.c
+	Sources/Controls/Popover.c
 	Sources/Controls/PopUpButton.c
 	Sources/Controls/ProgressIndicator.c
 	Sources/Controls/Reorder.c
@@ -99,8 +110,8 @@ target_link_libraries(cview PUBLIC SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL
 if(APPLE)
 	# SystemImage.c 补充 SDL_image 不支持的格式
 	target_link_libraries(cview PRIVATE "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
-	# SystemText_mac.c 查找字体、分词，FontOutline_mac.c 提供苹方的字形
-	target_sources(cview PRIVATE Sources/Platform/SystemText_mac.c Sources/Platform/FontOutline_mac.c)
+	# SystemText_mac.c 查找字体、分词，FontOutline_mac.c 提供苹方的字形，SystemDate_mac.c 读取日期的格式
+	target_sources(cview PRIVATE Sources/Platform/SystemDate_mac.c Sources/Platform/SystemText_mac.c Sources/Platform/FontOutline_mac.c)
 	target_link_libraries(cview PRIVATE "-framework CoreText")
 	# 触控板手势、屏幕节拍和键盘导航设置需要使用系统接口
 	enable_language(OBJC)
@@ -129,12 +140,12 @@ else()
 		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemApplication.c Sources/Platform/SystemFocus.c
 		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemDrag.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPopup.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
-		target_sources(cview PRIVATE Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
+		target_sources(cview PRIVATE Sources/Platform/SystemDate_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
 		target_link_libraries(cview PRIVATE advapi32) # 读取主题色
 	else()
 		# 查找系统字体。Debian、Ubuntu：apt install libfontconfig-dev
 		find_package(Fontconfig REQUIRED)
-		target_sources(cview PRIVATE Sources/Platform/SystemText_linux.c Sources/Platform/SystemMenu.c)
+		target_sources(cview PRIVATE Sources/Platform/SystemDate_linux.c Sources/Platform/SystemText_linux.c Sources/Platform/SystemMenu.c)
 		target_link_libraries(cview PRIVATE Fontconfig::Fontconfig m)
 	endif()
 endif()

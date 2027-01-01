@@ -66,6 +66,8 @@ void window_set_delegate(Window *window, const WindowDelegate *delegate, void *c
 static inline void *window_get_context(const Window *window) { return window ? window->context : NULL; }
 // 关闭窗口，与 close 相同，不询问 should_close。调用 will_close，之后不能再使用 window，除非关闭了 released_when_closed。
 void window_close(Window *window);
+// 关闭并立即销毁全部窗口，包括关闭了 released_when_closed 的。用于自己写的主循环退出时，application_run 已经调用。
+void window_close_all(void);
 
 // 显示在最前面，并开始接收键盘。第一次显示时还没有第一响应者的，自动选择第一个输入框，与 NSWindow 相同。
 // 需要从其他视图开始时，显示之前调用 view_become_first_responder。
@@ -96,11 +98,14 @@ Window *window_get_first(void);
 Window *window_get_next(const Window *window);
 
 // 依附于 parent 的小窗口，没有标题栏，可以超出 parent，用于组合框的列表等弹出的内容，与 NSPopover 的窗口相同。
-// 不接收键盘，按键仍然发送给 parent。随 parent 一起移动、更新和销毁，用 window_order_front 显示，用 window_close 关闭。
+// becomes_key 为 false 时不接收键盘，按键仍然发送给 parent。为 true 时显示之后按键和文字都发送给它，关闭之后回到 parent，
+// 用于里面有输入框的弹出框，这时 parent 中的控件看起来仍然是激活的。随 parent 一起移动、更新和销毁，用 window_order_front 显示，用 window_close 关闭。
 // frame 相对于 parent 的左上角，逻辑单位。超出屏幕时由系统移进来，用 window_get_popup_origin 读取实际的位置。
 // 失败时返回 NULL，如系统不支持，这时改为画在 parent 里面。
-Window *window_create_popup(Window *parent, SDL_FRect frame);
+Window *window_create_popup(Window *parent, SDL_FRect frame, bool becomes_key);
 SDL_FPoint window_get_popup_origin(const Window *popup);
+void window_set_popup_frame(Window *popup, SDL_FRect frame);
+void window_resign_popup_key(Window *popup); // 键盘立即回到 parent，之后不再接收，如正在淡出
 
 // MARK: ---由 Application.c 调用---
 // 自己写主循环时使用 application_send_event 和 application_update_windows，不需要直接调用。

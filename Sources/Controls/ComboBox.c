@@ -244,7 +244,7 @@ static void set_border(View *panel, float width) {
 
 // 放到单独的小窗口中，可以超出 owner。圆角和阴影由系统提供。
 static bool show_in_popup(ComboList *list, Window *owner) {
-	list->window = window_create_popup(owner, list->frame);
+	list->window = window_create_popup(owner, list->frame, false);
 	if (!list->window) return false;
 	bool dark = list->base.appearance == APPEARANCE_DARK;
 	if (system_popup_set_corner_radius(list->window->handle, LIST_RADIUS, dark) <= 0) set_border(&list->panel, 1);

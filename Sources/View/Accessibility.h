@@ -22,7 +22,12 @@ typedef enum AccessibilityRole {
 	ACCESSIBILITY_ROLE_COMBO_BOX,
 	ACCESSIBILITY_ROLE_TAB_GROUP,          // 标签页，label 和 value 为选中的一页
 	ACCESSIBILITY_ROLE_DISCLOSURE_TRIANGLE, // 折叠的箭头，展开时 value 为 1
-	ACCESSIBILITY_ROLE_SPLIT_GROUP
+	ACCESSIBILITY_ROLE_SPLIT_GROUP,
+	ACCESSIBILITY_ROLE_DATE_FIELD, // 日期选择，text 为显示的内容
+	ACCESSIBILITY_ROLE_CALENDAR,   // 月历，label 为显示的月份，value 为选中的日期从 1970 年开始的天数
+	ACCESSIBILITY_ROLE_COLOR_WELL,
+	ACCESSIBILITY_ROLE_TABLE,
+	ACCESSIBILITY_ROLE_OUTLINE     // 树形列表
 } AccessibilityRole;
 
 typedef struct AccessibilityElement {

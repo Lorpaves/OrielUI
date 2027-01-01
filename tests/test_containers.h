@@ -503,6 +503,14 @@ static void test_container_pixels(void) {
 	printf("PASS: %s\n", __func__);
 }
 
+static bool draws_at(const Renderer *r, SDL_FRect expected) {
+	for (int i = 0; i < (int)r->view_count; i++) {
+		const float *rect = r->views[i].rect;
+		if (SDL_RectsEqualEpsilon(&(SDL_FRect){rect[0], rect[1], rect[2], rect[3]}, &expected, 0.01f)) return true;
+	}
+	return false;
+}
+
 // 折叠的焦点框围绕箭头，标签页的围绕选中的一个，都比它大 3。
 static void test_container_focus(void) {
 	Renderer *r = create_offscreen();
@@ -522,14 +530,10 @@ static void test_container_focus(void) {
 	const View *pill = &tabs->pill;
 	view_become_first_responder(&disclosure->base);
 	bool ok = view_prepare_draw(&root, r);
-	bool found = false;
-	for (Uint32 i = 0; i < (Uint32)r->view_count; i++) found |= placed_at(r->views[i].rect, 20 + 4.25f - 9.5f, 20 + 12 - 9.5f, 19, 19);
-	assert(ok && found);
+	assert(ok && draws_at(r, (SDL_FRect){20 + 4.25f - 9.5f, 20 + 12 - 9.5f, 19, 19}));
 	view_become_first_responder(&tabs->bar);
 	ok = view_prepare_draw(&root, r);
-	found = false;
-	for (Uint32 i = 0; i < (Uint32)r->view_count; i++) found |= placed_at(r->views[i].rect, pill->x - 3, pill->y - 3, pill->width + 6, pill->height + 6);
-	assert(ok && found);
+	assert(ok && draws_at(r, (SDL_FRect){pill->x - 3, pill->y - 3, pill->width + 6, pill->height + 6}));
 	view_destroy(&root);
 	destroy_offscreen(r);
 	printf("PASS: %s\n", __func__);

@@ -37,6 +37,10 @@
 #include "test_fields.h"
 #include "test_ownership.h"
 #include "test_containers.h"
+#include "test_popover.h"
+#include "test_dates.h"
+#include "test_colors.h"
+#include "test_tables.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -310,4 +314,23 @@ void test(){
 	test_container_pixels();
 	test_container_focus();
 	test_container_accessibility();
+	test_popover_position();
+	test_popover_closing();
+	test_popover_interruption();
+	test_popover_focus();
+	test_popover_window();
+	test_date_math();
+	test_date_formats();
+	test_date_typing();
+	test_calendar();
+	test_date_calendar();
+	test_color_grid();
+	test_color_picker();
+	test_color_well();
+	test_color_panel();
+	test_column_table_layout();
+	test_column_table_bars();
+	test_column_table_header();
+	test_outline_view();
+	test_outline_random();
 }

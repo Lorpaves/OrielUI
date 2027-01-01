@@ -188,11 +188,7 @@ int application_run(const ApplicationDelegate *new_delegate) {
 		if (window_take_closed() && !has_visible_window() && terminates_after_last_window()) SDL_PushEvent(&(SDL_Event){.quit = {.type = SDL_EVENT_QUIT}});
 	}
 	if (delegate->will_terminate) delegate->will_terminate(delegate->context);
-	for (Window *window; (window = window_get_first());) {
-		window->released_when_closed = true;
-		window_close(window);
-	}
-	window_release_closed();
+	window_close_all();
 	take_requests(false);
 	system_application_set_reopen_handler(NULL);
 	delegate = &no_delegate;

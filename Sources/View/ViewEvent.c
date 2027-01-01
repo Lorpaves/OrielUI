@@ -584,8 +584,19 @@ bool SDLCALL view_always_accepts_first_mouse(View *view, SDL_FPoint location) {
 	return true;
 }
 
+// 弹出框等小窗口接收键盘时，所属的窗口仍然像激活的一样，第一次点击就有反应，如点空白处关闭弹出框。
+static bool has_open_popup(SDL_Window *window) {
+	int count = 0;
+	bool found = false;
+	SDL_Window **windows = window ? SDL_GetWindows(&count) : NULL;
+	for (int i = 0; i < count && !found; i++) found = SDL_GetWindowParent(windows[i]) == window && !(SDL_GetWindowFlags(windows[i]) & SDL_WINDOW_HIDDEN);
+	SDL_free(windows);
+	return found;
+}
+
 bool view_accepts_first_mouse(View *root, SDL_FPoint location) {
 	const Uint8 button = SDL_BUTTON_LEFT;
+	if (has_open_popup(view_get_window(root))) return true;
 	for (View *view = view_hit_test(root, location); view; view = view->parent) {
 		bool custom = view->responder && view->responder->accepts_first_mouse;
 		if (custom && view->responder->accepts_first_mouse(view, view_convert_from_root(view, location))) return true;

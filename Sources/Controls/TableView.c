@@ -261,12 +261,20 @@ static double get_top(const TableView *table) {
 	return (double)(scroll_view_get_offset(&table->scroll).y - table->base.padding.top);
 }
 
+// 包括左右的 padding，不包括滚动条占用的一列。
+static float get_content_width(const TableView *table) {
+	const View *view = &table->base;
+	const EdgeInset insets = view_get_content_insets(view);
+	const float bars = insets.left + insets.right - view->padding.left - view->padding.right;
+	return SDL_max(view->width - bars, table->content_width);
+}
+
 static SDL_FRect get_row_rect(const TableView *table, int row) {
 	const View *view = &table->base;
 	const EdgeInset insets = view_get_content_insets(view);
 	return (SDL_FRect){
 		view->x + insets.left, (float)((double)(view->y + insets.top) + get_row_offset(table, row)),
-		SDL_max(0, view->width - insets.left - insets.right), get_row_height(table, row)
+		SDL_max(0, get_content_width(table) - view->padding.left - view->padding.right), get_row_height(table, row)
 	};
 }
 
@@ -285,8 +293,7 @@ static void shift_scroll(TableView *table, double dy) {
 static void update_content(TableView *table) {
 	const EdgeInset *padding = &table->base.padding;
 	double before = get_top(table);
-	const float width = table->base.width - view_get_content_insets(&table->base).right + padding->right;
-	scroll_view_set_content(&table->scroll, width, (float)(get_total_height(table) + (double)(padding->top + padding->bottom)));
+	scroll_view_set_content(&table->scroll, get_content_width(table), (float)(get_total_height(table) + (double)(padding->top + padding->bottom)));
 	shift_starts(table, get_top(table) - before); // 内容变短后停在了新的末尾
 }
 
@@ -298,6 +305,8 @@ static float get_scroll_position(const TableView *table, int row) {
 static void reveal_row(TableView *table, int row) {
 	SDL_FRect rect = get_row_rect(table, row);
 	float covered = get_covered_height(table, row);
+	rect.x += scroll_view_get_offset(&table->scroll).x; // 只纵向滚动
+	rect.w = SDL_min(rect.w, 1);
 	scroll_view_reveal(&table->scroll, (SDL_FRect){rect.x, rect.y - covered, rect.w, rect.h + covered});
 }
 
@@ -507,7 +516,7 @@ static void fill(TableView *table, bool drawing) {
 	// 自动行高与估计的不同时，看得见的范围也会改变，一般两次就能确定。
 	for (int pass = 0; pass < 10; pass++) {
 		if (table->pending.row >= 0 && table->pending.top)
-			scroll_view_scroll_to(&table->scroll, 0, get_scroll_position(table, table->pending.row));
+			scroll_view_scroll_to(&table->scroll, scroll_view_get_offset(&table->scroll).x, get_scroll_position(table, table->pending.row));
 		int first = 0, last = -1;
 		if (table->count && view->width > 0 && view->height > 0) {
 			first = SDL_max(0, find_row(table, get_top(table)) - 1);
@@ -1395,7 +1404,7 @@ bool table_view_scroll_to_row(TableView *table, int row) {
 	if (row < 0 || row >= table->count) return false;
 	table->pending.row = table->automatic ? row : -1; // 附近的行显示之后，位置可能改变
 	table->pending.top = true;
-	return scroll_view_scroll_to(&table->scroll, 0, get_scroll_position(table, row));
+	return scroll_view_scroll_to(&table->scroll, scroll_view_get_offset(&table->scroll).x, get_scroll_position(table, row));
 }
 
 View *table_view_get_cell(const TableView *table, int row) {

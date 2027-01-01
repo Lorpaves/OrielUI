@@ -80,6 +80,7 @@ typedef struct TableView {
 	// 哪些行是分组的标题，可以不设置。标题滚动到顶部后停住，直到被下一个标题推走，不能选择。
 	// 标题需要不透明的背景，否则会与从下面经过的行重叠。
 	bool (SDLCALL *is_header)(TableView *table, int row);
+	float content_width; // 行的宽度，包括左右的 padding，不包括滚动条占用的一列，比自己宽时可以横向滚动，需要打开 scroll.horizontal。默认为 0，与自己一样宽
 	void *userdata;
 
 	// 点击或用方向键选择。选中的颜色画在行的下面，行有不透明的背景时看不到。
