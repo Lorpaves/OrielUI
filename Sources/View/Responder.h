@@ -73,6 +73,10 @@ typedef enum Command {
 	COMMAND_PASTE,
 	COMMAND_DELETE,
 	COMMAND_SELECT_ALL,
+	COMMAND_BOLD, // 粗体、斜体和下划线，再次使用时去掉，只有允许修改样式的 TextView 响应
+	COMMAND_ITALIC,
+	COMMAND_UNDERLINE,
+	COMMAND_PASTE_AND_MATCH_STYLE, // 只粘贴文字，使用光标处的样式，与 pasteAsPlainText: 相同
 	COMMAND_CUSTOM = 1000 // 应用自己的命令从这里开始编号
 } Command;
 

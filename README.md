@@ -7,7 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
-./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box popover date calendar color table outline text
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box popover date calendar color table outline text richtext texttable
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -104,7 +104,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `MainMenu` | 主菜单，快捷键随时有效，显示在菜单栏中：macOS 在屏幕顶部，Windows 在窗口顶部。标准的应用菜单、“编辑”和“窗口”菜单，以及退出、最小化等动作 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
-| `TextView` | 多行输入框，用法与 `UITextView` 和 `NSTextView` 相同，在 `ScrollView` 的基础上实现。文字和撤销记录在 `TextDocument` 中，按段落排版，很长时只排版看得见的部分 |
+| `TextView` | 多行输入框，用法与 `UITextView` 和 `NSTextView` 相同，在 `ScrollView` 的基础上实现。支持富文本、列表、表格、图片和视图附件、断字、几处同时编辑，可以与其他应用互相粘贴 RTF 和 HTML。很长时只排版看得见的部分，其余的在另一条线程测量。内容为 `TextContentStorage`，由 `TextLayoutManager` 排版 |
 | `SecureTextField` | 密码框，用法与 `NSSecureTextField` 相同，在 `TextField` 的基础上实现 |
 | `SearchField` | 搜索框，用法与 `NSSearchField` 相同，停止输入后自动搜索，可以有最近的搜索，在 `TextField` 的基础上实现，菜单为 `Menu` |
 | `ComboBox` | 组合框，用法与 `NSComboBox` 相同，可以输入，也可以从列表中选择，在 `TextField` 的基础上实现，列表为 `TableView`，可以超出窗口 |
@@ -154,7 +154,8 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同 |
 | `ImageDraw` | 在视图中画一张图片，由 `Image`、`Shape` 和富文本共用 |
 | `PathDraw` | 在视图中使用 `Path`，由 `Shape` 和 `clip_path` 共用 |
-| `TextDraw` | 在视图中画文字，由 `Label` 和 `AttributedLabel` 共用 |
+| `TextDraw` | 在视图中画文字，由 `Label`、`AttributedLabel` 和 `TextLayoutDraw` 共用 |
+| `TextLayoutDraw` | 画出 `TextLayoutManager` 中看得见的段落、表格、渲染属性和列表的标记 |
 
 ### Graphics
 
@@ -185,6 +186,13 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Font` | 查找字体，匹配中文、英文和 emoji |
 | `FontFile` | 打开字体文件，修正其中的参数 |
 | `AttributedText` | 富文本的内容和样式 |
+| `TextContentStorage` | 可以编辑的富文本，与 `NSTextContentStorage` 相同，可以同时由几个 `TextLayoutManager` 排版，可以折叠段落。内容不在内存中时用 `TextContentSource` 提供，如日志和数据库 |
+| `TextLayoutManager` | 按段落排版很长的富文本，与 `NSTextLayoutManager`、`NSTextContainer`、`NSTextLayoutFragment` 和 `NSTextViewportLayoutController` 相同，支持环绕、列表、表格和渲染属性 |
+| `TextLayoutWorker` | 在另一条线程测量段落的高度，由 `TextLayoutManager` 使用 |
+| `TextTable` | 表格，与 `NSTextTable` 和 `NSTextTableBlock` 相同，支持跨行跨列、增删行列、合并和拆分 |
+| `TextFormats` | 读写 HTML 和 RTF，与 `NSAttributedString` 的 `initWithHTML:` 和 `RTFFromRange:` 用途相同，不访问网络 |
+| `TextSelection` | 移动光标、按词和段落选择、删除的范围，与 `NSTextSelection` 和 `NSTextSelectionNavigation` 相同 |
+| `TextBoundary` | 词和句子的边界 |
 | `TextLayout` | 分行、对齐、省略、制表符，以及光标的位置 |
 | `LineBreak` | 哪里可以换行，包括中文标点的避头尾 |
 | `Bidi`、`BidiTable` | 从右向左的文字 |
@@ -196,8 +204,12 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 | 接口 | 用途 | macOS | Linux | Windows |
 | --- | --- | --- | --- | --- |
-| `SystemText` | 系统字体、分词 | `_mac.c` | `_linux.c`、`_icu.c` | `_windows.c`、`_icu.c` |
+| `SystemText` | 系统字体、分词、断字、旧的文字编码 | `_mac.c` | `_linux.c`、`_icu.c` | `_windows.c`、`_icu.c` |
 | `SystemDate` | 日期和时间的格式，月份和星期的名称 | `_mac.c` | `_linux.c` | `_windows.c` |
+| `SystemClipboard` | 剪贴板中的 HTML 和 RTF | `.m` | `.c` | `_windows.c` |
+| `Hyphenation` | 断字，读取 `hyph_*.dic` 词典，放在系统的文件夹或者程序旁边的 `hyphen` 文件夹 | 使用系统的 | `.c` | `.c` |
+| `FontAccess` | 打开和关闭字体，后台排版时加锁 | `.c` | `.c` | `.c` |
+| `WakeEvent` | 从其他线程唤醒主循环 | `.c` | `.c` | `.c` |
 | `SystemImage` | HEIC、RAW、HDR 和 P3 等图片 | `.c` | `.c` | `.c` |
 | `SystemFocus` | 键盘导航的设置，输入密码时不让其他应用读到按键 | `.m` | `.c`，读不到按键的部分没有 | `.c`，读不到按键的部分没有 |
 | `SystemGlass` | 液态玻璃的色调设置 | `.m` | `.c` | `.c` |

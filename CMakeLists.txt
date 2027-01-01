@@ -21,15 +21,28 @@ add_library(
 	Sources/Foundation/math.c
 	Sources/Foundation/StringPool.c
 	Sources/Foundation/utils.c
+	Sources/Platform/FontAccess.c
+	Sources/Platform/Hyphenation.c
+	Sources/Platform/SystemClipboard.c
 	Sources/Platform/SystemDate.c
 	Sources/Platform/SystemImage.c
+	Sources/Platform/WakeEvent.c
 	Sources/Text/AttributedText.c
 	Sources/Text/Bidi.c
 	Sources/Text/Emoji.c
 	Sources/Text/Font.c
 	Sources/Text/FontFile.c
 	Sources/Text/LineBreak.c
+	Sources/Text/TextBoundary.c
+	Sources/Text/TextContentStorage.c
+	Sources/Text/TextHTML.c
+	Sources/Text/TextImport.c
 	Sources/Text/TextLayout.c
+	Sources/Text/TextLayoutManager.c
+	Sources/Text/TextLayoutWorker.c
+	Sources/Text/TextRTF.c
+	Sources/Text/TextSelection.c
+	Sources/Text/TextTable.c
 	Sources/Graphics/Blur.c
 	Sources/Graphics/Filter.c
 	Sources/Graphics/Glass.c
@@ -54,6 +67,7 @@ add_library(
 	Sources/View/ImageDraw.c
 	Sources/View/PathDraw.c
 	Sources/View/TextDraw.c
+	Sources/View/TextLayoutDraw.c
 	Sources/View/View.c
 	Sources/View/Dragging.c
 	Sources/View/ViewCapture.c
@@ -102,9 +116,9 @@ add_library(
 	Sources/Controls/Switch.c
 	Sources/Controls/TabView.c
 	Sources/Controls/TableView.c
-	Sources/Controls/TextDocument.c
 	Sources/Controls/TextEditing.c
 	Sources/Controls/TextField.c
+	Sources/Controls/TextHistory.c
 	Sources/Controls/TextView.c
 )
 target_include_directories(cview PUBLIC Sources)
@@ -119,7 +133,7 @@ if(APPLE)
 	# 触控板手势、屏幕节拍和键盘导航设置需要使用系统接口
 	enable_language(OBJC)
 	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
-		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemDrag.m Sources/Platform/SystemMenu.m
+		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemClipboard.m Sources/Platform/SystemDrag.m Sources/Platform/SystemMenu.m
 		Sources/Platform/SystemMouse.m Sources/Platform/SystemPopup.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
 	target_sources(cview PRIVATE ${objc_sources})
 	set_source_files_properties(${objc_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
@@ -143,7 +157,7 @@ else()
 		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemApplication.c Sources/Platform/SystemFocus.c
 		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemDrag.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPopup.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
-		target_sources(cview PRIVATE Sources/Platform/SystemDate_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
+		target_sources(cview PRIVATE Sources/Platform/SystemClipboard_windows.c Sources/Platform/SystemDate_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
 		target_link_libraries(cview PRIVATE advapi32) # 读取主题色
 	else()
 		# 查找系统字体。Debian、Ubuntu：apt install libfontconfig-dev

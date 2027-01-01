@@ -1,7 +1,9 @@
+#include "Platform/FontAccess.h"
 #include "RendererInternal.h"
 #include "Foundation/math.h"
 #include "Text/Font.h"
 #include "Platform/FrameClock.h"
+#include "Platform/WakeEvent.h"
 #include <SDL3/SDL.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -427,7 +429,7 @@ typedef struct RenderFont {
 } RenderFont;
 
 static void close_font(RenderFont *entry) {
-	TTF_CloseFont(entry->font);
+	font_close(entry->font);
 	SDL_free(entry);
 }
 
@@ -511,7 +513,7 @@ static bool add_chinese(Renderer *r, RenderFont *entry, const FontSet *set, floa
 	if (!entry->chinese) {
 		RenderFont *copy = SDL_calloc(1, sizeof *copy);
 		if (!copy) return false;
-		copy->font = TTF_CopyFont(source);
+		copy->font = font_copy(source);
 		if (!copy->font || !TTF_SetFontSize(copy->font, set->spec.size * scale)) {
 			close_font(copy);
 			return false;
@@ -575,7 +577,7 @@ TTF_Font *renderer_get_font(Renderer *r, TTF_Font *source, float scale) {
 	RenderFont *entry = SDL_calloc(1, sizeof *entry);
 	if (!entry) return NULL;
 	float size = TTF_GetFontSize(source) * scale;
-	entry->font = TTF_CopyFont(source);
+	entry->font = font_copy(source);
 	if (!entry->font) goto fail;
 	bool resized = TTF_FontIsScalable(source) ? TTF_SetFontSize(entry->font, size)
 		: font_set_bitmap_height(entry->font, (float)TTF_GetFontAscent(source) * scale);
@@ -1433,11 +1435,7 @@ bool renderer_handle_event(Renderer *r, const SDL_Event *event) {
 static bool waiting; // 正在 renderer_wait_event 中
 
 Uint32 renderer_get_wake_event(void) {
-	static SDL_AtomicU32 type;
-	Uint32 registered = SDL_GetAtomicU32(&type);
-	if (registered) return registered;
-	registered = SDL_RegisterEvents(1);
-	return SDL_CompareAndSwapAtomicU32(&type, 0, registered) ? registered : SDL_GetAtomicU32(&type); // 可能同时在另一个线程中登记
+	return wake_event_get_type();
 }
 
 bool renderer_wait_event(Sint32 milliseconds) {
@@ -1451,7 +1449,7 @@ bool renderer_wait_event(Sint32 milliseconds) {
 void renderer_wake(void) {
 	if (!waiting) return;
 	waiting = false; // 只需要发送一次
-	SDL_PushEvent(&(SDL_Event){.type = renderer_get_wake_event()});
+	wake_event_push();
 }
 
 Uint64 renderer_wait_frame(Renderer *r, Uint64 next_update) {

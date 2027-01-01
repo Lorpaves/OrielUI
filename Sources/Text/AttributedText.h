@@ -11,14 +11,15 @@
 typedef struct AttributedText AttributedText;
 typedef struct View View;
 typedef struct AttributedLabel AttributedLabel;
+typedef struct TextTableCell TextTableCell;
 
 // 在文字中的范围，以 UTF-8 字节为单位。超出末尾的部分会忽略。
-typedef struct TextRange {
+typedef struct StringRange {
 	size_t start, length;
-} TextRange;
+} StringRange;
 
-#define TEXT_RANGE_ALL ((TextRange){0, SIZE_MAX})
-static inline TextRange text_range_all(void) { return TEXT_RANGE_ALL; }
+#define STRING_RANGE_ALL ((StringRange){0, SIZE_MAX})
+static inline StringRange string_range_all(void) { return STRING_RANGE_ALL; }
 
 // TextStyle 中设置了哪些属性，用 | 组合。
 typedef enum TextAttribute {
@@ -33,7 +34,8 @@ typedef enum TextAttribute {
 	TEXT_STRIKETHROUGH = 1 << 8,
 	TEXT_LINE_COLOR = 1 << 9,
 	TEXT_BASELINE_OFFSET = 1 << 10,
-	TEXT_LINK = 1 << 11
+	TEXT_LINK = 1 << 11,
+	TEXT_LANGUAGE = 1 << 12
 } TextAttribute;
 
 typedef enum TextLineStyle {
@@ -55,6 +57,7 @@ typedef struct TextStyle {
 	SDL_Color line_color;  // 下划线和删除线的颜色，默认与文字相同
 	float baseline_offset; // 向上移动的距离，用于上标，负数为下标
 	const char *link;      // 点击后打开的地址，会复制一份。默认显示为带下划线的蓝色
+	const char *language;  // 文字的语言，如 "en"、"de-AT"，会复制一份，与 languageIdentifier 相同。只用于断字，没有指定时为系统的语言
 } TextStyle;
 
 typedef enum TextAlignment {
@@ -64,14 +67,51 @@ typedef enum TextAlignment {
 	TEXT_ALIGN_RIGHT
 } TextAlignment;
 
-// 段落样式，段落以换行符分隔。
+// 制表位，与 NSTextTab 相同。居中和靠右时，后面的文字以 location 为中点或末尾。
+typedef struct TextTab {
+	float location; // 从段落的左边算起
+	TextAlignment alignment;
+} TextTab;
+
+// 列表的标记，与 NSTextList 的 markerFormat 相同。
+typedef enum TextListMarker {
+	TEXT_LIST_NONE,
+	TEXT_LIST_DISC,        // •
+	TEXT_LIST_CIRCLE,      // ◦
+	TEXT_LIST_SQUARE,      // ▪
+	TEXT_LIST_HYPHEN,      // ⁃
+	TEXT_LIST_DECIMAL,     // 1.
+	TEXT_LIST_LOWER_ALPHA, // a.
+	TEXT_LIST_UPPER_ALPHA,
+	TEXT_LIST_LOWER_ROMAN, // i.
+	TEXT_LIST_UPPER_ROMAN
+} TextListMarker;
+
+enum { TEXT_TAB_COUNT = 6 };
+
+// 段落样式，段落以换行符分隔，与 NSParagraphStyle 相同。
 typedef struct ParagraphStyle {
 	TextAlignment alignment;
-	float line_spacing;      // 行与行之间增加的距离，0 表示沿用 AttributedLabel 的设置
+	float line_spacing;      // 行与行之间增加的距离，0 表示沿用 AttributedLabel 或 TextView 的设置
 	float spacing;           // 与下一段之间增加的距离
+	float spacing_before;    // 与上一段之间增加的距离，第一段也有。AttributedLabel 不使用
 	float first_line_indent; // 第一行左侧的缩进
 	float indent;            // 其余各行左侧的缩进
 	float tail_indent;       // 右侧的缩进
+	// 行高，0 表示没有限制。line_height_multiple 为默认行高的多少倍。增加的部分在文字上面。
+	float min_line_height, max_line_height, line_height_multiple;
+	TextTab tabs[TEXT_TAB_COUNT]; // 从左到右，之后的按 tab_interval 排列
+	int tab_count;
+	float tab_interval;      // 0 表示默认的 28
+	// 单词放不下时从中间断开，在行尾加上连字符，与 hyphenationFactor 相同。不断开时这一行的宽度不到整行的这个比例时才断开，
+	// 1 为尽量断开，0 为沿用 TextView 的设置，负数为不断开。中文等没有断字的规则。软连字符 U+00AD 总是可以断开。
+	float hyphenation_factor;
+	// 列表中的一项，标记画在文字的左边，不属于文字，也不能选中。每深一级多缩进一些。只有 TextView 显示。
+	TextListMarker list_marker;
+	int list_level; // 从 0 开始
+	int list_start; // 第一项的编号，0 表示从 1 开始
+	// 所在的表格中的一格，没有时为 NULL，见 TextTable.h。文字多持有一份引用。
+	const TextTableCell *cell;
 } ParagraphStyle;
 
 typedef enum TextAttachmentAlignment {
@@ -97,7 +137,7 @@ struct TextAttachment {
 	float width, height; // 图片显示的大小，省略一项时保持比例，都省略时等于像素大小
 	TextAttachmentAlignment alignment;
 	// 点击附件时调用，range 为它在文字中的位置，里面可以修改文字。视图自己处理了的点击（如按钮）不会再调用。
-	void (SDLCALL *on_click)(AttributedLabel *label, const TextAttachment *attachment, TextRange range);
+	void (SDLCALL *on_click)(AttributedLabel *label, const TextAttachment *attachment, StringRange range);
 	void *userdata; // 供 on_click 使用
 };
 
@@ -110,25 +150,44 @@ AttributedText *attributed_text_retain(AttributedText *text);
 void attributed_text_destroy(AttributedText *text); // 归还一份引用，最后一份归还时释放
 
 const char *attributed_text_get_string(const AttributedText *text);
+size_t attributed_text_get_length(const AttributedText *text);
+// 复制 range 中的内容。图片附件共用，视图附件不能同时在两处，在复制出来的一份中只是借用，不能再显示。
+AttributedText *attributed_text_copy(const AttributedText *text, StringRange range);
+// offset 处的样式，在末尾时为最后一个字的。effective 不为 NULL 时为样式相同的范围。
+TextStyle attributed_text_get_style(const AttributedText *text, size_t offset, StringRange *effective);
+ParagraphStyle attributed_text_get_paragraph(const AttributedText *text, size_t offset);
+// offset 处的附件，没有时返回 NULL。修改文字之后不再有效。
+const TextAttachment *attributed_text_get_attachment(const AttributedText *text, size_t offset);
+bool text_style_equals(const TextStyle *a, const TextStyle *b);
+void text_style_merge(TextStyle *target, const TextStyle *source); // 用 source 中有的属性代替 target 的
+bool paragraph_style_equals(const ParagraphStyle *a, const ParagraphStyle *b);
 // 第一次出现 string 的范围，没有时长度为 0，对它设置样式没有效果。
-TextRange attributed_text_find(const AttributedText *text, const char *string);
+StringRange attributed_text_find(const AttributedText *text, const char *string);
 
 // 设置 range 中的样式，style 中没有包含的属性保持不变。内存不足时返回 false。
-bool attributed_text_add(AttributedText *text, TextRange range, TextStyle style);
+bool attributed_text_add(AttributedText *text, StringRange range, TextStyle style);
+// 换成 style，之前的样式全部去掉。
+bool attributed_text_set_style(AttributedText *text, StringRange range, TextStyle style);
+// 去掉 attributes 中的属性，为 TextAttribute 的组合。
+bool attributed_text_remove_attributes(AttributedText *text, StringRange range, Uint32 attributes);
 // 设置 range 所在的每个段落。
-bool attributed_text_set_paragraph(AttributedText *text, TextRange range, ParagraphStyle style);
+bool attributed_text_set_paragraph(AttributedText *text, StringRange range, ParagraphStyle style);
 
-// 在末尾添加，返回新内容的范围。段落样式与前面的内容相同。
-TextRange attributed_text_append(AttributedText *text, const char *string, TextStyle style);
+// 把 range 中的内容换成 replacement，连同它的样式和附件，replacement 可以为 NULL。
+bool attributed_text_replace(AttributedText *text, StringRange range, const AttributedText *replacement);
+// 换成 string 的前 length 个字节，使用 style，段落样式与原处相同。
+bool attributed_text_replace_string(AttributedText *text, StringRange range, const char *string, size_t length, TextStyle style);
+// 在末尾添加，返回新内容的范围。段落样式与前面的内容相同，但是不会进入前面的表格。
+StringRange attributed_text_append(AttributedText *text, const char *string, TextStyle style);
 // 在末尾添加一个附件，它在文字中是一个字符 U+FFFC。
-TextRange attributed_text_append_attachment(AttributedText *text, TextAttachment attachment, TextStyle style);
+StringRange attributed_text_append_attachment(AttributedText *text, TextAttachment attachment, TextStyle style);
 // 把 range 中的文字换成附件，沿用原来的样式，返回附件的范围。range 为空时没有效果。
 // 配合 attributed_text_find，可以把附件放到 Markdown 的中间。
-TextRange attributed_text_replace_with_attachment(AttributedText *text, TextRange range, TextAttachment attachment);
+StringRange attributed_text_replace_with_attachment(AttributedText *text, StringRange range, TextAttachment attachment);
 // view 所在的位置，没有时长度为 0。
-TextRange attributed_text_find_view(const AttributedText *text, const View *view);
+StringRange attributed_text_find_view(const AttributedText *text, const View *view);
 // 删除文字和附件。其中的视图在下次布局时从 AttributedLabel 中移除，但不会释放。
-bool attributed_text_remove(AttributedText *text, TextRange range);
+bool attributed_text_remove(AttributedText *text, StringRange range);
 
 // 以下由 TextLayout 和 AttributedLabel 使用。
 typedef struct TextStyleRun {

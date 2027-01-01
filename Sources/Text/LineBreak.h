@@ -17,7 +17,8 @@ typedef enum BreakClass {
 	BREAK_QUOTE,     // " ' 不分左右，两侧都不断开
 	BREAK_HYPHEN,    // 单词中间的连字符，之后可以断开
 	BREAK_SLASH,     // 单词之间的斜杠，之后可以断开
-	BREAK_GLUE       // 不换行空格等，两侧都不断开
+	BREAK_GLUE,      // 不换行空格等，两侧都不断开
+	BREAK_SOFT_HYPHEN // 平时不显示，在它后面断开时显示为连字符
 } BreakClass;
 
 BreakClass line_break_get_class(Uint32 codepoint);

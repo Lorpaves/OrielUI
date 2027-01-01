@@ -1,11 +1,13 @@
 #include "Font.h"
 #include "FontFile.h"
+#include "TextLayoutWorker.h"
+#include "Platform/FontAccess.h"
 #include "Platform/SystemText.h"
 #include <float.h>
 #include <limits.h>
 #include <stdlib.h>
 
-FontManager *font_manager;
+FONT_THREAD_LOCAL FontManager *font_manager;
 
 // MARK: ---Bitmap---
 
@@ -51,7 +53,7 @@ static TTF_Font *open_face(const char *path, float size, int face) {
 	SDL_SetStringProperty(props, TTF_PROP_FONT_CREATE_FILENAME_STRING, path);
 	SDL_SetFloatProperty(props, TTF_PROP_FONT_CREATE_SIZE_FLOAT, size);
 	SDL_SetNumberProperty(props, TTF_PROP_FONT_CREATE_FACE_NUMBER, face);
-	TTF_Font *font = TTF_OpenFontWithProperties(props);
+	TTF_Font *font = font_open(props);
 	SDL_DestroyProperties(props);
 	if (font && TTF_FontIsScalable(font)) TTF_SetFontHinting(font, TTF_HINTING_NONE);
 	return font;
@@ -76,12 +78,12 @@ static TTF_Font *open_weight(const char *path, const char *family, float size, F
 		const char *name = TTF_GetFontFamilyName(font);
 		bool matches = !family || (name && SDL_strcmp(name, family) == 0);
 		if (matches && !(TTF_GetFontStyle(font) & TTF_STYLE_ITALIC) && diff < best_diff) {
-			TTF_CloseFont(best);
+			font_close(best);
 			best = font;
 			best_diff = diff;
 			if (index) *index = face;
 		} else {
-			TTF_CloseFont(font);
+			font_close(font);
 		}
 	}
 	return best;
@@ -129,12 +131,12 @@ static bool resolve_face(FontFace *face, const SystemFont *found, FontWeight wei
 		if (!font && family) font = open_weight(found->path, NULL, 16, weight, &face->index);
 	}
 	if (!font) return false;
-	TTF_CloseFont(font);
+	font_close(font);
 	// 编号的高 16 位是可变字体预设的样式，由系统选定时直接使用。
 	if (face->index >> 16 == 0) {
 		font = font_file_open_variable(found->path, face->index, 16, get_weight_value(weight), found->optical, 0);
 		face->variable = font != NULL;
-		TTF_CloseFont(font);
+		font_close(font);
 	}
 	face->path = SDL_strdup(found->path);
 	face->family = SDL_strdup(found->family);
@@ -189,13 +191,13 @@ static bool set_emoji_size(TTF_Font *font, float height) {
 }
 
 static void close_set(FontSet *set) {
-	TTF_CloseFont(set->precise);
-	TTF_CloseFont(set->precise_chinese);
-	TTF_CloseFont(set->base);
-	for (int i = 0; i < FONT_FALLBACK_COUNT; i++) TTF_CloseFont(set->fallbacks[i]);
+	font_close(set->precise);
+	font_close(set->precise_chinese);
+	font_close(set->base);
+	for (int i = 0; i < FONT_FALLBACK_COUNT; i++) font_close(set->fallbacks[i]);
 	for (int i = 0; i < FONT_EXTRA_COUNT; i++) {
-		TTF_CloseFont(set->precise_extras[i]);
-		TTF_CloseFont(set->extras[i]);
+		font_close(set->precise_extras[i]);
+		font_close(set->extras[i]);
 	}
 	free(set);
 }
@@ -213,7 +215,7 @@ static FontSet *create_set(FontSpec spec) {
 	if (!first) {
 		set->fallbacks[1] = open_system_font(SYSTEM_FONT_EMOJI, spec, 0);
 	} else if (first->fallbacks[1]) {
-		set->fallbacks[1] = TTF_CopyFont(first->fallbacks[1]);
+		set->fallbacks[1] = font_copy(first->fallbacks[1]);
 		if (!set->fallbacks[1]) goto fail;
 	}
 	if (set->fallbacks[1] && !set_emoji_size(set->fallbacks[1], (float)set->emoji_height)) goto fail;
@@ -271,9 +273,9 @@ static TTF_Font *open_extra(const FontSet *set, int index) {
 	const FontFace *face = &font_manager->faces[index];
 	for (const FontSet *other = face->variable ? NULL : font_manager->sets; other; other = other->next) {
 		if (!other->extras[index]) continue;
-		TTF_Font *font = TTF_CopyFont(other->extras[index]); // 其他字号已经打开过，共用同一个文件
+		TTF_Font *font = font_copy(other->extras[index]); // 其他字号已经打开过，共用同一个文件
 		if (font && TTF_SetFontSize(font, set->spec.size)) return font;
-		TTF_CloseFont(font);
+		font_close(font);
 		return NULL;
 	}
 	return open_found_face(face, set->spec.size, 0, 0);
@@ -337,9 +339,9 @@ int font_set_find_extra(FontSet *set, Uint32 cp) {
 // MARK: ---Precise---
 
 static TTF_Font *open_precise(TTF_Font *source, float size) {
-	TTF_Font *font = source ? TTF_CopyFont(source) : NULL;
+	TTF_Font *font = source ? font_copy(source) : NULL;
 	if (!font || TTF_SetFontSize(font, size * FONT_PRECISION)) return font;
-	TTF_CloseFont(font);
+	font_close(font);
 	return NULL;
 }
 
@@ -386,6 +388,13 @@ bool font_manager_init(void) {
 }
 
 void font_manager_deinit(void) {
+	text_layout_worker_stop();
+	if (!font_manager) return;
+	font_manager_deinit_thread();
+	system_text_quit();
+}
+
+void font_manager_deinit_thread(void) {
 	if (!font_manager) return;
 	for (FontSet *set = font_manager->sets; set;) {
 		FontSet *next = set->next;
@@ -396,8 +405,7 @@ void font_manager_deinit(void) {
 	for (int i = 0; font_manager->system_faces && i < SYSTEM_FONT_ROLE_COUNT * 3; i++)
 		free_face(&font_manager->system_faces[i / 3][i % 3]);
 	free(font_manager->system_faces);
-	TTF_CloseFont(font_manager->latin);
-	system_text_quit();
+	font_close(font_manager->latin);
 	free(font_manager);
 	font_manager = NULL;
 	TTF_Quit();

@@ -1,4 +1,5 @@
 #pragma once
+#include "Text/TextBoundary.h"
 #include "View/View.h"
 
 // 单行和多行输入框共用的编辑功能，只由 TextField 和 TextView 使用。
@@ -13,15 +14,6 @@
 #endif
 
 #define CARET_WIDTH 2.0f
-
-// MARK: ---词---
-typedef struct TextWord {
-	bool found;
-	size_t start, end;
-} TextWord;
-
-// 向后查找时为第一个在 offset 之后结束的词，向前查找时为最后一个在 offset 之前开始的词。不包括空格和标点。
-TextWord text_find_word(const char *text, size_t length, size_t offset, bool backward);
 
 // MARK: ---光标---
 // 开始闪烁之后经过 elapsed 毫秒时的透明度，steady 为它还会保持多少毫秒。

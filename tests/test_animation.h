@@ -656,7 +656,7 @@ static void test_animation_attachment(void) {
 	// 换行后直接到新的位置，与文字一致。
 	animation_begin(&label.base, ANIMATION_LINEAR(1));
 	attributed_text_append(text, "\n字", (TextStyle){0});
-	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){.alignment = TEXT_ALIGN_RIGHT});
+	attributed_text_set_paragraph(text, STRING_RANGE_ALL, (ParagraphStyle){.alignment = TEXT_ALIGN_RIGHT});
 	animation_end();
 	stage_draw(&stage, 3);
 	assert(item.x == 240 && shown_attachment_x == 240);

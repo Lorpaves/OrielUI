@@ -447,7 +447,8 @@ static CommandState SDLCALL validate_command(View *view, Command command, MenuIt
 		case COMMAND_CUT:
 		case COMMAND_COPY: valid = has_selection(field) && !hides_text(field); break;
 		case COMMAND_DELETE: valid = has_selection(field); break;
-		case COMMAND_PASTE: valid = SDL_HasClipboardText(); break;
+		case COMMAND_PASTE:
+		case COMMAND_PASTE_AND_MATCH_STYLE: valid = SDL_HasClipboardText(); break;
 		case COMMAND_SELECT_ALL: valid = true; break;
 		default: return COMMAND_UNHANDLED;
 	}
@@ -461,7 +462,7 @@ static void SDLCALL perform_command(View *view, Command command) {
 	if (command == COMMAND_UNDO || command == COMMAND_REDO) changed = restore(field, command == COMMAND_REDO);
 	if (command == COMMAND_COPY || command == COMMAND_CUT) copy_selection(field);
 	if (command == COMMAND_CUT || command == COMMAND_DELETE) changed = delete_to(field, field->caret);
-	if (command == COMMAND_PASTE) changed = paste(field);
+	if (command == COMMAND_PASTE || command == COMMAND_PASTE_AND_MATCH_STYLE) changed = paste(field);
 	if (command == COMMAND_SELECT_ALL) text_field_select(field, 0, field->length);
 	view_set_needs_display(view);
 	if (changed) send_change(field);

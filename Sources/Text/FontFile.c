@@ -1,4 +1,5 @@
 #include "FontFile.h"
+#include "Platform/FontAccess.h"
 #include "Platform/FontOutline.h"
 
 #ifndef SDL_PLATFORM_APPLE
@@ -391,7 +392,7 @@ static TTF_Font *open_file(const char *path, int face, float size, float weight,
 	SDL_SetFloatProperty(props, TTF_PROP_FONT_CREATE_SIZE_FLOAT, size);
 	// 高 16 位为预设样式的编号，从 1 开始，0 表示不使用。
 	SDL_SetNumberProperty(props, TTF_PROP_FONT_CREATE_FACE_NUMBER, face | (variable ? 1 << 16 : 0));
-	TTF_Font *font = TTF_OpenFontWithProperties(props); // 失败时会关闭 stream
+	TTF_Font *font = font_open(props); // 失败时会关闭 stream
 	SDL_DestroyProperties(props);
 	// 与系统一致，不为了对齐像素而改变笔画和字宽。
 	if (font) TTF_SetFontHinting(font, TTF_HINTING_NONE);

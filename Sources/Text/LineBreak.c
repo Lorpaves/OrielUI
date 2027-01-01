@@ -28,6 +28,7 @@ BreakClass line_break_get_class(Uint32 cp) {
 	if (cp == 0x00A0 || cp == 0x202F || cp == 0x2060 || cp == 0xFEFF) return BREAK_GLUE;
 	if (cp < 0x2000) {
 		if (cp == 0x00A3 || cp == 0x00A5) return BREAK_ASCII_OPEN; // £ ¥
+		if (cp == 0x00AD) return BREAK_SOFT_HYPHEN;
 		if (cp == 0x00B0) return BREAK_ASCII_CLOSE; // °
 		if (cp == 0x00B7) return BREAK_CLOSE; // · 人名间隔号
 		if (cp == 0x0F0B) return BREAK_HYPHEN; // 藏文音节之间的分隔符，之后可以断开
@@ -57,5 +58,5 @@ bool line_break_allowed(BreakClass before, BreakClass previous, BreakClass next)
 	bool next_wide = next == BREAK_IDEOGRAPH || next == BREAK_EMOJI || next == BREAK_OPEN;
 	if (previous_wide || next_wide) return true;
 	bool in_word = before == BREAK_TEXT || before == BREAK_DIGIT;
-	return (previous == BREAK_HYPHEN || previous == BREAK_SLASH) && in_word && next == BREAK_TEXT;
+	return (previous == BREAK_SOFT_HYPHEN || previous == BREAK_HYPHEN || previous == BREAK_SLASH) && in_word && next == BREAK_TEXT;
 }

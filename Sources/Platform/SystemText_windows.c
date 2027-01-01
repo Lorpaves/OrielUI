@@ -1,6 +1,9 @@
 // Windows 自带的字体名称固定，按顺序查找第一个包含所需文字的字体。
 #include "SystemText.h"
+#include "FontAccess.h"
 #include <SDL3_ttf/SDL_ttf.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 static bool set_path(SystemFont *font, const char *name, int index) {
 	const char *root = SDL_getenv("SystemRoot");
@@ -72,7 +75,7 @@ bool system_text_find_font(Uint32 codepoint, FontWeight weight, SystemFont *font
 	for (size_t i = 0; i < SDL_arraysize(language_fonts); i++) {
 		if (!opened[i].tried) {
 			opened[i].tried = true;
-			if (set_path(font, language_fonts[i][0], 0)) opened[i].font = TTF_OpenFont(font->path, 16);
+			if (set_path(font, language_fonts[i][0], 0)) opened[i].font = font_open_path(font->path, 16);
 		}
 		if (!opened[i].font || !TTF_FontHasGlyph(opened[i].font, codepoint)) continue;
 		return set_path(font, language_fonts[i][weight == FONT_WEIGHT_BOLD], 0);
@@ -82,9 +85,20 @@ bool system_text_find_font(Uint32 codepoint, FontWeight weight, SystemFont *font
 
 void system_text_quit(void) {
 	for (size_t i = 0; i < SDL_arraysize(opened); i++) {
-		TTF_CloseFont(opened[i].font);
+		font_close(opened[i].font);
 		opened[i].font = NULL;
 		opened[i].tried = false;
 	}
 	system_text_quit_icu();
+}
+
+char *system_text_decode(const char *bytes, size_t length, int codepage) {
+	const int count = MultiByteToWideChar((UINT)codepage, 0, bytes, (int)length, NULL, 0);
+	wchar_t *wide = count > 0 ? SDL_malloc(((size_t)count + 1) * sizeof *wide) : NULL;
+	if (!wide) return NULL;
+	MultiByteToWideChar((UINT)codepage, 0, bytes, (int)length, wide, count);
+	wide[count] = 0;
+	char *text = SDL_iconv_string("UTF-8", "UTF-16LE", (const char *)wide, ((size_t)count + 1) * sizeof *wide);
+	SDL_free(wide);
+	return text;
 }

@@ -57,6 +57,13 @@
 // 文字
 #include "Text/AttributedText.h"
 #include "Text/Font.h"
+#include "Text/TextBoundary.h"
+#include "Text/TextContentStorage.h"
+#include "Text/TextFormats.h"
+#include "Text/TextLayoutManager.h"
+#include "Text/TextSelection.h"
+#include "Text/TextTable.h"
+#include "View/TextLayoutDraw.h"
 
 // 图形和窗口的绘制
 #include "Graphics/Glass.h"

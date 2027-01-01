@@ -1217,7 +1217,7 @@ static void SDLCALL count_click(Button *button, void *context) {
 	*demo->layout_dirty = true;
 }
 
-static void SDLCALL remove_tag(AttributedLabel *label, const TextAttachment *attachment, TextRange range) {
+static void SDLCALL remove_tag(AttributedLabel *label, const TextAttachment *attachment, StringRange range) {
 	TextDemo *demo = attachment->userdata;
 	attributed_text_remove(label->text, range);
 	view_destroy(attachment->view);
@@ -1239,7 +1239,7 @@ static void add_tag(TextDemo *demo, char *title, SDL_Color color) {
 	label->text_color = (SDL_Color){255, 255, 255, 255};
 	view_add_subview(tag, &label->base);
 	view_release(&label->base);
-	TextRange range = attributed_text_append_attachment(demo->form_text, (TextAttachment){
+	StringRange range = attributed_text_append_attachment(demo->form_text, (TextAttachment){
 		.view = tag, .alignment = TEXT_ATTACHMENT_CENTER, .on_click = remove_tag, .userdata = demo
 	}, (TextStyle){0});
 	if (range.length) view_add_subview(&demo->form.base, tag);
@@ -1266,7 +1266,7 @@ static bool create_attachments(TextDemo *demo) {
 	add_tag(demo, "设计 ×", (SDL_Color){52, 199, 89, 255});
 	add_tag(demo, "开发 ×", (SDL_Color){0, 122, 255, 255});
 	add_tag(demo, "测试 ×", (SDL_Color){255, 149, 0, 255});
-	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){.line_spacing = 6});
+	attributed_text_set_paragraph(text, STRING_RANGE_ALL, (ParagraphStyle){.line_spacing = 6});
 	attributed_label_set_font(&demo->form, 14, FONT_WEIGHT_REGULAR);
 	view_add_subview(&demo->column, &demo->form.base);
 	return true;
@@ -1286,7 +1286,7 @@ static TextDemo *create_text(View *root, bool *layout_dirty) {
 
 	const SDL_Color red = {255, 59, 48, 255}, yellow = {255, 214, 10, 255}, gray = {110, 115, 130, 255};
 	AttributedText *text = demo->styled_text = attributed_text_create("富文本 Rich Text\n");
-	attributed_text_add(text, TEXT_RANGE_ALL, (TextStyle){TEXT_SIZE | TEXT_WEIGHT, .size = 24, .weight = FONT_WEIGHT_BOLD});
+	attributed_text_add(text, STRING_RANGE_ALL, (TextStyle){TEXT_SIZE | TEXT_WEIGHT, .size = 24, .weight = FONT_WEIGHT_BOLD});
 	attributed_text_append(text, "合计 ", (TextStyle){0});
 	attributed_text_append(text, "¥128", (TextStyle){TEXT_SIZE | TEXT_WEIGHT | TEXT_COLOR, .size = 28, .weight = FONT_WEIGHT_BOLD, .color = red});
 	attributed_text_append(text, ".00  ", (TextStyle){TEXT_COLOR, .color = red});
@@ -1313,7 +1313,7 @@ static TextDemo *create_text(View *root, bool *layout_dirty) {
 		"Markdown：**粗体**、*italic*、~~删除线~~、`code` 和 [可以点击的链接](https://www.libsdl.org)。"
 		"这一段首行缩进两个字，超出宽度后自动换行 **bold wraps too**。"
 	);
-	attributed_text_set_paragraph(demo->markdown_text, TEXT_RANGE_ALL, (ParagraphStyle){.first_line_indent = 28, .line_spacing = 4});
+	attributed_text_set_paragraph(demo->markdown_text, STRING_RANGE_ALL, (ParagraphStyle){.first_line_indent = 28, .line_spacing = 4});
 	attributed_label_init(&demo->markdown, demo->markdown_text);
 	attributed_label_set_font(&demo->markdown, 14, FONT_WEIGHT_REGULAR);
 	demo->markdown.on_link = show_link;

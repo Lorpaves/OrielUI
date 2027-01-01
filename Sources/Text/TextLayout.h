@@ -8,9 +8,10 @@ typedef struct TextLine {
 	size_t start_index;
 	size_t length;      // 原始 UTF-8 字节数，包括行尾空白
 	size_t draw_length; // 不绘制换行符和行尾空白
-	float y;            // 相对于文字块顶部的偏移
+	float y, height;    // 相对于文字块顶部的偏移，以及行高
 	float ascent;       // 行顶到基线的距离，混排时取各字体中最大的
 	bool ellipsis;      // 后面还有内容没有显示，在末尾绘制省略号
+	bool hyphen;        // 单词从中间断开，在末尾绘制连字符，同样包括在 width 中
 	float indent, tail_indent; // 左右两侧的缩进
 	TextAlignment alignment;
 } TextLine;
@@ -28,6 +29,33 @@ static inline float text_line_get_alignment(const TextLine *line, float natural)
 // 文字只测量一次，记录每个字的位置，之后换行只需要加减法。
 typedef struct TextLayout TextLayout;
 
+typedef struct TextSpan {
+	float left, right;
+} TextSpan;
+
+// 放不下时怎样换行，与 NSLineBreakMode 相同。截断由 max_lines 决定。
+typedef enum TextLineBreakMode {
+	TEXT_BREAK_WORD,      // 在单词之间
+	TEXT_BREAK_CHARACTER, // 在任何两个字之间
+	TEXT_BREAK_NONE       // 不换行
+} TextLineBreakMode;
+
+typedef struct TextWrapOptions {
+	float width;
+	int max_lines;        // 0 表示不限制
+	float line_spacing;
+	TextLineBreakMode break_mode;
+	float indent;         // 全部行再向右缩进的距离，如列表
+	float hyphenation_factor; // 段落没有指定时使用
+	// 环绕其他内容时，填写 [y, y + height) 这一排可以使用的几段，从左到右，返回段数。没有可以使用的时返回 0，继续向下。
+	// 一排有几段时，它们的 y 相同。没有设置时使用整个宽度。
+	int (*get_segments)(void *context, float y, float height, TextSpan *segments, int max);
+	// 能否在 offset 之前自动换行，没有设置时都可以。
+	bool (*should_break)(void *context, size_t offset);
+	void *context;
+	Uint64 version;       // 以上两个的结果可能改变时，使用不同的数值
+} TextWrapOptions;
+
 // 视图附件现在的大小，min_width 为能缩小到的宽度。
 typedef struct TextAttachmentSize {
 	float width, height, min_width;
@@ -39,6 +67,10 @@ typedef struct TextAttachmentSize {
 // 失败时返回 NULL，并释放原来的 layout。
 TextLayout *text_layout_measure(TextLayout *layout, const char *text, const AttributedText *attributed, TTF_Font *font,
 	TextAttachmentSize (*measure_view)(const View *view));
+// 总是重新测量 text 的前 length 个字节，用于一大段富文本中的一段。runs 从包含第一个字的一段开始，origin 为第一个字在原来的文字中的位置。
+TextLayout *text_layout_measure_runs(TextLayout *layout, const char *text, size_t length, const TextStyleRun *runs, int count, size_t origin, TTF_Font *font,
+	TextAttachmentSize (*measure_view)(const View *view));
+bool text_layout_update_attachments(TextLayout *layout); // 重新读取视图附件的大小，返回是否改变，改变后需要重新分行
 void text_layout_destroy(TextLayout *layout);
 
 // 只按换行符分行时，最长一行的宽度。
@@ -48,6 +80,7 @@ float text_layout_get_min_width(TextLayout *layout);
 // 按 width 分行，结果由 layout 持有，下次分行时失效。max_lines 为 0 时不限制行数。
 // 超过 max_lines 时，最后一行尽量填满并以省略号结尾。
 const TextLine *text_layout_wrap(TextLayout *layout, float width, int max_lines, float line_spacing, int *count, float *height);
+const TextLine *text_layout_wrap_with(TextLayout *layout, const TextWrapOptions *options, int *count, float *height);
 
 // 一种样式，以及它实际使用的字体。
 typedef struct TextRunStyle {
@@ -85,9 +118,8 @@ TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *cou
 bool text_layout_matches(const TextLayout *layout, const AttributedText *attributed);
 
 // 以下用于单行的输入框，文字中不能有换行符。offset 为字节位置，x 从最左边的文字算起。
-typedef struct TextSpan {
-	float left, right;
-} TextSpan;
+// 没有内容的一行，使用 style 和 paragraph 时的高度，ascent 为基线的位置。
+float text_layout_get_empty_height(TTF_Font *font, const TextStyle *style, const ParagraphStyle *paragraph, float *ascent);
 
 // 精确的总宽度，text_layout_get_natural_width 只有整数。
 float text_layout_get_width(TextLayout *layout);
@@ -107,6 +139,7 @@ const char *text_layout_get_text(const TextLayout *layout); // 测量时的文�
 int text_layout_get_line_index(const TextLayout *layout, size_t offset, bool upstream);
 float text_layout_get_line_x(TextLayout *layout, int line, size_t offset); // offset 不在这一行时为它的开头或末尾
 size_t text_layout_get_line_offset(TextLayout *layout, int line, float x);
+bool text_layout_is_right_to_left(const TextLayout *layout, size_t offset); // offset 处的字，在末尾时为最后一个
 int text_layout_get_line_spans(TextLayout *layout, int line, size_t start, size_t end, TextSpan *spans, int max);
 
 // 只有 FontManager 提供的字体带 emoji，其他字体返回 NULL。

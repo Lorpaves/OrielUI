@@ -1845,30 +1845,30 @@ static void test_attributed_text(void) {
 	assert(text && run_is(text, 0, "合计 128 元", 0));
 	Uint32 version = attributed_text_get_version(text);
 	const SDL_Color red = {255, 0, 0, 255};
-	TextRange number = attributed_text_find(text, "128");
+	StringRange number = attributed_text_find(text, "128");
 	bool ok = attributed_text_add(text, number, (TextStyle){TEXT_WEIGHT | TEXT_COLOR, .weight = FONT_WEIGHT_BOLD, .color = red});
 	assert(ok && number.start == 7 && number.length == 3 && attributed_text_get_version(text) != version);
 	assert(run_is(text, 0, "合计 ", 0) && run_is(text, 1, "128", TEXT_WEIGHT | TEXT_COLOR) && run_is(text, 2, " 元", 0));
 	// 重叠的部分合并，后设置的优先。范围落在字符中间时扩大到完整的字符，超出末尾的忽略。
-	ok = attributed_text_add(text, (TextRange){9, 3}, (TextStyle){TEXT_COLOR | TEXT_UNDERLINE, .underline = TEXT_LINE_SINGLE});
+	ok = attributed_text_add(text, (StringRange){9, 3}, (TextStyle){TEXT_COLOR | TEXT_UNDERLINE, .underline = TEXT_LINE_SINGLE});
 	assert(ok && run_is(text, 1, "12", TEXT_WEIGHT | TEXT_COLOR) && run_is(text, 2, "8", TEXT_WEIGHT | TEXT_COLOR | TEXT_UNDERLINE));
 	assert(run_is(text, 3, " 元", TEXT_COLOR | TEXT_UNDERLINE));
 	const TextStyleRun *runs = attributed_text_get_runs(text, &count);
 	assert(count == 4 && runs[1].style.color.r == 255 && runs[2].style.color.r == 0 && runs[2].style.weight == FONT_WEIGHT_BOLD);
 	version = attributed_text_get_version(text);
 	ok = attributed_text_add(text, attributed_text_find(text, "没有"), (TextStyle){.attributes = TEXT_COLOR}) &&
-		attributed_text_add(text, (TextRange){1000, 5}, (TextStyle){.attributes = TEXT_COLOR});
+		attributed_text_add(text, (StringRange){1000, 5}, (TextStyle){.attributes = TEXT_COLOR});
 	assert(ok && attributed_text_get_version(text) == version);
-	ok = attributed_text_add(text, TEXT_RANGE_ALL, (TextStyle){TEXT_SIZE, .size = 20});
+	ok = attributed_text_add(text, STRING_RANGE_ALL, (TextStyle){TEXT_SIZE, .size = 20});
 	runs = attributed_text_get_runs(text, &count);
 	assert(ok && count == 4 && runs[0].style.size == 20 && runs[3].style.size == 20);
 
 	// 链接复制一份，图片共用。
 	char link[] = "https://a.b";
-	TextRange range = attributed_text_append(text, "链接", (TextStyle){TEXT_LINK, .link = link});
+	StringRange range = attributed_text_append(text, "链接", (TextStyle){TEXT_LINK, .link = link});
 	SDL_memset(link, 'x', sizeof link - 1);
 	SDL_Surface *surface = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
-	TextRange image = attributed_text_append_attachment(text, (TextAttachment){.image = surface, .width = 30, .height = 40}, (TextStyle){0});
+	StringRange image = attributed_text_append_attachment(text, (TextAttachment){.image = surface, .width = 30, .height = 40}, (TextStyle){0});
 	SDL_DestroySurface(surface);
 	runs = attributed_text_get_runs(text, &count);
 	assert(range.length == 6 && image.length == 3 && count == 6 && runs[5].attachment.image->w == 4);
@@ -1920,19 +1920,19 @@ static void test_attributed_label(void) {
 	view_layout(&label.base);
 	assert(label.base.width == plain.base.width && label.base.height == plain.base.height); // 没有样式时完全相同
 	// 只改颜色不影响大小，改字体后重新测量。
-	attributed_text_add(text, (TextRange){0, 5}, (TextStyle){TEXT_COLOR, .color = {255, 0, 0, 255}});
+	attributed_text_add(text, (StringRange){0, 5}, (TextStyle){TEXT_COLOR, .color = {255, 0, 0, 255}});
 	view_layout(&label.base);
 	assert(is_close(label.base.width, plain.base.width, 1) && label.base.height == plain.base.height);
-	attributed_text_add(text, (TextRange){0, 5}, (TextStyle){TEXT_SIZE, .size = 32});
+	attributed_text_add(text, (StringRange){0, 5}, (TextStyle){TEXT_SIZE, .size = 32});
 	view_layout(&label.base);
 	float ascent = label.lines[0].ascent;
 	assert(label.base.width > plain.base.width * 1.3f && ascent == TTF_GetFontAscent(font_manager_get_font(32, FONT_WEIGHT_REGULAR)));
 	// 整行都是小字时，行高也变小，不受 Label 默认字体的影响。
-	attributed_text_add(text, TEXT_RANGE_ALL, (TextStyle){TEXT_SIZE, .size = 9});
+	attributed_text_add(text, STRING_RANGE_ALL, (TextStyle){TEXT_SIZE, .size = 9});
 	view_layout(&label.base);
 	assert(label.base.height < plain.base.height);
 	// 上标超出一行的高度时，行高随之增加。
-	attributed_text_add(text, (TextRange){0, 1}, (TextStyle){TEXT_BASELINE_OFFSET, .baseline_offset = 10});
+	attributed_text_add(text, (StringRange){0, 1}, (TextStyle){TEXT_BASELINE_OFFSET, .baseline_offset = 10});
 	view_layout(&label.base);
 	assert(label.lines[0].ascent == TTF_GetFontAscent(font_manager_get_font(9, FONT_WEIGHT_REGULAR)) + 10);
 	attributed_text_destroy(text);
@@ -1983,7 +1983,7 @@ static void test_text_attachment(void) {
 	view_init(&view);
 	view_init(&other);
 	AttributedText *text = attributed_text_create_markdown("**点 {btn} 重试** 或 {img}。");
-	TextRange range = attributed_text_replace_with_attachment(text, attributed_text_find(text, "{btn}"), (TextAttachment){.view = &view});
+	StringRange range = attributed_text_replace_with_attachment(text, attributed_text_find(text, "{btn}"), (TextAttachment){.view = &view});
 	assert(range.start == 4 && range.length == 3 && SDL_strcmp(attributed_text_get_string(text), "点 \uFFFC 重试 或 {img}。") == 0);
 	assert(run_is(text, 0, "点 ", TEXT_WEIGHT) && run_is(text, 1, "\uFFFC", TEXT_WEIGHT) && run_is(text, 2, " 重试", TEXT_WEIGHT));
 	assert(run_is(text, 3, " 或 {img}。", 0) && attributed_text_find_view(text, &view).start == 4 && !attributed_text_find_view(text, &other).length);
@@ -1991,7 +1991,7 @@ static void test_text_attachment(void) {
 	// 图片共用，没有指定大小时使用像素大小，只指定一项时保持比例。
 	SDL_Surface *surface = SDL_CreateSurface(40, 20, SDL_PIXELFORMAT_RGBA32);
 	range = attributed_text_replace_with_attachment(text, attributed_text_find(text, "{img}"), (TextAttachment){.image = surface, .height = 10});
-	TextRange last = attributed_text_append_attachment(text, (TextAttachment){.image = surface}, (TextStyle){0});
+	StringRange last = attributed_text_append_attachment(text, (TextAttachment){.image = surface}, (TextStyle){0});
 	assert(surface->refcount == 3 && last.length == 3);
 	int count;
 	const TextStyleRun *runs = attributed_text_get_runs(text, &count);
@@ -2005,10 +2005,10 @@ static void test_text_attachment(void) {
 	assert(!attributed_text_append_attachment(text, (TextAttachment){.view = &view}, (TextStyle){0}).length);
 	assert(attributed_text_get_version(text) == version);
 
-	bool ok = attributed_text_remove(text, range) && attributed_text_remove(text, (TextRange){0, 4});
+	bool ok = attributed_text_remove(text, range) && attributed_text_remove(text, (StringRange){0, 4});
 	assert(ok && surface->refcount == 2 && SDL_strcmp(attributed_text_get_string(text), "\uFFFC 重试 或 。\uFFFC") == 0);
 	assert(run_is(text, 1, " 重试", TEXT_WEIGHT) && attributed_text_find_view(text, &view).start == 0);
-	ok = attributed_text_remove(text, TEXT_RANGE_ALL);
+	ok = attributed_text_remove(text, STRING_RANGE_ALL);
 	attributed_text_get_runs(text, &count);
 	assert(ok && !count && !*attributed_text_get_string(text) && surface->refcount == 1);
 	attributed_text_append(text, "新", (TextStyle){0});
@@ -2057,17 +2057,17 @@ static void test_attachment_layout(void) {
 	root.width = natural - 1;
 	root.padding = (EdgeInset){.top = 7, .left = 0};
 	label.base.sizing_rule_horizontal = SIZING_RULE_GROW;
-	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){.alignment = TEXT_ALIGN_RIGHT});
+	attributed_text_set_paragraph(text, STRING_RANGE_ALL, (ParagraphStyle){.alignment = TEXT_ALIGN_RIGHT});
 	view_layout(&root);
 	assert(label.line_nums == 2 && second.x == root.width - 30 && second.y == 7 + label.lines[1].y + label.lines[1].ascent - 15);
-	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){0});
+	attributed_text_set_paragraph(text, STRING_RANGE_ALL, (ParagraphStyle){0});
 	root.width = 400;
 	root.padding = (EdgeInset){0};
 
 	// 上下居中时，同样字号的按钮，文字与外面的基线一致。
 	Button button;
 	button_init(&button, "OK");
-	TextRange range = attributed_text_find_view(text, &box);
+	StringRange range = attributed_text_find_view(text, &box);
 	bool ok = attributed_text_remove(text, range);
 	attributed_text_append_attachment(text, (TextAttachment){.view = &button.base, .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
 	view_layout(&root);
@@ -2129,7 +2129,7 @@ static void test_attachment_sizing(void) {
 	AttributedText *text = label.text = attributed_text_create("上");
 	attributed_text_append_attachment(text, (TextAttachment){.view = &wide}, (TextStyle){0});
 	attributed_text_append(text, "下", (TextStyle){0});
-	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){.indent = 10, .tail_indent = 30});
+	attributed_text_set_paragraph(text, STRING_RANGE_ALL, (ParagraphStyle){.indent = 10, .tail_indent = 30});
 	label.base.sizing_rule_horizontal = SIZING_RULE_GROW;
 	view_layout(&root);
 	assert(label.line_nums == 3 && wide.x == 10 && wide.width == 160 && wide.height == 12);
@@ -2142,7 +2142,7 @@ static void test_attachment_sizing(void) {
 	label_init(&inner, "这是一段很长的文字，放不下的时候需要在附件里面换行");
 	wide.sizing_rule_horizontal = wide.sizing_rule_vertical = SIZING_RULE_FIT;
 	wide.max_width = 0;
-	attributed_text_set_paragraph(text, TEXT_RANGE_ALL, (ParagraphStyle){0});
+	attributed_text_set_paragraph(text, STRING_RANGE_ALL, (ParagraphStyle){0});
 	view_add_subview(&wide, &inner.base);
 	view_layout(&root);
 	assert(wide.width == 200 && inner.line_nums > 1 && wide.height == inner.base.height && label.lines[1].ascent == wide.height);

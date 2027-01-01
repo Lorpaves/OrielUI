@@ -7,8 +7,9 @@
 #include <float.h>
 #include <string.h>
 
-static const char TEXT_ELLIPSIS[] = "…";
-#define TAB_INTERVAL 28 // 与 NSParagraphStyle 默认的 tabStops 相同
+static const char TEXT_ELLIPSIS[] = "…", TEXT_HYPHEN[] = "-";
+#define TAB_INTERVAL 28.0f // 与 NSParagraphStyle 默认的 tabStops 相同
+enum { SEGMENT_COUNT = 8 };
 
 // 不可再分的显示单位，一个字母、汉字或 emoji。
 typedef struct TextUnit {
@@ -39,7 +40,6 @@ struct TextLayout {
 	int count, capacity;
 	TextSpan *places; // 每个字的精确范围，首次用到时计算
 	Uint8 *placed;    // 哪些行已经计算，NULL 表示全部文字当作一行
-	int paragraph_x;  // 测量时使用，正在测量的段落从哪里开始
 	Uint8 *levels; // 测量时使用，每个字节对应的层级，全部从左向右时为 NULL
 	bool approximate; // 部分位置只是估计
 	int natural_width, min_width; // 负数表示尚未计算
@@ -50,8 +50,7 @@ struct TextLayout {
 	int run_capacity;
 	float height;
 	bool wrapped; // 以下条件不变时，分行结果可以直接使用
-	float wrap_width, line_spacing;
-	int max_lines;
+	TextWrapOptions options;
 };
 
 // MARK: ---Run---
@@ -94,9 +93,9 @@ static bool resolve_attachment(const TextLayout *layout, TextRunStyle *style) {
 	return true;
 }
 
-static bool resolve_styles(TextLayout *layout, const AttributedText *attributed) {
-	int count = 1;
-	const TextStyleRun plain = {0}, *runs = attributed ? attributed_text_get_runs(attributed, &count) : &plain;
+// runs 的 start 减去 origin 为在 layout 的文字中的位置。
+static bool resolve_styles(TextLayout *layout, const TextStyleRun *runs, int count, size_t origin) {
+	const TextStyleRun plain = {.start = origin};
 	if (!count) runs = &plain;
 	count = SDL_max(count, 1);
 	if (count > SDL_MAX_UINT16) return SDL_SetError("Too many text styles");
@@ -110,9 +109,10 @@ static bool resolve_styles(TextLayout *layout, const AttributedText *attributed)
 		FontSet *set = font_manager_find_set(font);
 		float raise = runs[i].style.attributes & TEXT_BASELINE_OFFSET ? runs[i].style.baseline_offset : 0;
 		styles[i] = (TextRunStyle){
-			.run = runs[i], .end = i + 1 < count ? runs[i + 1].start : layout->length,
+			.run = runs[i], .end = i + 1 < count ? runs[i + 1].start - origin : layout->length,
 			.font = font, .set = set, .raise = raise, .line_skip = text_run_is_attachment(&runs[i]) ? 0 : TTF_GetFontLineSkip(font)
 		};
+		styles[i].run.start = runs[i].start > origin ? runs[i].start - origin : 0;
 		if (text_run_is_attachment(&runs[i])) resolve_attachment(layout, &styles[i]);
 	}
 	return true;
@@ -322,8 +322,11 @@ static bool measure_run(TextLayout *layout, int style, size_t offset, size_t len
 		// 位置从这段文字的开头算起，从右向左时开头在右边。
 		int advance = cluster->rect.w;
 		int position = start + (right_to_left ? width - cluster->rect.x - advance : cluster->rect.x);
-		// SDL_ttf 给出的是笔画的左边缘，换算到书写位置。单词内部不会断开，不需要精确。
-		if (class != BREAK_TEXT || previous != BREAK_TEXT) {
+		// SDL_ttf 给出的是笔画的左边缘，换算到书写位置。单词内部很少断开，不需要精确。
+		if (class == BREAK_SOFT_HYPHEN) { // 不占宽度
+			position = pen;
+			advance = 0;
+		} else if (class != BREAK_TEXT || previous != BREAK_TEXT) {
 			int left = 0, right = 0;
 			if (TTF_GetGlyphMetrics(font, cp, &left, &right, NULL, NULL, &advance)) position -= right_to_left ? advance - right : left;
 			// 末尾的空格给出的是前一个字的笔画右边缘，漏掉了全角标点右侧的空白。
@@ -403,14 +406,12 @@ static bool measure_style(TextLayout *layout, int index, size_t offset, int *x) 
 			unit.class = *str == '\n' ? BREAK_NEWLINE : BREAK_SPACE;
 			unit.level = 0;
 			if (!add_unit(layout, unit)) return false;
-			if (*str == '\n') layout->paragraph_x = *x;
 			offset++;
 			continue;
 		}
-		if (*str == '\t') { // 移到下一个制表位，从段落的开头算起
+		if (*str == '\t') { // 宽度由 place_tabs 决定
 			unit.class = BREAK_SPACE;
 			if (!add_unit(layout, unit)) return false;
-			*x = layout->paragraph_x + ((*x - layout->paragraph_x) / TAB_INTERVAL + 1) * TAB_INTERVAL;
 			offset++;
 			continue;
 		}
@@ -435,10 +436,43 @@ static bool measure_style(TextLayout *layout, int index, size_t offset, int *x) 
 	return true;
 }
 
+// 段落的样式以第一个字为准。
+static const ParagraphStyle *get_paragraph(const TextLayout *layout, int unit) {
+	return &get_style(layout, SDL_min(unit, SDL_max(0, layout->count - 1)))->run.paragraph;
+}
+
+// x 之后的第一个制表位，following 为到下一个制表符之前的宽度。
+static float find_tab(const ParagraphStyle *paragraph, float x, float following) {
+	for (int i = 0; i < paragraph->tab_count; i++) {
+		const TextTab *tab = &paragraph->tabs[i];
+		const float part = tab->alignment == TEXT_ALIGN_RIGHT ? following : tab->alignment == TEXT_ALIGN_CENTER ? following / 2 : 0;
+		if (tab->location > x) return SDL_max(tab->location - part, x);
+	}
+	const float interval = paragraph->tab_interval > 0 ? paragraph->tab_interval : TAB_INTERVAL;
+	return (SDL_floorf(x / interval) + 1) * interval;
+}
+
+// 测量之后，把制表符后面的文字移到制表位，从段落的左边算起。
+static void place_tabs(TextLayout *layout) {
+	int shift = 0, start = 0; // start 为段落的第一个字
+	for (int i = 0; i <= layout->count; i++) {
+		TextUnit *unit = &layout->units[i];
+		unit->x += shift;
+		if (i == layout->count) break;
+		if (unit->class == BREAK_NEWLINE) start = i + 1;
+		if (!is_tab(layout, i)) continue;
+		int next = i + 1;
+		while (next < layout->count && !is_tab(layout, next) && layout->units[next].class != BREAK_NEWLINE) next++;
+		const ParagraphStyle *paragraph = get_paragraph(layout, start);
+		const float indent = paragraph->first_line_indent, following = (float)(layout->units[next].x - layout->units[i + 1].x);
+		const float x = (float)(unit->x - layout->units[start].x) + indent;
+		shift += (int)SDL_ceilf(find_tab(paragraph, x, following) - x);
+	}
+}
+
 static bool measure_text(TextLayout *layout) {
 	int x = 0;
 	size_t offset = 0;
-	layout->paragraph_x = 0;
 	if (!resolve_levels(layout)) return false;
 	for (int i = 0; i < layout->style_count; i++) {
 		int first = layout->count, raise = (int)SDL_lroundf(layout->styles[i].raise);
@@ -452,12 +486,8 @@ static bool measure_text(TextLayout *layout) {
 	// 末尾的单位只表示结束位置，不计入 count。
 	if (!add_unit(layout, (TextUnit){.offset = (Uint32)layout->length, .x = x, .class = BREAK_NONE, .run_start = true})) return false;
 	layout->count--;
+	place_tabs(layout);
 	return true;
-}
-
-// 段落的样式以第一个字为准。
-static const ParagraphStyle *get_paragraph(const TextLayout *layout, int unit) {
-	return &get_style(layout, SDL_min(unit, SDL_max(0, layout->count - 1)))->run.paragraph;
 }
 
 static void update_natural_width(TextLayout *layout) {
@@ -473,12 +503,12 @@ static void update_natural_width(TextLayout *layout) {
 }
 
 // 视图附件的大小改变后，只需要移动后面的文字。
-static void update_attachments(TextLayout *layout) {
+bool text_layout_update_attachments(TextLayout *layout) {
 	bool changed = false;
 	for (int i = 0; i < layout->style_count; i++) {
 		if (text_run_is_attachment(&layout->styles[i].run)) changed |= resolve_attachment(layout, &layout->styles[i]);
 	}
-	if (!changed) return;
+	if (!changed) return false;
 	int shift = 0;
 	for (int i = 0; i <= layout->count; i++) {
 		TextUnit *unit = &layout->units[i];
@@ -496,6 +526,43 @@ static void update_attachments(TextLayout *layout) {
 	layout->wrapped = false;
 	layout->min_width = -1;
 	update_natural_width(layout);
+	return true;
+}
+
+static TextLayout *measure(TextLayout *layout, const char *text, size_t length, const TextStyleRun *runs, int count, size_t origin, TTF_Font *font,
+	TextAttachmentSize (*measure_view)(const View *view)) {
+	if (!layout) layout = SDL_calloc(1, sizeof *layout);
+	if (!layout) return NULL;
+	clear_places(layout);
+	SDL_free(layout->text);
+	layout->text = SDL_malloc(length + 1);
+	if (layout->text) {
+		SDL_memcpy(layout->text, text, length);
+		layout->text[length] = 0;
+	}
+	layout->length = length;
+	layout->font = font;
+	layout->font_id = TTF_GetFontProperties(font);
+	layout->font_generation = TTF_GetFontGeneration(font);
+	layout->measure_view = measure_view;
+	layout->version = 0;
+	layout->count = 0;
+	layout->approximate = layout->wrapped = false;
+	layout->natural_width = layout->min_width = -1;
+	const bool measured = layout->text && length <= SDL_MAX_SINT32 && resolve_styles(layout, runs, count, origin) && measure_text(layout);
+	SDL_free(layout->levels);
+	layout->levels = NULL;
+	if (!measured) {
+		text_layout_destroy(layout);
+		return NULL;
+	}
+	update_natural_width(layout);
+	return layout;
+}
+
+TextLayout *text_layout_measure_runs(TextLayout *layout, const char *text, size_t length, const TextStyleRun *runs, int count, size_t origin, TTF_Font *font,
+	TextAttachmentSize (*measure_view)(const View *view)) {
+	return measure(layout, text, length, runs, count, origin, font, measure_view);
 }
 
 TextLayout *text_layout_measure(TextLayout *layout, const char *text, const AttributedText *attributed, TTF_Font *font,
@@ -506,32 +573,13 @@ TextLayout *text_layout_measure(TextLayout *layout, const char *text, const Attr
 	if (layout && layout->font == font && layout->font_id == font_id && layout->font_generation == generation &&
 	    layout->version == version && SDL_strcmp(layout->text, text) == 0) {
 		layout->measure_view = measure_view;
-		update_attachments(layout);
+		text_layout_update_attachments(layout);
 		return layout;
 	}
-
-	if (!layout) layout = SDL_calloc(1, sizeof *layout);
-	if (!layout) return NULL;
-	clear_places(layout);
-	SDL_free(layout->text);
-	layout->text = SDL_strdup(text);
-	layout->length = SDL_strlen(text);
-	layout->font = font;
-	layout->font_id = font_id;
-	layout->measure_view = measure_view;
-	layout->font_generation = generation;
-	layout->version = version;
-	layout->count = 0;
-	layout->approximate = layout->wrapped = false;
-	layout->natural_width = layout->min_width = -1;
-	bool measured = layout->text && layout->length <= SDL_MAX_SINT32 && resolve_styles(layout, attributed) && measure_text(layout);
-	SDL_free(layout->levels);
-	layout->levels = NULL;
-	if (!measured) {
-		text_layout_destroy(layout);
-		return NULL;
-	}
-	update_natural_width(layout);
+	int count = 0;
+	const TextStyleRun *runs = attributed ? attributed_text_get_runs(attributed, &count) : NULL;
+	layout = measure(layout, text, SDL_strlen(text), runs, count, 0, font, measure_view);
+	if (layout) layout->version = version;
 	return layout;
 }
 
@@ -627,16 +675,56 @@ static bool is_blank(const TextUnit *unit) {
 	return unit->class == BREAK_SPACE || unit->class == BREAK_NEWLINE;
 }
 
-// 从 start 开始的一行在哪里结束，包括行尾的空白和换行符。
-static int find_line_end(const TextLayout *layout, int start, float width) {
+static float get_hyphen_width(const TextLayout *layout, int unit) {
+	int width = 0;
+	TTF_GetStringSize(get_style(layout, unit)->font, TEXT_HYPHEN, 0, &width, NULL);
+	return (float)width;
+}
+
+// 不断字时这一行在 candidate 结束，放不下的字为 last。返回单词中可以断开的位置，不需要断开时返回 0。
+static int find_hyphen(const TextLayout *layout, int start, int candidate, int last, float width, float factor) {
 	const TextUnit *units = layout->units;
+	int first = candidate, end;
+	// 与系统相同，行尾的空格也算在内。
+	if (factor <= 0 || (float)(units[candidate].x - units[start].x) >= width * factor) return 0;
+	while (first < last && units[first].class != BREAK_TEXT) first++; // 前面的引号等
+	for (end = first; end < layout->count && units[end].class == BREAK_TEXT;) end++;
+	int limit = SDL_min(last, end - 1);
+	const float hyphen = get_hyphen_width(layout, first);
+	while (limit > first && (float)(units[limit].x - units[start].x) + hyphen > width) limit--;
+	const Uint32 origin = units[first].offset;
+	const TextStyle *style = &get_style(layout, first)->run.style;
+	const char *language = style->attributes & TEXT_LANGUAGE ? style->language : NULL;
+	for (size_t before = units[limit].offset - origin + 1; limit > first;) {
+		const size_t found = system_text_find_hyphen(layout->text + origin, units[end].offset - origin, before, language);
+		if (!found) break;
+		while (limit > first && units[limit].offset - origin > found) limit--;
+		if (units[limit].offset - origin == found) return limit;
+		before = found; // 在连字的中间，继续向前
+	}
+	return 0;
+}
+
+// 从 start 开始的一行在哪里结束，包括行尾的空白和换行符。hyphen 为是否需要在末尾加上连字符。
+static int find_line_end(const TextLayout *layout, int start, float width, const TextWrapOptions *options, bool *hyphen) {
+	const TextUnit *units = layout->units;
+	const TextLineBreakMode mode = options->break_mode;
 	int candidate = start;
+	*hyphen = false;
 	for (int i = start; i < layout->count; i++) {
 		if (units[i].class == BREAK_NEWLINE) return i + 1;
-		if (i > start && (units[i].word_start || line_break_allowed(i - 1 > start ? units[i - 2].class : BREAK_NONE,
-				units[i - 1].class, units[i].class))) candidate = i;
+		if (mode == TEXT_BREAK_NONE) continue;
+		const bool refused = options->should_break && !options->should_break(options->context, units[i].offset);
+		if (mode == TEXT_BREAK_CHARACTER && !refused) candidate = i;
+		if (i > start && !refused && (units[i].word_start || line_break_allowed(i - 1 > start ? units[i - 2].class : BREAK_NONE,
+				units[i - 1].class, units[i].class)) &&
+				(units[i - 1].class != BREAK_SOFT_HYPHEN || (float)(units[i].x - units[start].x) + get_hyphen_width(layout, i - 1) <= width)) candidate = i;
 		// 行尾的空白不占宽度。
 		if (units[i].class == BREAK_SPACE || (float)(units[i + 1].x - units[start].x) <= width) continue;
+		const float own = get_paragraph(layout, start)->hyphenation_factor;
+		const int middle = mode == TEXT_BREAK_WORD ? find_hyphen(layout, start, candidate, i, width, own != 0 ? own : options->hyphenation_factor) : 0;
+		*hyphen = middle > start || (candidate > start && units[candidate - 1].class == BREAK_SOFT_HYPHEN);
+		if (middle > start) return middle;
 		if (candidate > start) return candidate;
 		// 一个词比整行还宽，只能从中间断开，仍尽量不让标点出现在行首、左括号出现在行尾。
 		for (int k = i; k > start; k--) {
@@ -659,61 +747,135 @@ static int find_ellipsis_end(TextLayout *layout, int start, float width, int *el
 	return end;
 }
 
-const TextLine *text_layout_wrap(TextLayout *layout, float width, int max_lines, float line_spacing, int *count, float *height) {
-	if (!layout->wrapped || layout->wrap_width != width || layout->max_lines != max_lines ||
-	    layout->line_spacing != line_spacing) {
-		layout->wrapped = true;
-		layout->wrap_width = width;
-		layout->max_lines = max_lines;
-		layout->line_spacing = line_spacing;
-		layout->line_count = 0;
-		layout->height = 0;
-		if (layout->placed) clear_places(layout);
-		const TextUnit *units = layout->units;
+static bool wraps_equally(const TextWrapOptions *a, const TextWrapOptions *b) {
+	return a->width == b->width && a->max_lines == b->max_lines && a->line_spacing == b->line_spacing && a->break_mode == b->break_mode &&
+		a->indent == b->indent && a->hyphenation_factor == b->hyphenation_factor && a->get_segments == b->get_segments && a->should_break == b->should_break && a->version == b->version;
+}
 
-		for (int start = 0; start < layout->count && (max_lines <= 0 || layout->line_count < max_lines);) {
-			bool paragraph_start = start == 0 || units[start - 1].class == BREAK_NEWLINE;
-			const ParagraphStyle *paragraph = get_paragraph(layout, start);
-			float indent = paragraph_start ? paragraph->first_line_indent : paragraph->indent;
-			float available = SDL_max(0, width - indent - paragraph->tail_indent);
-			int end = find_line_end(layout, start, available), ellipsis_width = 0;
-			bool ellipsis = false;
-			if (max_lines > 0 && layout->line_count == max_lines - 1) {
-				for (int i = end; i < layout->count && !ellipsis; i++) ellipsis = !is_blank(&units[i]);
-				if (ellipsis) end = find_ellipsis_end(layout, start, available, &ellipsis_width);
-			}
-			int draw_end = end;
-			while (draw_end > start && is_blank(&units[draw_end - 1])) draw_end--;
+// 一行的高度，以及文字上面增加了多少。
+static float adjust_height(const ParagraphStyle *paragraph, float height, float *extra) {
+	const float natural = height;
+	if (paragraph->line_height_multiple > 0) height *= paragraph->line_height_multiple;
+	if (paragraph->min_line_height > 0) height = SDL_max(height, paragraph->min_line_height);
+	if (paragraph->max_line_height > 0) height = SDL_min(height, paragraph->max_line_height);
+	height = SDL_ceilf(height);
+	*extra = height - natural;
+	return height;
+}
 
-			// 行高由这一行最高的内容决定。空行使用换行符的样式。
-			int ascent = 0, below = 0, line_skip = 0;
-			for (int i = start; i < SDL_max(draw_end, start + 1); i++) {
-				ascent = SDL_max(ascent, units[i].ascent);
-				below = SDL_max(below, units[i].below);
-				if (i == start || units[i].style != units[i - 1].style) line_skip = SDL_max(line_skip, get_style(layout, i)->line_skip);
-			}
-			TextLine *line = add_line(layout);
-			if (!line) break;
-			if (layout->line_count > 1) {
-				layout->height += paragraph->line_spacing > 0 ? paragraph->line_spacing : line_spacing;
-				if (paragraph_start) layout->height += get_paragraph(layout, start - 1)->spacing;
-			}
-			*line = (TextLine){
-				.start_index = units[start].offset,
-				.length = units[end].offset - units[start].offset,
-				.draw_length = units[draw_end].offset - units[start].offset,
-				.width = (float)(units[draw_end].x - units[start].x + ellipsis_width),
-				.y = layout->height, .ascent = (float)ascent, .ellipsis = ellipsis,
-				.indent = indent, .tail_indent = paragraph->tail_indent, .alignment = paragraph->alignment
-			};
-			layout->height += (float)SDL_max(line_skip, ascent + below);
-			start = end;
-			if (ellipsis) break;
-		}
+// 同一排的几段文字基线对齐，返回这一排的高度。
+static float finish_row(TextLayout *layout, int first, float height) {
+	float ascent = 0, below = 0;
+	for (int i = first; i < layout->line_count; i++) ascent = SDL_max(ascent, layout->lines[i].ascent);
+	for (int i = first; i < layout->line_count; i++) {
+		below = SDL_max(below, layout->lines[i].height - layout->lines[i].ascent);
+		layout->lines[i].ascent = ascent;
 	}
+	height = SDL_max(height, ascent + below);
+	for (int i = first; i < layout->line_count; i++) layout->lines[i].height = height;
+	return height;
+}
+
+const TextLine *text_layout_wrap_with(TextLayout *layout, const TextWrapOptions *options, int *count, float *height) {
+	if (layout->wrapped && wraps_equally(&layout->options, options)) {
+		*count = layout->line_count;
+		*height = layout->height;
+		return layout->line_count ? layout->lines : NULL;
+	}
+	const TextUnit *units = layout->units;
+	const int max_lines = options->max_lines;
+	layout->wrapped = true;
+	layout->options = *options;
+	layout->line_count = 0;
+	layout->height = 0;
+	if (layout->placed) clear_places(layout);
+
+	// 有环绕的区域时，一排可能分成几段，segment 为正在使用的一段。
+	TextSpan segments[SEGMENT_COUNT] = {{0, options->width}};
+	int segment_count = 1, segment = 0, row = 0;
+	float y = 0, row_height = 0;
+	for (int start = 0; start < layout->count && (max_lines <= 0 || layout->line_count < max_lines);) {
+		const bool paragraph_start = start == 0 || units[start - 1].class == BREAK_NEWLINE, first = layout->line_count == row;
+		const ParagraphStyle *paragraph = get_paragraph(layout, start);
+		if (first) {
+			if (row) {
+				y += paragraph->line_spacing > 0 ? paragraph->line_spacing : options->line_spacing;
+				if (paragraph_start) y += get_paragraph(layout, start - 1)->spacing;
+			}
+			float extra;
+			const float line_height = adjust_height(paragraph, (float)get_style(layout, start)->line_skip, &extra);
+			for (int tries = 0; options->get_segments && tries < 10000; tries++, y += SDL_max(line_height, 1)) { // 放不下时继续向下
+				segment_count = options->get_segments(options->context, y, line_height, segments, SEGMENT_COUNT);
+				if (segment_count > 0) break;
+			}
+			segment = 0;
+			row_height = 0;
+		}
+		const float indent = segment ? 0 : options->indent + (paragraph_start ? paragraph->first_line_indent : paragraph->indent);
+		const float left = segments[segment].left + indent, tail = options->width - segments[segment].right + paragraph->tail_indent;
+		const float available = SDL_max(0, options->width - left - tail);
+		bool hyphen;
+		int end = find_line_end(layout, start, available, options, &hyphen), mark_width = 0; // 末尾的省略号或连字符
+		// 窄的一段中放不下一个词时，不从中间断开，换到下一段。
+		if (segment + 1 < segment_count && (float)(units[end].x - units[start].x) > available && !is_blank(&units[end - 1])) {
+			segment++;
+			continue;
+		}
+		bool ellipsis = false;
+		if (max_lines > 0 && layout->line_count == max_lines - 1) {
+			for (int i = end; i < layout->count && !ellipsis; i++) ellipsis = !is_blank(&units[i]);
+			if (ellipsis) end = find_ellipsis_end(layout, start, available, &mark_width);
+		}
+		if (ellipsis) hyphen = false;
+		else if (hyphen) mark_width = (int)get_hyphen_width(layout, end - 1);
+		int draw_end = end;
+		while (draw_end > start && is_blank(&units[draw_end - 1])) draw_end--;
+
+		// 行高由这一行最高的内容决定。空行使用换行符的样式。
+		int ascent = 0, below = 0, line_skip = 0;
+		for (int i = start; i < SDL_max(draw_end, start + 1); i++) {
+			ascent = SDL_max(ascent, units[i].ascent);
+			below = SDL_max(below, units[i].below);
+			if (i == start || units[i].style != units[i - 1].style) line_skip = SDL_max(line_skip, get_style(layout, i)->line_skip);
+		}
+		TextLine *line = add_line(layout);
+		if (!line) break;
+		float extra;
+		const float line_height = adjust_height(paragraph, (float)SDL_max(line_skip, ascent + below), &extra);
+		*line = (TextLine){
+			.start_index = units[start].offset,
+			.length = units[end].offset - units[start].offset,
+			.draw_length = units[draw_end].offset - units[start].offset,
+			.width = (float)(units[draw_end].x - units[start].x + mark_width),
+			.y = y, .height = line_height, .ascent = (float)ascent + extra, .ellipsis = ellipsis, .hyphen = hyphen,
+			.indent = left, .tail_indent = tail, .alignment = paragraph->alignment
+		};
+		row_height = SDL_max(row_height, line_height);
+		const bool ended = units[end - (end > start)].class == BREAK_NEWLINE;
+		start = end;
+		if (++segment < segment_count && !ended && !ellipsis && start < layout->count) continue;
+		y += finish_row(layout, row, row_height);
+		row = layout->line_count;
+		layout->height = y;
+		if (ellipsis) break;
+	}
+	if (row < layout->line_count) layout->height = y + finish_row(layout, row, row_height);
 	*count = layout->line_count;
 	*height = layout->height;
 	return layout->line_count ? layout->lines : NULL;
+}
+
+float text_layout_get_empty_height(TTF_Font *font, const TextStyle *style, const ParagraphStyle *paragraph, float *ascent) {
+	float extra;
+	TTF_Font *resolved = resolve_font(font, style);
+	if (resolved) font = resolved;
+	const float height = adjust_height(paragraph, (float)TTF_GetFontLineSkip(font), &extra);
+	*ascent = (float)TTF_GetFontAscent(font) + extra;
+	return height;
+}
+
+const TextLine *text_layout_wrap(TextLayout *layout, float width, int max_lines, float line_spacing, int *count, float *height) {
+	return text_layout_wrap_with(layout, &(TextWrapOptions){.width = width, .max_lines = max_lines, .line_spacing = line_spacing}, count, height);
 }
 
 // MARK: ---Display Order---
@@ -779,8 +941,8 @@ TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *cou
 		if (!add_run(layout, count, run)) return NULL;
 	}
 	const TextRunStyle *last = get_style(layout, end > start ? end - 1 : start);
-	if (line->ellipsis && !add_run(layout, count, (TextRun){
-		.text = TEXT_ELLIPSIS, .length = sizeof TEXT_ELLIPSIS - 1, .font = last->font, .level = paragraph_rtl, .style = last,
+	if ((line->ellipsis || line->hyphen) && !add_run(layout, count, (TextRun){
+		.text = line->ellipsis ? TEXT_ELLIPSIS : TEXT_HYPHEN, .length = line->ellipsis ? sizeof TEXT_ELLIPSIS - 1 : sizeof TEXT_HYPHEN - 1, .font = last->font, .level = paragraph_rtl, .style = last,
 		.width = (int)line->width - (units[end].x - units[start].x)
 	})) return NULL;
 	if (has_levels) reorder_runs(layout->runs, *count);
@@ -899,7 +1061,7 @@ static bool place_line(TextLayout *layout, int index) {
 	layout->placed[index] = true;
 	TextLine line = layout->lines[index];
 	line.draw_length = line.length;
-	line.ellipsis = false;
+	line.ellipsis = line.hyphen = false;
 	place_runs(layout, &line);
 	return true;
 }
@@ -990,6 +1152,11 @@ static void get_line_units(const TextLayout *layout, int line, int *first, int *
 	*first = find_unit(layout, found->start_index);
 	*end = find_unit(layout, found->start_index + found->length);
 	if (*end > *first && layout->units[*end - 1].class == BREAK_NEWLINE) --*end;
+}
+
+bool text_layout_is_right_to_left(const TextLayout *layout, size_t offset) {
+	const int unit = SDL_min(find_unit(layout, offset), layout->count - 1);
+	return unit >= 0 && layout->units[unit].level % 2;
 }
 
 float text_layout_get_line_x(TextLayout *layout, int line, size_t offset) {

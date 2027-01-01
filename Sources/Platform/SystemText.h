@@ -31,12 +31,20 @@ bool system_text_find_font(Uint32 codepoint, FontWeight weight, SystemFont *font
 
 typedef enum TextBoundary {
 	TEXT_BOUNDARY_LINE, // 可以换行的位置，用于泰文等不用空格分隔的文字
-	TEXT_BOUNDARY_WORD  // 单词，不包括空格和标点，用于移动光标和双击选中
+	TEXT_BOUNDARY_WORD, // 单词，不包括空格和标点，用于移动光标和双击选中
+	TEXT_BOUNDARY_SENTENCE // 句子，包括后面的空格
 } TextBoundary;
 
 // 按词典把文字分成词，依次以每个词开头和结尾的字节位置调用 found。系统没有词典时返回 false。
 bool system_text_find_words(const char *text, size_t length, TextBoundary boundary,
 	void (*found)(void *context, size_t start, size_t end), void *context);
+
+// word 中 before 之前最后一个可以断字的位置，以字节为单位，没有时返回 0。language 如 "en"、"de-AT"，NULL 为系统的语言。
+// 中文等不断字。Linux 和 Windows 上需要安装 hyph_*.dic 词典，见 Hyphenation.h。可以在任何线程调用，上面几个函数也一样。
+size_t system_text_find_hyphen(const char *word, size_t length, size_t before, const char *language);
+
+// 把 Windows 代码页（如 936 为简体中文）编码的文字转为 UTF-8，用于旧格式的文件。用 SDL_free 释放，不支持时返回 NULL。
+char *system_text_decode(const char *bytes, size_t length, int codepage);
 
 // 释放以上功能的缓存，由 font_manager_deinit 调用。
 void system_text_quit(void);

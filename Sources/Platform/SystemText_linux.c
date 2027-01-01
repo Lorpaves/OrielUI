@@ -68,3 +68,15 @@ bool system_text_find_font(Uint32 codepoint, FontWeight weight, SystemFont *font
 void system_text_quit(void) {
 	system_text_quit_icu();
 }
+
+char *system_text_decode(const char *bytes, size_t length, int codepage) {
+	char name[16], *copy = SDL_malloc(length + 1), *text = NULL;
+	SDL_snprintf(name, sizeof name, codepage == 10000 ? "MACINTOSH" : codepage == 65001 ? "UTF-8" : "CP%d", codepage);
+	if (copy) {
+		SDL_memcpy(copy, bytes, length);
+		copy[length] = 0;
+		text = SDL_iconv_string("UTF-8", name, copy, length + 1);
+	}
+	SDL_free(copy);
+	return text;
+}

@@ -1,4 +1,5 @@
 #include "AttributedText.h"
+#include "TextTable.h"
 
 static const char ATTACHMENT_CHARACTER[] = "\xEF\xBF\xBC"; // U+FFFC，占据附件的位置
 
@@ -7,8 +8,11 @@ struct AttributedText {
 	size_t length, capacity;
 	TextStyleRun *runs; // 依次覆盖全部文字
 	int run_count, run_capacity;
-	char **links; // 样式中的地址指向这里
+	char **links; // 样式中的地址和语言指向这里
 	int link_count;
+	// 最后一段没有内容时，没有字可以保存它的样式。has_last 为假时与前一段相同。
+	ParagraphStyle last;
+	bool has_last;
 	Uint32 version;
 	int references; // attributed_text_retain 的次数
 };
@@ -38,6 +42,21 @@ static bool append_bytes(AttributedText *text, const char *string, size_t length
 	return true;
 }
 
+// 每一段样式各持有一份格子的引用。
+static void set_run_paragraph(TextStyleRun *run, ParagraphStyle style) {
+	text_table_cell_retain(style.cell);
+	text_table_cell_release(run->paragraph.cell);
+	run->paragraph = style;
+}
+
+// 末尾空段落的样式。
+static void set_last(AttributedText *text, const ParagraphStyle *style) {
+	if (style) text_table_cell_retain(style->cell);
+	if (text->has_last) text_table_cell_release(text->last.cell);
+	text->has_last = style != NULL;
+	if (style) text->last = *style;
+}
+
 static bool insert_run(AttributedText *text, int index, TextStyleRun run) {
 	if (text->run_count == text->run_capacity) {
 		int capacity = text->run_capacity ? text->run_capacity * 2 : 8;
@@ -49,14 +68,25 @@ static bool insert_run(AttributedText *text, int index, TextStyleRun run) {
 	SDL_memmove(text->runs + index + 1, text->runs + index, (size_t)(text->run_count - index) * sizeof run);
 	text->runs[index] = run;
 	text->run_count++;
+	text_table_cell_retain(run.paragraph.cell);
 	return true;
+}
+
+// offset 在哪一段，在末尾时为最后一段。没有内容时返回 -1。
+static int find_run(const AttributedText *text, size_t offset) {
+	int start = 0, end = text->run_count - 1;
+	while (start < end) {
+		const int middle = (start + end + 1) / 2;
+		if (text->runs[middle].start <= offset) start = middle;
+		else end = middle - 1;
+	}
+	return end < 0 ? -1 : start;
 }
 
 // 让 offset 成为一段的开头，返回这一段的编号，-1 表示内存不足。offset 在末尾时返回段数。
 static int split_at(AttributedText *text, size_t offset) {
 	if (offset >= text->length) return text->run_count;
-	int index = 0;
-	while (index + 1 < text->run_count && text->runs[index + 1].start <= offset) index++;
+	const int index = find_run(text, offset);
 	if (text->runs[index].start == offset) return index;
 	TextStyleRun run = text->runs[index];
 	run.start = offset;
@@ -76,7 +106,7 @@ static const char *store_link(AttributedText *text, const char *link) {
 }
 
 // MARK: ---Style---
-static void merge_style(TextStyle *target, const TextStyle *source) {
+void text_style_merge(TextStyle *target, const TextStyle *source) {
 	Uint32 attributes = source->attributes;
 	if (attributes & TEXT_SIZE) target->size = source->size;
 	if (attributes & TEXT_WEIGHT) target->weight = source->weight;
@@ -90,45 +120,144 @@ static void merge_style(TextStyle *target, const TextStyle *source) {
 	if (attributes & TEXT_LINE_COLOR) target->line_color = source->line_color;
 	if (attributes & TEXT_BASELINE_OFFSET) target->baseline_offset = source->baseline_offset;
 	if (attributes & TEXT_LINK) target->link = source->link;
+	if (attributes & TEXT_LANGUAGE) target->language = source->language;
 	target->attributes |= attributes;
 }
 
+static bool equals(SDL_Color a, SDL_Color b) {
+	return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+static bool string_equals(const char *a, const char *b) {
+	return a == b || (a && b && SDL_strcmp(a, b) == 0);
+}
+
+// 只比较设置了的属性。
+bool text_style_equals(const TextStyle *a, const TextStyle *b) {
+	const Uint32 set = a->attributes;
+	return set == b->attributes && (!(set & TEXT_SIZE) || a->size == b->size) && (!(set & TEXT_WEIGHT) || a->weight == b->weight) &&
+		(!(set & TEXT_ITALIC) || a->italic == b->italic) && (!(set & TEXT_MONOSPACED) || a->monospaced == b->monospaced) &&
+		(!(set & TEXT_TRACKING) || a->tracking == b->tracking) && (!(set & TEXT_COLOR) || equals(a->color, b->color)) &&
+		(!(set & TEXT_BACKGROUND) || equals(a->background, b->background)) && (!(set & TEXT_UNDERLINE) || a->underline == b->underline) &&
+		(!(set & TEXT_STRIKETHROUGH) || a->strikethrough == b->strikethrough) && (!(set & TEXT_LINE_COLOR) || equals(a->line_color, b->line_color)) &&
+		(!(set & TEXT_BASELINE_OFFSET) || a->baseline_offset == b->baseline_offset) && (!(set & TEXT_LINK) || string_equals(a->link, b->link)) &&
+		(!(set & TEXT_LANGUAGE) || string_equals(a->language, b->language));
+}
+
+bool paragraph_style_equals(const ParagraphStyle *a, const ParagraphStyle *b) {
+	for (int i = 0; i < a->tab_count && a->tab_count == b->tab_count; i++) {
+		if (a->tabs[i].location != b->tabs[i].location || a->tabs[i].alignment != b->tabs[i].alignment) return false;
+	}
+	return a->alignment == b->alignment && a->line_spacing == b->line_spacing && a->spacing == b->spacing && a->spacing_before == b->spacing_before &&
+		a->first_line_indent == b->first_line_indent && a->indent == b->indent && a->tail_indent == b->tail_indent &&
+		a->min_line_height == b->min_line_height && a->max_line_height == b->max_line_height && a->line_height_multiple == b->line_height_multiple &&
+		a->tab_count == b->tab_count && a->tab_interval == b->tab_interval && a->hyphenation_factor == b->hyphenation_factor &&
+		a->cell == b->cell && a->list_marker == b->list_marker && a->list_level == b->list_level && a->list_start == b->list_start;
+}
+
+// 与前一段的样式相同时合并，否则逐字输入时会越来越碎。
+static void join_at(AttributedText *text, int index) {
+	if (index <= 0 || index >= text->run_count) return;
+	const TextStyleRun *run = &text->runs[index], *previous = run - 1;
+	if (text_run_is_attachment(run) || text_run_is_attachment(previous) || !text_style_equals(&run->style, &previous->style) ||
+		!paragraph_style_equals(&run->paragraph, &previous->paragraph)) return;
+	text_table_cell_release(run->paragraph.cell);
+	SDL_memmove(text->runs + index, text->runs + index + 1, (size_t)(--text->run_count - index) * sizeof *text->runs);
+}
+
+static void join_range(AttributedText *text, int first, int last) {
+	for (int i = last; i >= first; i--) join_at(text, i);
+}
+
 static bool prepare_style(AttributedText *text, TextStyle *style) {
-	if (!(style->attributes & TEXT_LINK) || !style->link) return true;
-	style->link = store_link(text, style->link);
-	return style->link != NULL;
+	const bool has_link = style->attributes & TEXT_LINK && style->link, has_language = style->attributes & TEXT_LANGUAGE && style->language;
+	if (has_link) style->link = store_link(text, style->link);
+	if (has_language) style->language = store_link(text, style->language);
+	return (!has_link || style->link) && (!has_language || style->language);
 }
 
 // 把范围调整到完整的字符。
-static void get_bounds(const AttributedText *text, TextRange range, size_t *start, size_t *end) {
+static void get_bounds(const AttributedText *text, StringRange range, size_t *start, size_t *end) {
 	*start = SDL_min(range.start, text->length);
 	*end = range.length > text->length - *start ? text->length : *start + range.length;
 	while (*start && ((Uint8)text->string[*start] & 0xC0) == 0x80) --*start;
 	while (*end < text->length && ((Uint8)text->string[*end] & 0xC0) == 0x80) ++*end;
 }
 
-bool attributed_text_add(AttributedText *text, TextRange range, TextStyle style) {
+// 依次修改 range 中的每一段。
+static bool change_style(AttributedText *text, StringRange range, TextStyle style, bool replaces, Uint32 removed) {
 	size_t start, end;
 	get_bounds(text, range, &start, &end);
 	if (start >= end) return true;
 	int first = split_at(text, start), last = first < 0 ? -1 : split_at(text, end);
 	if (last < 0 || !prepare_style(text, &style)) return false;
-	for (int i = first; i < last; i++) merge_style(&text->runs[i].style, &style);
+	for (int i = first; i < last; i++) {
+		TextStyle *target = &text->runs[i].style;
+		if (replaces) *target = style;
+		else text_style_merge(target, &style);
+		target->attributes &= ~removed;
+	}
+	join_range(text, first, last);
 	mark_changed(text);
 	return true;
 }
 
-bool attributed_text_set_paragraph(AttributedText *text, TextRange range, ParagraphStyle style) {
+bool attributed_text_add(AttributedText *text, StringRange range, TextStyle style) {
+	return change_style(text, range, style, false, 0);
+}
+
+bool attributed_text_set_style(AttributedText *text, StringRange range, TextStyle style) {
+	return change_style(text, range, style, true, 0);
+}
+
+bool attributed_text_remove_attributes(AttributedText *text, StringRange range, Uint32 attributes) {
+	return change_style(text, range, (TextStyle){0}, false, attributes);
+}
+
+static bool ends_empty(const AttributedText *text) {
+	return !text->length || text->string[text->length - 1] == '\n';
+}
+
+bool attributed_text_set_paragraph(AttributedText *text, StringRange range, ParagraphStyle style) {
 	size_t start, end;
 	get_bounds(text, range, &start, &end);
+	if (ends_empty(text) && (start == text->length || range.length > text->length - start)) { // 包括末尾的空段落
+		set_last(text, &style);
+		mark_changed(text);
+		if (start == text->length) return true;
+	}
 	while (start && text->string[start - 1] != '\n') start--;
 	while (end < text->length && (end == 0 || text->string[end - 1] != '\n')) end++;
 	if (start >= end) return true;
 	int first = split_at(text, start), last = first < 0 ? -1 : split_at(text, end);
 	if (last < 0) return false;
-	for (int i = first; i < last; i++) text->runs[i].paragraph = style;
+	for (int i = first; i < last; i++) set_run_paragraph(&text->runs[i], style);
+	join_range(text, first, last);
 	mark_changed(text);
 	return true;
+}
+
+TextStyle attributed_text_get_style(const AttributedText *text, size_t offset, StringRange *effective) {
+	const int index = find_run(text, offset);
+	if (effective) *effective = (StringRange){0};
+	if (index < 0) return (TextStyle){0};
+	const size_t start = text->runs[index].start, end = index + 1 < text->run_count ? text->runs[index + 1].start : text->length;
+	if (effective) *effective = (StringRange){start, end - start};
+	return text->runs[index].style;
+}
+
+ParagraphStyle attributed_text_get_paragraph(const AttributedText *text, size_t offset) {
+	const bool after = offset >= text->length && ends_empty(text);
+	if (after && text->has_last) return text->last;
+	const int index = find_run(text, offset);
+	ParagraphStyle style = index < 0 ? (ParagraphStyle){0} : text->runs[index].paragraph;
+	if (after) style.cell = NULL; // 表格后面的一段
+	return style;
+}
+
+const TextAttachment *attributed_text_get_attachment(const AttributedText *text, size_t offset) {
+	const int index = offset < text->length ? find_run(text, offset) : -1;
+	return index >= 0 && text_run_is_attachment(&text->runs[index]) ? &text->runs[index].attachment : NULL;
 }
 
 // MARK: ---Append---
@@ -137,33 +266,92 @@ static bool append_run(AttributedText *text, const char *string, size_t length, 
 	if (!prepare_style(text, &run.style)) return false;
 	run.start = text->length;
 	if (text->run_count) run.paragraph = text->runs[text->run_count - 1].paragraph;
+	if (ends_empty(text)) run.paragraph.cell = NULL;
 	// 先保证两者都有空间，失败时不会只添加一半。
 	if (!insert_run(text, text->run_count, run)) return false;
 	if (!append_bytes(text, string, length)) {
-		text->run_count--;
+		text_table_cell_release(text->runs[--text->run_count].paragraph.cell);
 		return false;
 	}
 	mark_changed(text);
 	return true;
 }
 
-TextRange attributed_text_append(AttributedText *text, const char *string, TextStyle style) {
+StringRange attributed_text_append(AttributedText *text, const char *string, TextStyle style) {
 	size_t start = text->length;
 	bool ok = append_run(text, string, SDL_strlen(string), (TextStyleRun){.style = style});
-	return (TextRange){start, ok ? text->length - start : 0};
+	return (StringRange){start, ok ? text->length - start : 0};
 }
 
-TextRange attributed_text_find(const AttributedText *text, const char *string) {
+StringRange attributed_text_find(const AttributedText *text, const char *string) {
 	const char *found = *string ? SDL_strstr(text->string, string) : NULL;
-	return found ? (TextRange){(size_t)(found - text->string), SDL_strlen(string)} : (TextRange){0};
+	return found ? (StringRange){(size_t)(found - text->string), SDL_strlen(string)} : (StringRange){0};
+}
+
+// MARK: ---Table---
+void attributed_text_set_cell(AttributedText *text, const TextTableCell *cell) {
+	for (int i = 0; i < text->run_count; i++) {
+		ParagraphStyle style = text->runs[i].paragraph;
+		style.cell = cell;
+		set_run_paragraph(&text->runs[i], style);
+	}
+	if (text->has_last) {
+		ParagraphStyle style = text->last;
+		style.cell = cell;
+		set_last(text, &style);
+	}
+	join_range(text, 1, text->run_count - 1);
+	mark_changed(text);
+}
+
+bool attributed_text_separate_tables(AttributedText *text) {
+	const TextTable *table = NULL;
+	const TextTableCell *cell = NULL; // 原来的，正在替换的几段还持有它
+	TextTable *new_table = NULL;
+	TextTableCell *new_cell = NULL;
+	bool ok = true;
+	for (int i = 0; ok && i < text->run_count; i++) {
+		TextStyleRun *run = &text->runs[i];
+		if (!run->paragraph.cell) continue;
+		if (run->paragraph.cell->table != table) {
+			text_table_release(new_table);
+			text_table_release((TextTable *)table);
+			table = text_table_retain(run->paragraph.cell->table);
+			new_table = text_table_create(text_table_get_column_count(table));
+			ok = new_table != NULL;
+			for (int k = 0; ok && k < text_table_get_column_count(table); k++) {
+				bool is_fraction;
+				const float width = text_table_get_column_width(table, k, &is_fraction);
+				text_table_set_column_width(new_table, k, width, is_fraction);
+			}
+			if (ok) text_table_set_collapses_borders(new_table, text_table_collapses_borders(table));
+		}
+		if (ok && run->paragraph.cell != cell) {
+			text_table_cell_release(new_cell);
+			text_table_cell_release(cell);
+			cell = text_table_cell_retain(run->paragraph.cell);
+			new_cell = text_table_cell_create(new_table, cell->row, cell->column, cell->row_span, cell->column_span, cell->style);
+			ok = new_cell != NULL;
+		}
+		if (!ok) break;
+		ParagraphStyle style = run->paragraph;
+		style.cell = new_cell;
+		set_run_paragraph(run, style);
+	}
+	text_table_cell_release(new_cell);
+	text_table_cell_release(cell);
+	text_table_release(new_table);
+	text_table_release((TextTable *)table);
+	mark_changed(text);
+	return ok;
 }
 
 // MARK: ---Attachment---
-TextRange attributed_text_find_view(const AttributedText *text, const View *view) {
+StringRange attributed_text_find_view(const AttributedText *text, const View *view) {
 	for (int i = 0; view && i < text->run_count; i++) {
-		if (text->runs[i].attachment.view == view) return (TextRange){text->runs[i].start, sizeof ATTACHMENT_CHARACTER - 1};
+		if (text->runs[i].attachment.view == view) return (StringRange){text->runs[i].start, sizeof ATTACHMENT_CHARACTER - 1};
 	}
-	return (TextRange){0};
+	return (StringRange){0};
 }
 
 // 检查附件，填写图片的大小。
@@ -180,50 +368,117 @@ static bool prepare_attachment(const AttributedText *text, TextAttachment *attac
 	return true;
 }
 
-TextRange attributed_text_append_attachment(AttributedText *text, TextAttachment attachment, TextStyle style) {
+StringRange attributed_text_append_attachment(AttributedText *text, TextAttachment attachment, TextStyle style) {
 	size_t start = text->length;
 	if (!prepare_attachment(text, &attachment) || !append_run(text, ATTACHMENT_CHARACTER, sizeof ATTACHMENT_CHARACTER - 1,
-			(TextStyleRun){.style = style, .attachment = attachment})) return (TextRange){start, 0};
+			(TextStyleRun){.style = style, .attachment = attachment})) return (StringRange){start, 0};
 	if (attachment.image) attachment.image->refcount++;
-	return (TextRange){start, text->length - start};
+	return (StringRange){start, text->length - start};
 }
 
-// 删除 [start, end)，attachment 不为 NULL 时在原处放一个附件。
-static bool replace_range(AttributedText *text, size_t start, size_t end, const TextAttachment *attachment) {
-	size_t added = attachment ? sizeof ATTACHMENT_CHARACTER - 1 : 0, removed = end - start;
-	int first = split_at(text, start), last = first < 0 ? -1 : split_at(text, end);
-	if (last < 0 || !reserve_bytes(text, added)) return false;
-	if (attachment) {
-		TextStyleRun run = text->runs[first];
-		run.attachment = *attachment;
-		if (!insert_run(text, first, run)) return false;
-		if (attachment->image) attachment->image->refcount++;
-		first++;
-		last++;
+// 把 [start, end) 换成 string，runs 依次为它的样式，start 从 string 的开头算起。失败时没有改变。
+static bool replace_range(AttributedText *text, size_t start, size_t end, const char *string, size_t length, const TextStyleRun *runs, int count) {
+	TextStyleRun *added = count ? SDL_malloc((size_t)count * sizeof *added) : NULL;
+	bool ok = !count || added;
+	for (int i = 0; ok && i < count; i++) {
+		added[i] = runs[i];
+		ok = prepare_style(text, &added[i].style);
 	}
-	for (int i = first; i < last; i++) SDL_DestroySurface(text->runs[i].attachment.image);
-	SDL_memmove(text->runs + first, text->runs + last, (size_t)(text->run_count - last) * sizeof *text->runs);
-	text->run_count -= last - first;
-	for (int i = first; i < text->run_count; i++) text->runs[i].start = text->runs[i].start - removed + added;
-	SDL_memmove(text->string + start + added, text->string + end, text->length - end + 1);
-	SDL_memcpy(text->string + start, ATTACHMENT_CHARACTER, added);
-	text->length = text->length - removed + added;
+	const int first = ok ? split_at(text, start) : -1;
+	int last = first < 0 ? -1 : split_at(text, end);
+	if (last >= 0 && text->run_capacity < text->run_count + count) { // 先保证有空间
+		const int capacity = SDL_max(text->run_count + count, text->run_capacity * 2);
+		TextStyleRun *grown = SDL_realloc(text->runs, (size_t)capacity * sizeof *grown);
+		if (grown) {
+			text->runs = grown;
+			text->run_capacity = capacity;
+		} else {
+			last = -1;
+		}
+	}
+	if (last < 0 || !reserve_bytes(text, length)) {
+		SDL_free(added);
+		return false;
+	}
+	if (end == text->length) set_last(text, NULL);
+	for (int i = 0; i < count; i++) text_table_cell_retain(added[i].paragraph.cell);
+	for (int i = first; i < last; i++) {
+		SDL_DestroySurface(text->runs[i].attachment.image);
+		text_table_cell_release(text->runs[i].paragraph.cell);
+	}
+	SDL_memmove(text->runs + first + count, text->runs + last, (size_t)(text->run_count - last) * sizeof *text->runs);
+	text->run_count += count - (last - first);
+	for (int i = 0; i < count; i++) {
+		if (added[i].attachment.image) added[i].attachment.image->refcount++;
+		added[i].start += start;
+		text->runs[first + i] = added[i];
+	}
+	SDL_free(added);
+	for (int i = first + count; i < text->run_count; i++) text->runs[i].start = text->runs[i].start - (end - start) + length;
+	SDL_memmove(text->string + start + length, text->string + end, text->length - end + 1);
+	if (length) SDL_memcpy(text->string + start, string, length);
+	for (size_t i = start; i < start + length; i++) { // 中间不能有结束符，否则后面的文字无法读取
+		if (!text->string[i]) text->string[i] = ' ';
+	}
+	text->length = text->length - (end - start) + length;
+	join_range(text, first, first + count);
 	mark_changed(text);
 	return true;
 }
 
-TextRange attributed_text_replace_with_attachment(AttributedText *text, TextRange range, TextAttachment attachment) {
+bool attributed_text_replace(AttributedText *text, StringRange range, const AttributedText *replacement) {
 	size_t start, end;
 	get_bounds(text, range, &start, &end);
-	if (start >= end || !prepare_attachment(text, &attachment) || !replace_range(text, start, end, &attachment))
-		return (TextRange){start, 0};
-	return (TextRange){start, sizeof ATTACHMENT_CHARACTER - 1};
+	return replacement ? replace_range(text, start, end, replacement->string, replacement->length, replacement->runs, replacement->run_count)
+		: replace_range(text, start, end, NULL, 0, NULL, 0);
 }
 
-bool attributed_text_remove(AttributedText *text, TextRange range) {
+// 段落样式取同一段中的字，开头的换行符属于上一段。
+static ParagraphStyle get_nearby_paragraph(const AttributedText *text, size_t offset) {
+	const bool first = !offset || text->string[offset - 1] == '\n';
+	return attributed_text_get_paragraph(text, first ? offset : offset - 1);
+}
+
+bool attributed_text_replace_string(AttributedText *text, StringRange range, const char *string, size_t length, TextStyle style) {
 	size_t start, end;
 	get_bounds(text, range, &start, &end);
-	return start >= end || replace_range(text, start, end, NULL);
+	const TextStyleRun run = {.style = style, .paragraph = get_nearby_paragraph(text, start)};
+	return replace_range(text, start, end, string, length, &run, length > 0);
+}
+
+AttributedText *attributed_text_copy(const AttributedText *text, StringRange range) {
+	size_t start, end;
+	AttributedText *copy = attributed_text_create(NULL);
+	get_bounds(text, range, &start, &end);
+	if (!copy || start >= end) return copy;
+	const int first = find_run(text, start), last = find_run(text, end - 1);
+	TextStyleRun *runs = SDL_malloc((size_t)(last - first + 1) * sizeof *runs);
+	for (int i = first; runs && i <= last; i++) {
+		runs[i - first] = text->runs[i];
+		runs[i - first].start = SDL_max(text->runs[i].start, start) - start;
+	}
+	const bool ok = runs && replace_range(copy, 0, 0, text->string + start, end - start, runs, last - first + 1);
+	SDL_free(runs);
+	if (ok) return copy;
+	attributed_text_destroy(copy);
+	return NULL;
+}
+
+StringRange attributed_text_replace_with_attachment(AttributedText *text, StringRange range, TextAttachment attachment) {
+	size_t start, end;
+	get_bounds(text, range, &start, &end);
+	if (start >= end || !prepare_attachment(text, &attachment)) return (StringRange){start, 0};
+	TextStyleRun run = text->runs[find_run(text, start)];
+	run.start = 0;
+	run.attachment = attachment;
+	const size_t length = sizeof ATTACHMENT_CHARACTER - 1;
+	return (StringRange){start, replace_range(text, start, end, ATTACHMENT_CHARACTER, length, &run, 1) ? length : 0};
+}
+
+bool attributed_text_remove(AttributedText *text, StringRange range) {
+	size_t start, end;
+	get_bounds(text, range, &start, &end);
+	return start >= end || replace_range(text, start, end, NULL, 0, NULL, 0);
 }
 
 // MARK: ---Markdown---
@@ -266,7 +521,7 @@ static bool parse_markdown(AttributedText *text, const char *p, const char *end,
 				if (!FLUSH()) return false;
 				char *link = SDL_strndup(close + 2, (size_t)(last - close - 2));
 				TextStyle inner = style;
-				if (link) merge_style(&inner, &(TextStyle){.attributes = TEXT_LINK, .link = store_link(text, link)});
+				if (link) text_style_merge(&inner, &(TextStyle){.attributes = TEXT_LINK, .link = store_link(text, link)});
 				SDL_free(link);
 				if (!link || !inner.link || !parse_markdown(text, p + 1, close, inner)) return false;
 				p = plain = last + 1;
@@ -284,7 +539,7 @@ static bool parse_markdown(AttributedText *text, const char *p, const char *end,
 			if (*marker == '_' && ((p > begin && is_word(p[-1])) || (close + length < end && is_word(close[length])))) continue;
 			if (!FLUSH()) return false;
 			TextStyle inner = style;
-			merge_style(&inner, &(TextStyle){
+			text_style_merge(&inner, &(TextStyle){
 				.attributes = markers[i].attributes, .weight = FONT_WEIGHT_BOLD, .italic = true,
 				.strikethrough = TEXT_LINE_SINGLE, .monospaced = true
 			});
@@ -313,7 +568,11 @@ void attributed_text_destroy(AttributedText *text) {
 		text->references--;
 		return;
 	}
-	for (int i = 0; i < text->run_count; i++) SDL_DestroySurface(text->runs[i].attachment.image);
+	for (int i = 0; i < text->run_count; i++) {
+		SDL_DestroySurface(text->runs[i].attachment.image);
+		text_table_cell_release(text->runs[i].paragraph.cell);
+	}
+	set_last(text, NULL);
 	for (int i = 0; i < text->link_count; i++) SDL_free(text->links[i]);
 	SDL_free(text->links);
 	SDL_free(text->runs);
@@ -343,6 +602,10 @@ AttributedText *attributed_text_create_markdown(const char *markdown) {
 	if (!text || !markdown || parse_markdown(text, markdown, markdown + SDL_strlen(markdown), (TextStyle){0})) return text;
 	attributed_text_destroy(text);
 	return NULL;
+}
+
+size_t attributed_text_get_length(const AttributedText *text) {
+	return text->length;
 }
 
 const char *attributed_text_get_string(const AttributedText *text) {

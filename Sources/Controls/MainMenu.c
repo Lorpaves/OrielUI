@@ -145,6 +145,12 @@ Menu *menu_create_edit_menu(void) {
 	menu_add_command(menu, translate("Cut", "剪切"), COMMAND_CUT, SDLK_X);
 	menu_add_command(menu, translate("Copy", "拷贝"), COMMAND_COPY, SDLK_C);
 	menu_add_command(menu, translate("Paste", "粘贴"), COMMAND_PASTE, SDLK_V);
+	MenuItem *plain = menu_add_command(menu, translate("Paste and Match Style", "粘贴并匹配样式"), COMMAND_PASTE_AND_MATCH_STYLE, 'V');
+#ifdef SDL_PLATFORM_APPLE
+	if (plain) plain->key_equivalent_modifiers |= SDL_KMOD_ALT;
+#else
+	(void)plain;
+#endif
 	menu_add_command(menu, translate("Delete", "删除"), COMMAND_DELETE, 0);
 	menu_add_command(menu, translate("Select All", "全选"), COMMAND_SELECT_ALL, SDLK_A);
 	return menu;

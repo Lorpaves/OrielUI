@@ -232,7 +232,7 @@ static void click(AttributedLabel *label, size_t id) {
 		TextAttachment attachment = runs[i].attachment; // 里面可能会修改文字
 		if (attachment.on_click) {
 			size_t end = i + 1 < count ? runs[i + 1].start : SDL_strlen(get_string(label));
-			attachment.on_click(label, &attachment, (TextRange){runs[i].start, end - runs[i].start});
+			attachment.on_click(label, &attachment, (StringRange){runs[i].start, end - runs[i].start});
 		} else if (text_style_is_link(&runs[i].style)) {
 			if (label->on_link) label->on_link(label, runs[i].style.link);
 			else SDL_OpenURL(runs[i].style.link);

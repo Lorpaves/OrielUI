@@ -49,9 +49,15 @@ typedef struct FontManager {
 	struct { Uint32 codepoint; FontWeight weight; int extra; } found[256];
 } FontManager;
 
-extern FontManager *font_manager;
+#if defined(_MSC_VER) && !defined(__clang__)
+#define FONT_THREAD_LOCAL __declspec(thread)
+#else
+#define FONT_THREAD_LOCAL _Thread_local
+#endif
+extern FONT_THREAD_LOCAL FontManager *font_manager; // 每条线程各有一份，字体不能跨线程使用
 bool font_manager_init(void);
-void font_manager_deinit(void);
+void font_manager_deinit(void); // 在主线程调用，同时结束后台排版
+void font_manager_deinit_thread(void); // 只释放这条线程的
 
 // 返回指定字号和粗细的系统界面字体（macOS 为 SF 和苹方），自动带上中文和 emoji。由 FontManager 持有，失败时返回 NULL。
 TTF_Font *font_manager_get_font(float size, FontWeight weight);

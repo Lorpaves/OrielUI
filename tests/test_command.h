@@ -115,7 +115,7 @@ static bool edit_items_are(View *root, Menu *edit, const char *expected) {
 	return same;
 }
 
-// 依次为撤销、重做、剪切、拷贝、粘贴、删除、全选，期望的结果由 NSTextView 得到。
+// 依次为撤销、重做、剪切、拷贝、粘贴、粘贴并匹配样式、删除、全选，期望的结果由 NSTextView 得到。
 static void test_edit_menu(void) {
 	// 使用虚拟的视频驱动，不会改变系统剪贴板。
 	bool started = !SDL_WasInit(SDL_INIT_VIDEO);
@@ -142,16 +142,16 @@ static void test_edit_menu(void) {
 	menu_add_item(menu, "edit", NULL, 0)->submenu = edit;
 	menu_set_main_menu(menu);
 
-	assert(edit_items_are(&root, edit, "0000000")); // 没有正在使用的控件
+	assert(edit_items_are(&root, edit, "00000000")); // 没有正在使用的控件
 	view_become_first_responder(&field.base);
-	assert(edit_items_are(&root, edit, "0000001")); // 内容为空也可以全选
+	assert(edit_items_are(&root, edit, "00000001")); // 内容为空也可以全选
 	view_send_text(&root, "hello");
-	assert(edit_items_are(&root, edit, "1000001"));
+	assert(edit_items_are(&root, edit, "10000001"));
 	text_field_select(&field, 0, 3);
-	assert(edit_items_are(&root, edit, "1011011"));
+	assert(edit_items_are(&root, edit, "10110011"));
 	assert(view_send_command(&root, COMMAND_DELETE) && SDL_strcmp(field.text, "lo") == 0);
 	send_shortcut(&root, SDLK_Z, SDL_SCANCODE_Z, TEST_COMMAND, false);
-	assert(SDL_strcmp(field.text, "hello") == 0 && edit_items_are(&root, edit, "1111011"));
+	assert(SDL_strcmp(field.text, "hello") == 0 && edit_items_are(&root, edit, "11110011"));
 #ifndef SDL_PLATFORM_WINDOWS
 	send_shortcut(&root, SDLK_Z, SDL_SCANCODE_Z, TEST_COMMAND | SDL_KMOD_LSHIFT, false);
 	assert(SDL_strcmp(field.text, "lo") == 0);
@@ -159,16 +159,16 @@ static void test_edit_menu(void) {
 	if (started) {
 		send_shortcut(&root, SDLK_A, SDL_SCANCODE_A, TEST_COMMAND, false);
 		assert(view_send_command(&root, COMMAND_CUT) && !*field.text);
-		assert(edit_items_are(&root, edit, "1000101"));
+		assert(edit_items_are(&root, edit, "10001101"));
 		send_shortcut(&root, SDLK_V, SDL_SCANCODE_V, TEST_COMMAND, false);
 		assert(*field.text && SDL_strstr("hello", field.text));
 	}
 
 	// 表格只有允许多选时才能全选。
 	view_become_first_responder(&table.base);
-	assert(edit_items_are(&root, edit, "0000000"));
+	assert(edit_items_are(&root, edit, "00000000"));
 	table.allows_multiple_selection = true;
-	assert(edit_items_are(&root, edit, "0000001"));
+	assert(edit_items_are(&root, edit, "00000001"));
 	send_shortcut(&root, SDLK_A, SDL_SCANCODE_A, TEST_COMMAND, false);
 	assert(table_view_get_selected_count(&table) == 5);
 

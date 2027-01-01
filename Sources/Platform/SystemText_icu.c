@@ -1,11 +1,12 @@
 // Linux 和 Windows 上用 ICU 分词，它包含中文、日文、泰文等的词典。
 // Windows 10 1703 起自带，Linux 桌面基本都已安装。运行时才加载，没有时只是不能按词典分词，不影响运行。
 #include "SystemText.h"
+#include "Hyphenation.h"
 
 // 与 ICU 的 ubrk.h 和 utext.h 相同，只声明用到的部分。
 typedef struct UBreakIterator UBreakIterator;
 typedef struct UText UText;
-enum { UBRK_WORD = 1, UBRK_LINE = 2, UBRK_DONE = -1, UBRK_WORD_NONE_LIMIT = 100 };
+enum { UBRK_WORD = 1, UBRK_LINE = 2, UBRK_SENTENCE = 3, UBRK_DONE = -1, UBRK_WORD_NONE_LIMIT = 100 };
 
 static struct {
 	bool tried;
@@ -18,7 +19,7 @@ static struct {
 	UText *(*open_utf8)(UText *text, const char *string, Sint64 length, int *status);
 	UText *(*close_text)(UText *text);
 	void (*cleanup)(void); // 释放 ICU 的全局缓存
-	UBreakIterator *iterators[2]; // 依次为按行、按词，创建较慢，重复使用
+	UBreakIterator *iterators[3]; // 依次为按行、按词、按句，创建较慢，重复使用
 } icu;
 
 // Linux 上的函数名带有版本号，如 ubrk_open_76。
@@ -60,8 +61,15 @@ static bool open_library(void) {
 	return false;
 }
 
+static SDL_SpinLock lock; // 后台排版时，两条线程会同时使用
+
+size_t system_text_find_hyphen(const char *word, size_t length, size_t before, const char *language) {
+	return hyphenation_find(word, length, before, language);
+}
+
 void system_text_quit_icu(void) {
-	for (int i = 0; i < 2; i++) {
+	hyphenation_quit();
+	for (size_t i = 0; i < SDL_arraysize(icu.iterators); i++) {
 		if (icu.iterators[i]) icu.close(icu.iterators[i]);
 	}
 	if (icu.library) {
@@ -71,12 +79,12 @@ void system_text_quit_icu(void) {
 	SDL_zero(icu);
 }
 
-bool system_text_find_words(const char *text, size_t length, TextBoundary boundary,
+static bool find_words(const char *text, size_t length, TextBoundary boundary,
 	void (*found)(void *context, size_t start, size_t end), void *context) {
 	if (!open_library()) return false;
 	int status = 0; // 大于 0 表示出错
 	UBreakIterator **iterator = &icu.iterators[boundary];
-	if (!*iterator) *iterator = icu.open(boundary == TEXT_BOUNDARY_WORD ? UBRK_WORD : UBRK_LINE, "", NULL, 0, &status);
+	if (!*iterator) *iterator = icu.open(boundary == TEXT_BOUNDARY_WORD ? UBRK_WORD : boundary == TEXT_BOUNDARY_SENTENCE ? UBRK_SENTENCE : UBRK_LINE, "", NULL, 0, &status);
 	if (status > 0 || !*iterator) {
 		*iterator = NULL;
 		return false;
@@ -93,4 +101,12 @@ bool system_text_find_words(const char *text, size_t length, TextBoundary bounda
 	}
 	if (source) icu.close_text(source);
 	return status <= 0;
+}
+
+bool system_text_find_words(const char *text, size_t length, TextBoundary boundary,
+	void (*found)(void *context, size_t start, size_t end), void *context) {
+	SDL_LockSpinlock(&lock);
+	const bool ok = find_words(text, length, boundary, found, context);
+	SDL_UnlockSpinlock(&lock);
+	return ok;
 }

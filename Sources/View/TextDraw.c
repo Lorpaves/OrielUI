@@ -47,6 +47,9 @@ typedef struct LinePlacement {
 	float scale;
 	SDL_FColor color;
 	const TextGradient *gradient; // 不为 NULL 时代替 color 的颜色
+	const TextBlock *block;
+	const ViewDrawContext *ctx;
+	size_t text_start; // 这段文字从哪里开始，用于 get_color
 	SDL_Rect clip;
 	Uint32 mask;
 } LinePlacement;
@@ -199,6 +202,12 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 				: fit_glyph(line->offset + glyph_x, glyph_width, line->width, line->natural_width);
 			if (line->blend) {
 				color.a = line->color.a * (glyph->glyph_font == line->blend->base ? line->blend->base_share : line->blend->fallback_share);
+			}
+			SDL_Color own;
+			if (line->block->get_color && seq->image_type == TTF_IMAGE_ALPHA) {
+				const bool colored = line->block->get_color(line->block->context, line->text_start + (size_t)glyph->text_offset, &own);
+				color = colored ? view_resolve_color(line->ctx, own) : line->color;
+				if (colored) color.a *= line->ctx->opacity;
 			}
 			int ascent = line->emoji_ascent ? line->emoji_ascent : (int)SDL_lroundf((float)TTF_GetFontAscent(glyph->glyph_font) * k);
 			origin = (SDL_FPoint){(float)x, (float)y};
@@ -511,9 +520,17 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 	LinePlacement placement = {
 		.left = changing ? left : SDL_roundf(left),
 		.width = line_width, .natural_width = pixel_width, .scale = scale, .clip = inner.clip, .mask = ctx->mask,
-		.line = changing ? &blend : NULL
+		.line = changing ? &blend : NULL, .block = block, .ctx = ctx
 	};
 	for (int i = 0; i < run_count; i++) {
+		TextRunStyle linked;
+		const size_t offset = (size_t)(runs[i].text - text_layout_get_text(block->layout));
+		if (block->style_link && text_style_is_link(&runs[i].style->run.style)) {
+			linked = *runs[i].style;
+			block->style_link(block->context, offset, &linked.run.style);
+			runs[i].style = &linked;
+		}
+		placement.text_start = offset;
 		const TextRunStyle *run_style = runs[i].style;
 		const TextStyle *style = &run_style->run.style;
 		const TextAttachment *attachment = &run_style->run.attachment;

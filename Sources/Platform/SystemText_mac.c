@@ -124,7 +124,7 @@ bool system_text_find_words(const char *text, size_t length, TextBoundary bounda
 	CFStringRef string = CFStringCreateWithBytes(NULL, (const UInt8 *)text, (CFIndex)length, kCFStringEncodingUTF8, false);
 	if (!string) return false;
 	CFStringTokenizerRef tokenizer = CFStringTokenizerCreate(NULL, string, CFRangeMake(0, CFStringGetLength(string)),
-		boundary == TEXT_BOUNDARY_WORD ? kCFStringTokenizerUnitWordBoundary : kCFStringTokenizerUnitLineBreak, NULL);
+		boundary == TEXT_BOUNDARY_WORD ? kCFStringTokenizerUnitWordBoundary : boundary == TEXT_BOUNDARY_SENTENCE ? kCFStringTokenizerUnitSentence : kCFStringTokenizerUnitLineBreak, NULL);
 	const char *p = text;
 	CFIndex position = 0; // p 对应的 UTF-16 位置
 	CFStringTokenizerTokenType type;
@@ -142,4 +142,48 @@ bool system_text_find_words(const char *text, size_t length, TextBoundary bounda
 	if (tokenizer) CFRelease(tokenizer);
 	CFRelease(string);
 	return true;
+}
+
+size_t system_text_find_hyphen(const char *word, size_t length, size_t before, const char *language) {
+	CFStringRef string = CFStringCreateWithBytes(NULL, (const UInt8 *)word, (CFIndex)length, kCFStringEncodingUTF8, false), name = NULL;
+	if (language) {
+		name = CFStringCreateWithCString(NULL, language, kCFStringEncodingUTF8);
+	} else {
+		CFArrayRef languages = CFLocaleCopyPreferredLanguages();
+		if (languages && CFArrayGetCount(languages)) name = CFRetain(CFArrayGetValueAtIndex(languages, 0));
+		if (languages) CFRelease(languages);
+	}
+	CFLocaleRef locale = name ? CFLocaleCreate(NULL, name) : NULL;
+	size_t result = 0;
+	if (string && locale && CFStringIsHyphenationAvailableForLocale(locale)) {
+		const char *p = word;
+		size_t left = SDL_min(before, length);
+		CFIndex limit = 0;
+		while (left) limit += SDL_StepUTF8(&p, &left) > 0xFFFF ? 2 : 1;
+		CFIndex found = CFStringGetHyphenationLocationBeforeIndex(string, limit, CFRangeMake(0, CFStringGetLength(string)), 0, locale, NULL);
+		p = word;
+		left = length;
+		while (found != kCFNotFound && found > 0 && left) found -= SDL_StepUTF8(&p, &left) > 0xFFFF ? 2 : 1;
+		if (p > word) result = (size_t)(p - word);
+	}
+	if (locale) CFRelease(locale);
+	if (name) CFRelease(name);
+	if (string) CFRelease(string);
+	return result;
+}
+
+char *system_text_decode(const char *bytes, size_t length, int codepage) {
+	CFStringEncoding encoding = codepage == 10000 ? kCFStringEncodingMacRoman : codepage == 65001 ? kCFStringEncodingUTF8 : CFStringConvertWindowsCodepageToEncoding((UInt32)codepage);
+	CFStringRef string = encoding == kCFStringEncodingInvalidId ? NULL : CFStringCreateWithBytes(NULL, (const UInt8 *)bytes, (CFIndex)length, encoding, false);
+	char *text = NULL;
+	if (string) {
+		CFIndex size = CFStringGetMaximumSizeForEncoding(CFStringGetLength(string), kCFStringEncodingUTF8) + 1;
+		text = SDL_malloc((size_t)size);
+		if (text && !CFStringGetCString(string, text, size, kCFStringEncodingUTF8)) {
+			SDL_free(text);
+			text = NULL;
+		}
+		CFRelease(string);
+	}
+	return text;
 }

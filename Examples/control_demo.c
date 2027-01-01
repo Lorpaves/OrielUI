@@ -1123,6 +1123,150 @@ static void create_text_views(View *panel) {
 	text_view_set_editable(log, false);
 }
 
+// MARK: ---富文本---
+typedef struct StyleAction {
+	char *title;
+	TextStyle style;       // 已经都有时去掉
+	TextListMarker marker; // 不为 TEXT_LIST_NONE 时切换列表
+} StyleAction;
+
+static const StyleAction style_actions[] = {
+	{"粗体", {TEXT_WEIGHT, .weight = FONT_WEIGHT_BOLD}, TEXT_LIST_NONE}, {"大字", {TEXT_SIZE, .size = 20}, TEXT_LIST_NONE},
+	{"红色", {TEXT_COLOR, .color = {255, 59, 48, 255}}, TEXT_LIST_NONE}, {"列表", {0}, TEXT_LIST_DISC}, {"编号", {0}, TEXT_LIST_DECIMAL}
+};
+
+static void SDLCALL perform_style(Button *button, void *context) {
+	TextView *view = context;
+	const StyleAction *action = NULL;
+	for (size_t i = 0; i < SDL_arraysize(style_actions); i++) {
+		if (SDL_strcmp(label_get_text(&button->label), style_actions[i].title) == 0) action = &style_actions[i];
+	}
+	if (!action) return;
+	if (action->marker) text_view_set_list(view, text_view_get_paragraph_style(view).list_marker == action->marker ? TEXT_LIST_NONE : action->marker);
+	else if (text_view_has_style(view, action->style)) text_view_remove_attributes(view, action->style.attributes);
+	else text_view_add_style(view, action->style);
+	view_become_first_responder(text_view_as_view(view));
+}
+
+static void SDLCALL note_link(TextView *view, const char *link) {
+	(void)view;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "点击了链接 %s", link);
+	update_info();
+}
+
+static AttributedText *create_article(void) {
+	AttributedText *text = attributed_text_create_markdown("富文本\n可以有 **粗体**、*italic*、~~删除线~~、`code` 和 [链接](https://example.com)，还可以放图片 ");
+	attributed_text_add(text, attributed_text_find(text, "富文本"), (TextStyle){TEXT_SIZE | TEXT_WEIGHT, .size = 20, .weight = FONT_WEIGHT_BOLD});
+	SDL_Surface *image = SDL_CreateSurface(40, 24, SDL_PIXELFORMAT_RGBA32);
+	if (image) {
+		SDL_FillSurfaceRect(image, NULL, SDL_MapSurfaceRGBA(image, 52, 199, 89, 255));
+		attributed_text_append_attachment(text, (TextAttachment){.image = image, .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
+		SDL_DestroySurface(image);
+	}
+	attributed_text_append(text, " 和开关 ", (TextStyle){0});
+	Switch *control = switch_create();
+	attributed_text_append_attachment(text, (TextAttachment){.view = switch_as_view(control), .alignment = TEXT_ATTACHMENT_CENTER}, (TextStyle){0});
+	attributed_text_append(text, "。\n", (TextStyle){0});
+	const StringRange list = attributed_text_append(text, "第一项\n第二项，回车得到新的一项\n在开头按 Tab 深一级", (TextStyle){0});
+	attributed_text_set_paragraph(text, list, (ParagraphStyle){.list_marker = TEXT_LIST_DECIMAL});
+	return text;
+}
+
+// 只改变颜色，不影响排版，也不属于内容，修改之后这一段会再次调用。
+static void SDLCALL highlight_code(TextLayoutManager *manager, const TextLayoutFragment *fragment) {
+	static const char *const keywords[] = {"int", "for", "return", "const"};
+	const size_t start = fragment->range.start, length = fragment->range.length;
+	const char *line = text_content_storage_get_string(text_layout_manager_get_storage(manager)) + start;
+	for (size_t at = 0; at < length;) {
+		const TextWord word = text_find_word(line, length, at, false);
+		if (!word.found) break;
+		for (size_t i = 0; i < SDL_arraysize(keywords); i++) {
+			const bool matches = SDL_strlen(keywords[i]) == word.end - word.start && SDL_strncmp(keywords[i], line + word.start, word.end - word.start) == 0;
+			if (matches) text_layout_manager_add_rendering(manager, (StringRange){start + word.start, word.end - word.start}, (TextStyle){TEXT_COLOR, .color = {191, 90, 242, 255}});
+		}
+		at = word.end;
+	}
+	const char *comment = SDL_strnstr(line, "//", length);
+	if (comment) text_layout_manager_add_rendering(manager, (StringRange){start + (size_t)(comment - line), length - (size_t)(comment - line)}, (TextStyle){TEXT_COLOR, .color = COLOR_SECONDARY_LABEL});
+}
+
+// MARK: ---表格和断字---
+static void SDLCALL edit_table(Button *button, void *context) {
+	static const struct { const char *title; TextTableEdit edit; } edits[] = {
+		{"加一行", TEXT_TABLE_INSERT_ROW_BELOW}, {"加一列", TEXT_TABLE_INSERT_COLUMN_AFTER}, {"删行", TEXT_TABLE_REMOVE_ROWS}, {"合并", TEXT_TABLE_MERGE_CELLS}, {"拆分", TEXT_TABLE_SPLIT_CELL}
+	};
+	TextView *view = context;
+	const char *title = label_get_text(&button->label);
+	if (SDL_strcmp(title, "插入") == 0) text_view_insert_table(view, 2, 3);
+	for (size_t i = 0; i < SDL_arraysize(edits); i++) if (SDL_strcmp(title, edits[i].title) == 0) text_view_edit_table(view, edits[i].edit);
+	view_become_first_responder(text_view_as_view(view));
+}
+
+static AttributedText *create_table_article(void) {
+	static const char *const cells[] = {"功能", "说明", "状态", "表格", "每一格可以有**几段文字**、列表和图片，放不下时换行", "完成", "断字", "只对英文等有效", "完成"};
+	AttributedText *text = attributed_text_create("点一格，再用上面的按钮修改：\n");
+	TextTable *table = text_table_create(3);
+	text_table_set_column_width(table, 0, 0.2f, true);
+	text_table_set_column_width(table, 2, 0.2f, true);
+	for (int i = 0; i < 9; i++) {
+		TextTableCellStyle style = text_table_default_style();
+		style.alignment = TEXT_VERTICAL_MIDDLE;
+		if (i < 3) style.background = (SDL_Color){120, 120, 128, 50};
+		TextTableCell *cell = text_table_cell_create(table, i / 3, i % 3, 1, 1, style);
+		AttributedText *content = attributed_text_create_markdown(cells[i]);
+		if (i < 3) attributed_text_add(content, STRING_RANGE_ALL, (TextStyle){TEXT_WEIGHT, .weight = FONT_WEIGHT_BOLD});
+		attributed_text_append_cell(text, cell, content);
+		attributed_text_destroy(content);
+		text_table_cell_release(cell);
+	}
+	text_table_release(table);
+	attributed_text_append(text, "从网页、Word 或“备忘录”拷贝内容，粘贴到这里。", (TextStyle){0});
+	return text;
+}
+
+static void create_text_tables(View *panel) {
+	static const char *const titles[] = {"插入", "加一行", "加一列", "删行", "合并", "拆分"};
+	panel->spacing = 10;
+	View *rows[] = {add_stack(panel, AXIS_HORIZONTAL, 6), add_stack(panel, AXIS_HORIZONTAL, 6)};
+	TextView *editor = add_text_view(panel, NULL, 200);
+	AttributedText *article = create_table_article();
+	text_view_set_attributed_text(editor, article);
+	attributed_text_destroy(article);
+	editor->allows_editing_attributes = true;
+	editor->on_change = editor->on_selection_change = note_text;
+	editor->on_link = note_link;
+	for (size_t i = 0; i < SDL_arraysize(titles); i++) button_set_action(add_button(rows[i / 3], (char *)titles[i], -1, IMAGE_POSITION_LEADING), edit_table, editor, NULL);
+	TextView *english = add_text_view(panel, "", 92);
+	AttributedText *text = attributed_text_create("Internationalization specifications occasionally require extraordinarily comprehensive documentation, notwithstanding organizational responsibilities.");
+	attributed_text_add(text, STRING_RANGE_ALL, (TextStyle){TEXT_LANGUAGE, .language = "en"});
+	text_view_set_attributed_text(english, text);
+	attributed_text_destroy(text);
+	text_view_set_hyphenation_factor(english, 1);
+}
+
+static void create_rich_texts(View *panel) {
+	static const TextLayoutManagerDelegate delegate = {.validate_rendering = highlight_code};
+	panel->spacing = 10;
+	View *row = add_stack(panel, AXIS_HORIZONTAL, 6);
+	TextView *editor = add_text_view(panel, NULL, 230);
+	AttributedText *article = create_article();
+	text_view_set_attributed_text(editor, article);
+	view_layout(panel);
+	int count;
+	const TextStyleRun *runs = attributed_text_get_runs(article, &count);
+	for (int i = 0; i < count; i++) {
+		if (runs[i].attachment.view) view_release(runs[i].attachment.view); // 已经由输入框持有
+	}
+	attributed_text_destroy(article);
+	editor->allows_editing_attributes = true;
+	editor->on_change = editor->on_selection_change = note_text;
+	editor->on_link = note_link;
+	for (size_t i = 0; i < SDL_arraysize(style_actions); i++) button_set_action(add_button(row, style_actions[i].title, -1, IMAGE_POSITION_LEADING), perform_style, editor, NULL);
+	TextView *code = add_text_view(panel, "const int count = 10; // 一共几个\nfor (int i = 0; i < count; i++) {\n\tsum += values[i] * weights[i] + offsets[i];\n}\nreturn sum;", 92);
+	text_view_set_wraps_lines(code, false);
+	text_layout_manager_set_delegate(text_view_get_layout_manager(code), &delegate);
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -1170,7 +1314,11 @@ static const ControlPage pages[] = {
 	{"outline", "树形列表", "操作：点三角展开和收起，按住 Option 再点。选中一行后按左右方向键。",
 		"应看到：展开时下面的行平滑地让开。收起再展开，里面还是原来的样子。左方向键先收起，再到外层。", create_outlines, true},
 	{"text", "多行输入框", "操作：在第一个里打字，试试中文输入法。按上下键经过空行，双击选词再拖动，三击选一段，拖到边缘之外。载入五万行后滚动和输入。在第二个里打很多行，再按回车。",
-		"应看到：选中几行时底色铺满到右边。光标总是看得见。五万行滚动和输入都流畅。第二个的高度跟随内容，五行之后才滚动。最后一个可以选择，不能修改。", create_text_views, false}
+		"应看到：选中几行时底色铺满到右边。光标总是看得见。五万行滚动和输入都流畅。第二个的高度跟随内容，五行之后才滚动。最后一个可以选择，不能修改。", create_text_views, false},
+	{"richtext", "富文本", "操作：选中几个字，点上面的按钮，或者按 Command-B、I、U。在列表里回车、按 Tab。点链接和开关，把它们删掉再撤销。按住 Command 再选几处，按住 Option 拖动，然后打字。在下面的代码里打 return。",
+		"应看到：样式立即改变，可以撤销。列表自动编号，空的一项再回车时结束。几处同时输入。代码的关键字有颜色，不换行，可以横向滚动。", create_rich_texts, false},
+	{"texttable", "表格和断字", "操作：在表格中打字、按 Tab 和上下方向键，选中几格后删除，点上面的按钮，再撤销。从网页、Word、备忘录或 Excel 拷贝一段，粘贴进来，再拷贝到其他应用。",
+		"应看到：表格随内容变高，删除时格子保留。粘贴后样式、列表、表格和图片都在，按 Command-Option-Shift-V 时只有文字。下面的英文单词在行尾断开，带连字符。", create_text_tables, false}
 };
 
 static void SDLCALL toggle_slow(Button *button, void *context) {
@@ -1236,7 +1384,7 @@ static void SDLCALL note_closed(Window *window) {
 
 static Window *open_window(const char *name) {
 	static const WindowDelegate delegate = {.will_close = note_closed};
-	Window *window = window_create("组件", 880, 776, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
+	Window *window = window_create("组件", 880, 832, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
 	if (!window) return NULL;
 	window_set_delegate(window, &delegate, NULL, NULL);
 	window_set_content_min_size(window, 780, 660);

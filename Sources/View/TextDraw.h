@@ -17,6 +17,10 @@ typedef struct TextBlock {
 	float shown_size, shown_weight; // 动画途中显示的字号和粗细，由动画填写
 	// 每画完一段调用一次，rect 相对于视图的左上角。可以为 NULL。
 	void (*on_run)(void *context, const TextRun *run, SDL_FRect rect);
+	// offset 处的字单独使用的颜色，没有时返回 false。offset 为在 layout 的文字中的位置。可以为 NULL。
+	bool (*get_color)(void *context, size_t offset, SDL_Color *color);
+	// 修改链接的样子，只有颜色、背景和线有效。可以为 NULL。
+	void (*style_link)(void *context, size_t offset, TextStyle *style);
 	void *context;
 } TextBlock;
 

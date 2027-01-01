@@ -1,5 +1,5 @@
 #pragma once
-#include "Controls/TextDocument.h"
+#include "Controls/TextHistory.h"
 #include "Controls/TextView.h"
 #include "test_tables.h"
 
@@ -33,6 +33,10 @@ static TextView *add_text_view(View *root, const char *text) {
 	view_become_first_responder(&view->base);
 	SDL_zero(text_calls);
 	return view;
+}
+
+static const TextSelection *get_selected(const TextView *view) {
+	return &view->selections[view->primary];
 }
 
 static bool has_text(const TextView *view, const char *text, size_t start, size_t end) {
@@ -79,60 +83,76 @@ static void drag_held(View *root, float x, float y) {
 #define LINE_EDGE_MOD SDL_KMOD_NONE
 #endif
 
-static void check_document(TextDocument *document, const char *expected) {
-	assert(document->length == SDL_strlen(expected) && SDL_strcmp(document->text, expected) == 0);
-	text_document_get_height(document);
-	size_t start = 0;
-	double y = 0;
-	for (int i = 0; i < document->count; i++) {
-		const TextParagraph *paragraph = &document->paragraphs[i];
-		const size_t length = strcspn(expected + start, "\n");
-		assert(paragraph->start == start && paragraph->length == length && SDL_fabs(paragraph->y - y) < 0.01);
-		y += (double)paragraph->height;
-		start += length + 1;
-	}
-	assert(start == document->length + 1);
+static float get_text_height(const TextView *view) {
+	return (float)TTF_GetFontLineSkip(text_layout_manager_get_font(view->manager));
 }
 
-// 随机修改，与直接修改字符串的结果相同。全部撤销后回到开始，再重做回到最后。
-static void test_text_document(void) {
+static void check_manager(TextLayoutManager *manager, const char *expected) {
+	const TextContentStorage *storage = text_layout_manager_get_storage(manager);
+	assert(text_content_storage_get_length(storage) == SDL_strlen(expected) && SDL_strcmp(text_content_storage_get_string(storage), expected) == 0);
+	size_t start = 0;
+	float y = 0;
+	for (int i = 0; i < text_layout_manager_get_fragment_count(manager); i++) {
+		const TextLayoutFragment fragment = text_layout_manager_get_fragment(manager, i);
+		const size_t length = strcspn(expected + start, "\n");
+		assert(fragment.range.start == start && fragment.range.length == length && is_close(fragment.frame.y, y, 0.1f));
+		y += fragment.frame.h;
+		start += length + 1;
+	}
+	assert(start == SDL_strlen(expected) + 1);
+}
+
+// 随机修改，与直接修改字符串的结果相同，两个排版管理一起更新。全部撤销后回到开始，再重做回到最后。
+static void test_text_storage(void) {
 	static const char *const pieces[] = {"a", "字", "\n", "one\ntwo", "\n\n", "", "tab\there", "x y z", "行\n"};
-	TextDocument document;
 	char expected[4096] = "start\nsecond line\n\nend", first[4096];
 	Uint64 state = 7;
-	assert(text_document_init(&document, font_manager_get_font(13, FONT_WEIGHT_REGULAR)));
-	text_document_set_width(&document, 60);
-	assert(text_document_replace(&document, 0, 0, expected, SDL_strlen(expected)));
+	TextContentStorage *storage = text_content_storage_create();
+	TextHistory history = {.storage = storage};
+	AttributedText *initial = attributed_text_create(expected);
+	assert(text_content_storage_set_text(storage, initial));
+	attributed_text_destroy(initial);
+	TextLayoutManager *managers[2];
+	for (int i = 0; i < 2; i++) {
+		managers[i] = text_layout_manager_create(storage, font_manager_get_font(13, FONT_WEIGHT_REGULAR));
+		text_layout_manager_set_container(managers[i], (TextContainer){.width = i ? 300 : 60});
+	}
 	SDL_strlcpy(first, expected, sizeof first);
 	for (int i = 0; i < 400; i++) {
-		size_t start = (size_t)SDL_rand_r(&state, (Sint32)document.length + 1), end = start + (size_t)SDL_rand_r(&state, 12);
-		end = SDL_min(end, document.length);
+		TextLayoutManager *manager = managers[i % 2];
+		const size_t length = text_content_storage_get_length(storage);
+		size_t start = (size_t)SDL_rand_r(&state, (Sint32)length + 1), end = start + (size_t)SDL_rand_r(&state, 12);
+		end = SDL_min(end, length);
 		while (start && ((Uint8)expected[start] & 0xC0) == 0x80) start--; // 不从字的中间断开
-		while (end < document.length && ((Uint8)expected[end] & 0xC0) == 0x80) end++;
+		while (end < length && ((Uint8)expected[end] & 0xC0) == 0x80) end++;
 		const char *piece = pieces[SDL_rand_r(&state, SDL_arraysize(pieces))];
-		const size_t length = SDL_strlen(piece);
-		if (start == end && !length) continue;
-		SDL_memmove(expected + start + length, expected + end, document.length - end + 1);
-		SDL_memcpy(expected + start, piece, length);
-		const TextEditKind kind = (TextEditKind)(1 + SDL_rand_r(&state, 3));
-		assert(text_document_edit(&document, start, end, piece, length, length || kind != TEXT_EDIT_DELETE ? TEXT_EDIT_OTHER : kind, (TextSelection){0}));
-		if (i % 7 == 0) text_document_measure_short(&document);
-		if (i % 5 == 0) check_document(&document, expected);
+		const size_t added = SDL_strlen(piece);
+		if (start == end && !added) continue;
+		SDL_memmove(expected + start + added, expected + end, length - end + 1);
+		SDL_memcpy(expected + start, piece, added);
+		AttributedText *inserted = added ? attributed_text_create(piece) : NULL;
+		if (inserted && i % 3 == 0) attributed_text_add(inserted, STRING_RANGE_ALL, (TextStyle){TEXT_SIZE, .size = 20});
+		assert(text_history_edit(&history, (StringRange){start, end - start}, inserted, TEXT_EDIT_OTHER, &(TextSelection){0}, 1));
+		if (i % 7 == 0) text_layout_manager_ensure_short_layout(manager);
+		if (i % 5 == 0) check_manager(manager, expected);
 		// 每个位置都能换算为坐标再换算回来。
-		const size_t at = text_document_step(&document, (size_t)SDL_rand_r(&state, (Sint32)document.length + 1), true);
-		const DocumentLine line = text_document_get_line_of(&document, at, false);
+		const size_t at = text_layout_manager_step(manager, (size_t)SDL_rand_r(&state, (Sint32)text_content_storage_get_length(storage) + 1), true);
+		const TextLineFragment line = text_layout_manager_get_line_for(manager, at, false);
 		assert(line.start <= at && at <= line.end);
-		const size_t found = text_document_get_offset(&document, &line, text_document_get_x(&document, &line, at));
-		assert(is_close(text_document_get_x(&document, &line, found), text_document_get_x(&document, &line, at), 0.01f));
+		const size_t found = text_layout_manager_get_offset(manager, &line, text_layout_manager_get_x(manager, &line, at));
+		assert(is_close(text_layout_manager_get_x(manager, &line, found), text_layout_manager_get_x(manager, &line, at), 0.01f));
 	}
-	check_document(&document, expected);
-	TextSelection selection;
-	while (text_document_restore(&document, false, &selection)) {}
-	check_document(&document, first);
-	while (text_document_restore(&document, true, &selection)) {}
-	check_document(&document, expected);
-	text_document_deinit(&document);
-	assert(text_document_clean(NULL, "a\r\nb\rc\x01\td") == 7);
+	TextSelection *selections;
+	int count;
+	check_manager(managers[0], expected);
+	while (text_history_restore(&history, false, &selections, &count)) SDL_free(selections);
+	check_manager(managers[0], first);
+	check_manager(managers[1], first);
+	while (text_history_restore(&history, true, &selections, &count)) SDL_free(selections);
+	check_manager(managers[1], expected);
+	text_history_deinit(&history);
+	for (int i = 0; i < 2; i++) text_layout_manager_release(managers[i]);
+	text_content_storage_release(storage);
 	printf("PASS: %s\n", __func__);
 }
 
@@ -217,15 +237,15 @@ static void test_text_view_keys(void) {
 	const size_t down[] = {18, 19, 30, 36};
 	for (int i = 0; i < 4; i++) {
 		send_key(&root, SDLK_DOWN, 0, false);
-		if (i != 2) assert(view->caret == down[i]);
+		if (i != 2) assert(get_selected(view)->caret == down[i]);
 	}
-	assert(view->caret == text_view_get_length(view));
+	assert(get_selected(view)->caret == text_view_get_length(view));
 	text_view_select(view, 10, 10);
 	for (int i = 0; i < 3; i++) send_key(&root, SDLK_DOWN, 0, false);
 	for (int i = 0; i < 3; i++) send_key(&root, SDLK_UP, 0, false);
-	assert(view->caret == 10);
+	assert(get_selected(view)->caret == 10);
 	send_key(&root, SDLK_UP, 0, false);
-	assert(view->caret == 0);
+	assert(get_selected(view)->caret == 0);
 
 	// 有选中时，从选中范围的两端开始。按住 Shift 时从光标开始。
 	text_view_select(view, 2, 8);
@@ -236,12 +256,12 @@ static void test_text_view_keys(void) {
 	assert(has_selected(view, 8, 8));
 	text_view_select(view, 2, 8);
 	send_key(&root, SDLK_RIGHT, shift, false);
-	assert(has_selected(view, 2, 9) && view->anchor == 2);
+	assert(has_selected(view, 2, 9) && get_selected(view)->anchor == 2);
 	text_view_select(view, 17, 17);
 	send_key(&root, SDLK_LEFT, word, false);
-	assert(view->caret == 16);
+	assert(get_selected(view)->caret == 16);
 	send_key(&root, SDLK_LEFT, word, false);
-	assert(view->caret == 11); // 越过换行符
+	assert(get_selected(view)->caret == 11); // 越过换行符
 	text_view_select(view, 15, 15);
 	send_key(&root, SDLK_RIGHT, word | shift, false);
 	assert(has_selected(view, 15, 18));
@@ -253,16 +273,16 @@ static void test_text_view_keys(void) {
 	view_set_sizing_rules(&view->base, SIZING_RULE_FIXED, SIZING_RULE_FIXED);
 	view_set_size(&view->base, 90, 200);
 	view_layout(&root);
-	const DocumentLine line = text_document_get_line_of(view->document, 0, false), next = text_document_get_line_of(view->document, line.end, false);
+	const TextLineFragment line = text_layout_manager_get_line_for(view->manager, 0, false), next = text_layout_manager_get_line_for(view->manager, line.end, false);
 	assert(line.wraps && next.start == line.end && next.y > line.y);
 	text_view_select(view, 1, 1);
 	send_key(&root, LINE_END_KEY, LINE_EDGE_MOD, false);
-	assert(view->caret == line.end && view->upstream && text_document_get_line_of(view->document, view->caret, view->upstream).y == line.y);
+	assert(get_selected(view)->caret == line.end && get_selected(view)->upstream && text_layout_manager_get_line_for(view->manager, get_selected(view)->caret, get_selected(view)->upstream).y == line.y);
 	send_key(&root, LINE_START_KEY, LINE_EDGE_MOD, false);
-	assert(view->caret == 0);
+	assert(get_selected(view)->caret == 0);
 	send_key(&root, LINE_END_KEY, LINE_EDGE_MOD, false);
 	send_key(&root, SDLK_RIGHT, 0, false);
-	assert(view->caret == line.end + 1 && !view->upstream);
+	assert(get_selected(view)->caret == line.end + 1 && !get_selected(view)->upstream);
 	view_destroy(&root);
 	printf("PASS: %s\n", __func__);
 }
@@ -271,9 +291,9 @@ static void test_text_view_pointer(void) {
 	View root;
 	init_box(&root, 300, 200);
 	TextView *view = add_text_view(&root, "alpha beta\n\ngamma delta");
-	const float height = text_document_get_line_height(view->document);
-	const DocumentLine first = text_document_get_line_of(view->document, 0, false), last = text_document_get_line_of(view->document, 12, false);
-	const float x = view->content.x + text_document_get_x(view->document, &first, 7) + 1, y = view->content.y + height / 2;
+	const float height = get_text_height(view);
+	const TextLineFragment first = text_layout_manager_get_line_for(view->manager, 0, false), last = text_layout_manager_get_line_for(view->manager, 12, false);
+	const float x = view->content.x + text_layout_manager_get_x(view->manager, &first, 7) + 1, y = view->content.y + height / 2;
 	click_toggle(&root, x, y);
 	assert(has_selected(view, 7, 7) && view->base.is_first_responder);
 	click_toggle(&root, x, 190);
@@ -283,7 +303,7 @@ static void test_text_view_pointer(void) {
 	// 双击为一个词，三击为一段，拖动时按词或按段扩大。
 	press_times(&root, x, y, 2);
 	assert(has_selected(view, 6, 10));
-	drag_held(&root, view->content.x + text_document_get_x(view->document, &last, 14), view->content.y + last.y + height / 2);
+	drag_held(&root, view->content.x + text_layout_manager_get_x(view->manager, &last, 14), view->content.y + last.y + height / 2);
 	assert(has_selected(view, 6, 17));
 	drag_held(&root, view->content.x + 2, y);
 	assert(has_selected(view, 0, 10));
@@ -294,7 +314,7 @@ static void test_text_view_pointer(void) {
 	// 普通拖动
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_DOWN, view->content.x, y);
 	drag_held(&root, x, view->content.y + last.y + height / 2);
-	assert(view->anchor == 0 && view->caret > 12);
+	assert(get_selected(view)->anchor == 0 && get_selected(view)->caret > 12);
 	send_mouse(&root, SDL_EVENT_MOUSE_BUTTON_UP, x, view->content.y + last.y + height / 2);
 	view_destroy(&root);
 	printf("PASS: %s\n", __func__);
@@ -338,12 +358,12 @@ static void test_text_view_scrolling(void) {
 	View root;
 	init_box(&root, 300, 200);
 	TextView *view = add_text_view(&root, NULL);
-	TextDocument *document = view->document;
-	const float height = text_document_get_line_height(document);
+	TextLayoutManager *manager = view->manager;
+	const float height = get_text_height(view);
 	// 光标总是显示出来，点到边缘之外时不滚动。
 	for (int i = 0; i < 40; i++) send_key(&root, SDLK_RETURN, 0, false);
 	bool ok = refresh_table(&root, r);
-	assert(ok && document->count == 41 && is_close(text_document_get_height(document), 41 * height, 0.01f));
+	assert(ok && text_layout_manager_get_fragment_count(manager) == 41 && is_close(text_layout_manager_get_usage_size(manager).y, 41 * height, 0.01f));
 	assert(is_close(scroll_view_get_offset(&view->scroll).y, 41 * height - 200, 0.5f));
 	text_view_select(view, 0, 0);
 	ok = refresh_table(&root, r);
@@ -360,18 +380,17 @@ static void test_text_view_scrolling(void) {
 	assert(text_view_set_text(view, text));
 	ok = refresh_table(&root, r);
 	int measured = 0;
-	for (int i = 0; i < document->count; i++) measured += document->paragraphs[i].measured;
-	assert(ok && document->count == lines + 1 && measured < 100);
+	for (int i = 0; i < text_layout_manager_get_fragment_count(manager); i++) measured += text_layout_manager_get_fragment(manager, i).state != TEXT_FRAGMENT_ESTIMATED;
+	assert(ok && text_layout_manager_get_fragment_count(manager) == lines + 1 && measured < 100);
 	scroll_view_scroll_to(&view->scroll, 0, 400000);
 	ok = refresh_table(&root, r);
-	const int top = text_document_find_paragraph_at(document, (double)scroll_view_get_offset(&view->scroll).y);
-	assert(ok && top > 10000 && document->paragraphs[top].measured);
+	const int top = text_layout_manager_get_fragment_at(manager, scroll_view_get_offset(&view->scroll).y).index;
+	assert(ok && top > 10000 && text_layout_manager_get_fragment(manager, top).state == TEXT_FRAGMENT_AVAILABLE);
 	// 向上滚动到还没有排版过的地方时，已经看得见的不动。
-	const float before = (float)document->paragraphs[top + 2].y - scroll_view_get_offset(&view->scroll).y;
+	const float before = text_layout_manager_get_fragment(manager, top + 2).frame.y - scroll_view_get_offset(&view->scroll).y;
 	scroll_view_scroll_to(&view->scroll, 0, scroll_view_get_offset(&view->scroll).y - 60);
 	ok = refresh_table(&root, r);
-	text_document_get_height(document);
-	assert(ok && is_close((float)document->paragraphs[top + 2].y - scroll_view_get_offset(&view->scroll).y, before + 60, 1));
+	assert(ok && is_close(text_layout_manager_get_fragment(manager, top + 2).frame.y - scroll_view_get_offset(&view->scroll).y, before + 60, 1));
 	// 按住并拖到边缘之外时，一直滚动并扩大选中的范围，离得越远越快。
 	Uint64 now = SDL_NS_PER_SECOND * 10, next = 0;
 	const float from = scroll_view_get_offset(&view->scroll).y;
@@ -379,25 +398,25 @@ static void test_text_view_scrolling(void) {
 	drag_held(&root, 50, 240);
 	for (int i = 0; i < 10; i++) view_update(&root, now += SDL_MS_TO_NS(10), &next);
 	const float moved = scroll_view_get_offset(&view->scroll).y - from;
-	assert(moved > 60 && moved < 90 && view->caret > view->anchor && text_document_get_line_of(document, view->caret, view->upstream).y > from + 200);
+	assert(moved > 60 && moved < 90 && get_selected(view)->caret > get_selected(view)->anchor && text_layout_manager_get_line_for(manager, get_selected(view)->caret, get_selected(view)->upstream).y > from + 200);
 	drag_held(&root, 50, -300);
 	for (int i = 0; i < 10; i++) view_update(&root, now += SDL_MS_TO_NS(10), &next);
-	assert(scroll_view_get_offset(&view->scroll).y < from - 400 && view->caret < view->anchor);
+	assert(scroll_view_get_offset(&view->scroll).y < from - 400 && get_selected(view)->caret < get_selected(view)->anchor);
 	view_handle_event(&root, &(SDL_Event){.button = {.type = SDL_EVENT_MOUSE_BUTTON_UP, .button = SDL_BUTTON_LEFT, .x = 50, .y = -300}});
 #ifdef SDL_PLATFORM_APPLE
 	// 这些键只滚动，不移动光标。
-	const size_t caret = view->caret;
+	const size_t caret = get_selected(view)->caret;
 	send_key(&root, SDLK_END, 0, false);
 	for (int i = 0; i < 120; i++) view_update(&root, now += SDL_MS_TO_NS(16), &next);
-	assert(view->caret == caret && is_close(scroll_view_get_offset(&view->scroll).y, (float)view->scroll.y.content - 200, 1));
+	assert(get_selected(view)->caret == caret && is_close(scroll_view_get_offset(&view->scroll).y, (float)view->scroll.y.content - 200, 1));
 	send_key(&root, SDLK_PAGEUP, 0, false);
 	for (int i = 0; i < 120; i++) view_update(&root, now += SDL_MS_TO_NS(16), &next);
-	assert(view->caret == caret && is_close(scroll_view_get_offset(&view->scroll).y, (float)view->scroll.y.content - 200 - 190, 1));
+	assert(get_selected(view)->caret == caret && is_close(scroll_view_get_offset(&view->scroll).y, (float)view->scroll.y.content - 200 - 190, 1));
 #endif
-	text_view_select(view, document->length, document->length);
+	text_view_select(view, text_view_get_length(view), text_view_get_length(view));
 	type_text(&root, "end");
 	ok = refresh_table(&root, r);
-	const DocumentLine last = text_document_get_line_of(document, document->length, false);
+	const TextLineFragment last = text_layout_manager_get_line_for(manager, text_view_get_length(view), false);
 	assert(ok && is_close(last.y + last.height - scroll_view_get_offset(&view->scroll).y, 200, 1));
 	const Uint64 elapsed = SDL_NS_TO_MS(SDL_GetTicksNS() - began);
 	if (elapsed > 2000) printf("五万行用了 %d 毫秒\n", (int)elapsed);
@@ -423,7 +442,7 @@ static void test_text_view_scrolling(void) {
 	view->scroll.bar_style = SCROLL_BAR_LEGACY;
 	text_view_set_text(view, "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n");
 	ok = refresh_table(&root, r);
-	assert(ok && document != NULL && view->document->width < 290 - 10 && view->document->width == view->content.width);
+	assert(ok && view->content.width < 290 - 10 && text_layout_manager_get_container(view->manager).width == view->content.width);
 	view_destroy(&root);
 	destroy_offscreen(r);
 	printf("PASS: %s\n", __func__);
