@@ -60,6 +60,7 @@
 #include "test_dialogs.h"
 #include "test_toolbar.h"
 #include "test_accessibility.h"
+#include "test_small_controls.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -402,6 +403,10 @@ void test(){
 	test_toolbar();
 	test_toolbar_window();
 	test_accessibility();
+	test_level_indicator();
+	test_path_control();
+	test_browser_view();
+	test_token_field();
 	test_text_view_styles();
 	test_text_view_lists();
 	test_text_view_multiple();

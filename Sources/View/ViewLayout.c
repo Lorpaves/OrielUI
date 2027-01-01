@@ -27,6 +27,11 @@ EdgeInset view_get_content_insets(const View *view) {
 }
 
 // MARK: ---按 axis 排列---
+// 每一轮至少有一个子视图达到下一个宽度或者自己的限制。数值过大、加减之后没有变化时，不会一直循环。
+static int get_round_limit(int count) {
+	return count * 4 + 16;
+}
+
 static void arrange_widths(View *view, bool overflows) {
 	const EdgeInset insets = view_get_content_insets(view);
 	switch (view->axis) {
@@ -47,7 +52,7 @@ static void arrange_widths(View *view, bool overflows) {
 				// 2. find subview to grow width
 
 				
-				while (available_width > 0.01f) {
+				for (int round = 0; available_width > 0.01f && round < get_round_limit(subviews_count); round++) {
 				
 					View *current = first_shown(view);
 					float min_subview_width = FLT_MAX;
@@ -99,7 +104,7 @@ static void arrange_widths(View *view, bool overflows) {
 				// shrink subviews
 				// why?
 				// 	- if subview current width is geater than it's parent container, we need shrink it...
-				while (!overflows && available_width < -0.01f) {
+				for (int round = 0; !overflows && available_width < -0.01f && round < get_round_limit(subviews_count); round++) {
 					View* subv = first_shown(view);
 					// find max width and second max width 
 					float max_subv_width = 0;
@@ -222,7 +227,7 @@ static void arrange_heights(View *view, bool overflows) {
 				}
 
 				available_height -= (float)(subv_count - 1) * view->spacing;
-				while (available_height > 0.01f) {
+				for (int round = 0; available_height > 0.01f && round < get_round_limit((int)subv_count); round++) {
 					// find min height and second min height 
 					float min_height = FLT_MAX;
 					float sec_height = FLT_MAX;
@@ -269,7 +274,7 @@ static void arrange_heights(View *view, bool overflows) {
 				}
 				// ::SHRINK::
 
-				while (!overflows && available_height < -0.01f) {
+				for (int round = 0; !overflows && available_height < -0.01f && round < get_round_limit((int)subv_count); round++) {
 					// 2. find max height and second max height to shrink
 					subv = first_shown(view);
 					int max_count = 0;

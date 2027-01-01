@@ -21,6 +21,7 @@
 #include "Controls/Alert.h"
 #include "Controls/AttributedLabel.h"
 #include "Controls/Box.h"
+#include "Controls/BrowserView.h"
 #include "Controls/Button.h"
 #include "Controls/CalendarView.h"
 #include "Controls/ClockView.h"
@@ -42,9 +43,11 @@
 #include "Controls/GridView.h"
 #include "Controls/Image.h"
 #include "Controls/Label.h"
+#include "Controls/LevelIndicator.h"
 #include "Controls/MainMenu.h"
 #include "Controls/Menu.h"
 #include "Controls/OutlineView.h"
+#include "Controls/PathControl.h"
 #include "Controls/Popover.h"
 #include "Controls/PopUpButton.h"
 #include "Controls/ProgressIndicator.h"
@@ -61,6 +64,7 @@
 #include "Controls/TableView.h"
 #include "Controls/TextField.h"
 #include "Controls/TextView.h"
+#include "Controls/TokenField.h"
 #include "Controls/Toolbar.h"
 
 // 文字

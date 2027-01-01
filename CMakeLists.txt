@@ -82,6 +82,7 @@ add_library(
 	Sources/Controls/Alert.c
 	Sources/Controls/AttributedLabel.c
 	Sources/Controls/Box.c
+	Sources/Controls/BrowserView.c
 	Sources/Controls/Button.c
 	Sources/Controls/ButtonMark.c
 	Sources/Controls/CalendarView.c
@@ -109,11 +110,13 @@ add_library(
 	Sources/Controls/GridView.c
 	Sources/Controls/Image.c
 	Sources/Controls/OutlineView.c
+	Sources/Controls/PathControl.c
 	Sources/Controls/Popover.c
 	Sources/Controls/PopUpButton.c
 	Sources/Controls/ProgressIndicator.c
 	Sources/Controls/Reorder.c
 	Sources/Controls/Label.c
+	Sources/Controls/LevelIndicator.c
 	Sources/Controls/MainMenu.c
 	Sources/Controls/Menu.c
 	Sources/Controls/MenuSource.c
@@ -134,6 +137,7 @@ add_library(
 	Sources/Controls/TextSpelling.c
 	Sources/Controls/TextSubstitution.c
 	Sources/Controls/TextView.c
+	Sources/Controls/TokenField.c
 	Sources/Controls/Toolbar.c
 )
 target_include_directories(cview PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Sources>" "$<INSTALL_INTERFACE:include/cview>")

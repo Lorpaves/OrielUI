@@ -7,7 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
-./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box popover date calendar color table outline text richtext texttable find article
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure token level browser split tab disclosure box dialog toolbar popover date calendar color table outline text richtext texttable find article
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -140,6 +140,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `TextSpelling` | 多行输入框的拼写和语法检查：什么时候检查，以及右键菜单中的建议。由 `TextView` 使用 |
 | `TextSubstitution` | 输入时自动替换：智能引号、破折号、文本替换、链接和纠正拼写。由 `TextView` 使用，默认关闭 |
 | `FindBar` | 查找和替换，用法与 `NSTextFinder` 相同，可以插入匹配符，如任何数字。放在 `TextView` 的上面，其中有 `SearchField`、`TextField`、`SegmentedControl` 和 `Button` |
+| `TokenField` | 标签输入框，用法与 `NSTokenField` 相同，在 `TextView` 的基础上实现 |
+| `LevelIndicator` | 电量、剩余空间和星级，用法与 `NSLevelIndicator` 相同 |
+| `PathControl` | 路径栏，用法与 `NSPathControl` 相同 |
+| `BrowserView` | 多栏浏览，用法与 `NSBrowser` 相同，每一栏为一个 `ColumnTableView` |
 | `SecureTextField` | 密码框，用法与 `NSSecureTextField` 相同，在 `TextField` 的基础上实现 |
 | `SearchField` | 搜索框，用法与 `NSSearchField` 相同，停止输入后自动搜索，可以有最近的搜索，在 `TextField` 的基础上实现，菜单为 `Menu` |
 | `ComboBox` | 组合框，用法与 `NSComboBox` 相同，可以输入，也可以从列表中选择，在 `TextField` 的基础上实现，列表为 `TableView`，可以超出窗口 |

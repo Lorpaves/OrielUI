@@ -18,7 +18,7 @@ static SDL_FRect get_bounds(const SDL_FPoint points[4]) {
 }
 
 SDL_FColor view_resolve_color(const ViewDrawContext *ctx, SDL_Color color) {
-	static const SDL_Color replaced[] = {COLOR_LABEL, COLOR_TEXT};
+	const SDL_Color replaced[] = {COLOR_LABEL, COLOR_TEXT}; // MSVC 不能用它们初始化静态变量
 	for (size_t i = 0; ctx->label_color.a && i < SDL_arraysize(replaced); i++) {
 		if (SDL_memcmp(&color, &replaced[i], sizeof color) == 0) {
 			color = ctx->label_color;

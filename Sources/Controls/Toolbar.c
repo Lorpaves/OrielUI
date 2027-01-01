@@ -229,8 +229,9 @@ static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 
 static Size SDLCALL fitting_size(View *view, float width, float height) {
 	(void)view;
+	(void)width;
 	(void)height;
-	return (Size){SDL_max(width, 0), HEIGHT};
+	return (Size){TITLE_MIN_WIDTH, HEIGHT};
 }
 
 static float SDLCALL get_min_width(View *view) {

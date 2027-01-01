@@ -1505,6 +1505,130 @@ static void create_toolbars(View *panel) {
 	button_set_action(add_button(row, "有副标题", -1, IMAGE_POSITION_LEADING), open_toolbar_window, panel, NULL);
 }
 
+// MARK: ---小控件---
+static void SDLCALL note_tokens(TokenField *field) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "一共 %d 个标签", token_field_get_count(field));
+	update_info();
+}
+
+static void create_token_fields(View *panel) {
+	panel->spacing = 12;
+	add_text(panel, "收件人", 11, FONT_WEIGHT_REGULAR, COLOR_SECONDARY_LABEL);
+	TokenField *people = token_field_create(), *tags = token_field_create();
+	token_field_set_tokens(people, (const char *const[]){"小明", "Alice", "设计组"}, 3);
+	token_field_set_placeholder(tags, "添加标签，用逗号隔开");
+	people->on_change = tags->on_change = note_tokens;
+	view_add_subview(panel, token_field_as_view(people));
+	add_text(panel, "标签", 11, FONT_WEIGHT_REGULAR, COLOR_SECONDARY_LABEL);
+	view_add_subview(panel, token_field_as_view(tags));
+	view_release(token_field_as_view(people));
+	view_release(token_field_as_view(tags));
+}
+
+static void SDLCALL note_level(LevelIndicator *indicator) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "改为 %.4g", indicator->value);
+	update_info();
+}
+
+static void create_levels(View *panel) {
+	static const struct { const char *title; LevelIndicatorStyle style; double value, max, warning, critical; bool editable; } levels[] = {
+		{"剩余空间", LEVEL_INDICATOR_STYLE_CONTINUOUS_CAPACITY, 40, 100, 70, 90, false}, {"快满了", LEVEL_INDICATOR_STYLE_CONTINUOUS_CAPACITY, 80, 100, 70, 90, false}, {"满了", LEVEL_INDICATOR_STYLE_CONTINUOUS_CAPACITY, 95, 100, 70, 90, false},
+		{"电量，可以拖动", LEVEL_INDICATOR_STYLE_DISCRETE_CAPACITY, 6, 10, 4, 2, true}, {"评分，可以点", LEVEL_INDICATOR_STYLE_RATING, 3, 5, 0, 0, true}
+	};
+	panel->spacing = 12;
+	for (size_t i = 0; i < SDL_arraysize(levels); i++) {
+		View *row = add_stack(panel, AXIS_HORIZONTAL, 12);
+		row->alignment_y = 0.5f;
+		row->sizing_rule_horizontal = SIZING_RULE_GROW;
+		Label *title = add_text(row, (char *)levels[i].title, 13, FONT_WEIGHT_REGULAR, COLOR_LABEL);
+		title->base.sizing_rule_horizontal = SIZING_RULE_FIXED;
+		title->base.width = 100;
+		LevelIndicator *level = level_indicator_create(levels[i].style);
+		level->max_value = levels[i].max;
+		level->on_change = note_level;
+		level_indicator_set_value(level, levels[i].value);
+		level_indicator_set_thresholds(level, levels[i].warning, levels[i].critical);
+		level_indicator_set_editable(level, levels[i].editable);
+		view_add_subview(row, level_indicator_as_view(level));
+		view_release(level_indicator_as_view(level));
+	}
+}
+
+// 几层固定的内容。
+typedef struct BrowsedItem {
+	const char *name;
+	struct BrowsedItem *children;
+	int count;
+} BrowsedItem;
+
+static BrowsedItem demo_covers[] = {{"封面.png", NULL, 0}, {"封面 2.png", NULL, 0}}, demo_work[] = {{"会议记录", NULL, 0}, {"图片", demo_covers, 2}, {"预算表", NULL, 0}},
+	demo_home[] = {{"桌面", NULL, 0}, {"文稿", demo_work, 3}, {"下载", demo_covers, 2}, {"音乐", NULL, 0}}, demo_root = {NULL, demo_home, 4};
+
+static int SDLCALL count_browsed(BrowserView *browser, void *item) {
+	(void)browser;
+	return item ? ((BrowsedItem *)item)->count : demo_root.count;
+}
+
+static void *SDLCALL get_browsed(BrowserView *browser, void *item, int index) {
+	(void)browser;
+	return &(item ? (BrowsedItem *)item : &demo_root)->children[index];
+}
+
+static const char *SDLCALL get_browsed_name(BrowserView *browser, void *item) {
+	(void)browser;
+	return ((BrowsedItem *)item)->name;
+}
+
+static View *SDLCALL get_browsed_icon(BrowserView *browser, void *item) {
+	(void)browser;
+	return create_icon(((BrowsedItem *)item)->count ? ICON_GRID : ICON_LIST);
+}
+
+// 路径栏跟着选中的一项改变。
+static void SDLCALL show_browsed(BrowserView *browser, void *item) {
+	PathControl *path = TO_VIEW(browser_view_as_view(browser)->next_sibling, PathControl);
+	(void)item;
+	path_control_remove_all_items(path);
+	View *home = create_icon(ICON_STAR);
+	path_control_add_item(path, "个人", home);
+	view_release(home);
+	for (int i = 0; i < browser->column_count; i++) {
+		BrowsedItem *folder = browser_view_get_item(browser, i);
+		if (!folder) break;
+		View *icon = get_browsed_icon(browser, folder);
+		path_control_add_item(path, folder->name, icon);
+		view_release(icon);
+	}
+}
+
+static void SDLCALL open_path(PathControl *path, int index) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "点了路径栏的“%s”", path_control_get_title(path, index));
+	update_info();
+}
+
+static void create_browsers(View *panel) {
+	panel->spacing = 0;
+	BrowserView *browser = browser_view_create();
+	browser->child_count = count_browsed;
+	browser->child_at = get_browsed;
+	browser->title_for_item = get_browsed_name;
+	browser->image_for_item = get_browsed_icon;
+	browser->on_select = show_browsed;
+	View *base = browser_view_as_view(browser);
+	base->sizing_rule_vertical = SIZING_RULE_FIXED;
+	base->height = 220;
+	base->border = (Border){.width = 1, .color = COLOR_SEPARATOR};
+	base->padding = (EdgeInset){1, 1, 1, 1};
+	view_add_subview(panel, base);
+	view_release(base);
+	PathControl *path = path_control_create();
+	path->on_select = open_path;
+	view_add_subview(panel, path_control_as_view(path));
+	view_release(path_control_as_view(path));
+	browser_view_select_path(browser, (void *const[]){&demo_home[1], &demo_work[1]}, 2);
+	show_browsed(browser, NULL);
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -1531,6 +1655,12 @@ static const ControlPage pages[] = {
 		"应看到：列表可以超出窗口。指针经过时变成强调色。按 Esc 时文字不变。在“补全”里输入 M，自动补上 enlo。", create_combos, false},
 	{"secure", "密码框", "操作：输入密码，双击，再按拷贝的快捷键，粘贴到“对照”中。按住 Option（Ctrl）加左右键。",
 		"应看到：每个字是一个圆点。双击全选，不能拷贝，可以粘贴。按词移动时每次只移动一个字。", create_passwords, false},
+	{"token", "标签输入框", "操作：在第二个里输入几个字再打逗号，中文的逗号也可以。按回车，按删除键。点两个标签之间再输入，拖动选中几个，再撤销。粘贴 a,b,c。",
+		"应看到：逗号和回车之后变成标签，一次删除一个，撤销可以恢复。放不下时换行，高度跟着变。点别的地方之后，剩下的文字也变成标签。", create_token_fields, false},
+	{"level", "电量和星级", "操作：看前三条的颜色。拖动电量，点星级的每一颗，再点一次最后一颗。用键盘切换到它之后按左右键。",
+		"应看到：达到 70 为黄色，达到 90 为红色。电量相反，4 格以下为黄色，2 格以下为红色。点到哪一颗就亮到哪一颗，再点一次清空。", create_levels, false},
+	{"browser", "多栏浏览和路径栏", "操作：点“下载”，再点里面的一项。按上下左右方向键。点下面路径栏中的一层。",
+		"应看到：有内容的右边有箭头，选中后右边出现一栏，放不下时滚动过去。左方向键回到前一栏。路径栏跟着改变。", create_browsers, false},
 	{"split", "分栏", "操作：拖动细线，拖到很窄时继续往左，再从左边拖出来。点按钮收起和展开。下面的上下拖动圆点。看不清时打开“慢放”。",
 		"应看到：靠近细线时指针变成箭头。窄到一半以下时侧边栏向左移出去，拖出来又展开。按钮展开后恢复原来的宽度。", create_splits, true},
 	{"tab", "标签页", "操作：点每个标签，再按住一个滑到另一个上松开。在一页里勾选，切换之后再切回来。",
