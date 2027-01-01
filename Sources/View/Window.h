@@ -21,7 +21,8 @@ enum {
 	WINDOW_STYLE_BORDERLESS = 0,
 	WINDOW_STYLE_TITLED = 1,     // 有标题栏，包括关闭和最小化的按钮
 	WINDOW_STYLE_RESIZABLE = 8,
-	WINDOW_STYLE_UTILITY = 16    // 工具面板，标题栏较小，不出现在任务栏中
+	// 工具面板，与 NSPanel 相同：浮在应用的其他窗口上面，切换到别的应用时暂时隐藏，不能最小化，也不出现在任务栏中。
+	WINDOW_STYLE_UTILITY = 16
 };
 
 // 都可以省略。里面可以打开、关闭窗口，包括关闭自己。
@@ -52,6 +53,8 @@ struct Window {
 	bool closed;       // 已经关闭，回到主循环之后销毁
 	bool needs_redraw; // 内容没有变化，但是需要再画一次，如窗口重新出现
 	bool failed;       // 上一次没有画出来，稍后再试
+	bool is_panel;     // WINDOW_STYLE_UTILITY
+	bool waits;        // 应用没有激活，暂时隐藏，回来时再显示
 	GestureRecognizer *blank_click; // content_view 上的手势，见 window_set_ends_editing_on_click
 	Window *parent;    // 依附于哪个窗口，只有 window_create_popup 创建的才有
 	struct Window *next;
@@ -72,9 +75,12 @@ void window_close_all(void);
 // 显示在最前面，并开始接收键盘。第一次显示时还没有第一响应者的，自动选择第一个输入框，与 NSWindow 相同。
 // 需要从其他视图开始时，显示之前调用 view_become_first_responder。
 void window_make_key_and_order_front(Window *window);
-void window_order_front(Window *window);      // 显示，不改变接收键盘的窗口
+void window_order_front(Window *window);      // 显示在最前面，不改变接收键盘的窗口
 void window_order_out(Window *window);        // 隐藏
-bool window_is_visible(const Window *window); // 最小化或者被完全盖住时也为 true
+// 点击时只有点到输入框才接收键盘，与 NSPanel 的 becomesKeyOnlyIfNeeded 相同，默认为 false。用于工具面板，这样点里面的按钮时，
+// 键盘和选中的内容仍然留在原来的窗口。只有 macOS 支持。
+void window_set_becomes_key_only_if_needed(Window *window, bool only_if_needed);
+bool window_is_visible(const Window *window); // 最小化或者被完全盖住时也为 true。工具面板暂时隐藏时为 false
 bool window_is_key(const Window *window);
 
 void window_set_title(Window *window, const char *title);
@@ -112,5 +118,6 @@ void window_resign_popup_key(Window *popup); // 键盘立即回到 parent，之�
 void window_send_event(Window *window, const SDL_Event *event);
 void window_update(Window *window, Uint64 now, Uint64 *next);
 bool window_views_need_display(const Window *window); // 看得见，并且有变化还没有绘制
+void window_set_application_active(bool active); // 隐藏或恢复工具面板
 void window_release_closed(void); // 销毁已经关闭的窗口
 bool window_take_closed(void);    // 上次调用之后是否关闭过窗口

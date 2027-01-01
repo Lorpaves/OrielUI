@@ -7,7 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
-./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box popover date calendar color table outline text richtext texttable
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box popover date calendar color table outline text richtext texttable find article
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -104,7 +104,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `MainMenu` | 主菜单，快捷键随时有效，显示在菜单栏中：macOS 在屏幕顶部，Windows 在窗口顶部。标准的应用菜单、“编辑”和“窗口”菜单，以及退出、最小化等动作 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
-| `TextView` | 多行输入框，用法与 `UITextView` 和 `NSTextView` 相同，在 `ScrollView` 的基础上实现。支持富文本、列表、表格、图片和视图附件、断字、几处同时编辑，可以与其他应用互相粘贴 RTF 和 HTML。很长时只排版看得见的部分，其余的在另一条线程测量。内容为 `TextContentStorage`，由 `TextLayoutManager` 排版 |
+| `TextView` | 多行输入框，用法与 `UITextView` 和 `NSTextView` 相同，在 `ScrollView` 的基础上实现。支持富文本、列表、表格、图片和视图附件、断字、两端对齐、几处同时编辑、拖动选中的文字，可以与其他应用互相粘贴 RTF 和 HTML。表格可以拖动列宽，也可以放在另一个表格的格子里。很长时只排版看得见的部分，其余的在另一条线程测量。内容为 `TextContentStorage`，由 `TextLayoutManager` 排版 |
+| `TextService` | 输入框右键菜单中的查询、翻译、搜索和共享，由 `TextField` 和 `TextView` 使用 |
+| `TextSpelling` | 多行输入框的拼写检查：什么时候检查，以及右键菜单中的建议。由 `TextView` 使用 |
+| `FindBar` | 查找和替换，用法与 `NSTextFinder` 相同，放在 `TextView` 的上面，其中有 `SearchField`、`TextField`、`SegmentedControl` 和 `Button` |
 | `SecureTextField` | 密码框，用法与 `NSSecureTextField` 相同，在 `TextField` 的基础上实现 |
 | `SearchField` | 搜索框，用法与 `NSSearchField` 相同，停止输入后自动搜索，可以有最近的搜索，在 `TextField` 的基础上实现，菜单为 `Menu` |
 | `ComboBox` | 组合框，用法与 `NSComboBox` 相同，可以输入，也可以从列表中选择，在 `TextField` 的基础上实现，列表为 `TableView`，可以超出窗口 |
@@ -115,13 +118,20 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Popover` | 弹出框，用法与 `NSPopover` 相同，箭头指着锚点，里面可以有输入框，可以超出窗口 |
 | `DatePicker` | 日期和时间的输入，用法与 `NSDatePicker` 相同，其中有 `Stepper`，可以用 `Popover` 弹出 `CalendarView` |
 | `CalendarView` | 月历，可以选择一天或者一段日期，与 `NSDatePicker` 的月历样式相同，日期为 `Label` |
-| `ColorWell` | 颜色井，用法与 `NSColorWell` 相同，用 `Popover` 弹出 `ColorGrid`，或者打开 `ColorPanel` |
-| `ColorPanel` | 选择颜色的窗口，整个应用共用一个，与 `NSColorPanel` 相同，里面为 `ColorPicker` |
-| `ColorPicker` | 色轮和滑块，其中有 `SegmentedControl` 和 `TextField` |
+| `ClockView` | 时钟，拖动三根针选择时间，与 `NSDatePicker` 的时钟样式相同，可以放在 `CalendarView` 旁边，数字为 `Label` |
+| `ColorWell` | 颜色井，用法与 `NSColorWell` 相同，用 `Popover` 弹出 `ColorGrid`，或者打开 `ColorPanel`。颜色可以拖出和拖入 |
+| `ColorPanel` | 选择颜色的窗口，整个应用共用一个，与 `NSColorPanel` 相同，上面为 `ColorPicker`，下面为当前的颜色、吸管和 `ColorFavoritesView` |
+| `ColorPicker` | 色轮、滑块、`ColorPaletteView`、`ColorImageView` 和 `ColorPencilView` 五页，用 `SegmentedControl` 切换，数值为 `TextField` |
+| `ColorPaletteView` | 按名称选择颜色，可以搜索，可以加上自己的，其中有 `PopUpButton`、`SearchField` 和 `TableView` |
+| `ColorImageView` | 从光谱或者图片上取颜色，图片可以拖进来，用 `PopUpButton` 切换 |
+| `ColorPencilView` | 一盒铅笔，指针下面的升高并显示名称 |
+| `ColorFavoritesView` | 收藏的颜色，把颜色拖进格子里 |
+| `ColorDrag` | 拖放颜色，由以上几种控件共用 |
+| `ColorNames` | 铅笔和标准颜色的数值，以及中文和英文的名称 |
 | `ColorGrid` | 排成网格的颜色 |
 | `Image` | 图片、动图、图片着色 |
 | `Shape` | 显示 `Graphics/Path` 的矢量图形 |
-| `ScrollView` | 滚动，可以用双指放大内容，内容可以在边缘淡出。滚动条跟随系统设置，只在滚动时显示，或者始终显示并占用一列 |
+| `ScrollView` | 滚动，可以用双指放大内容，内容可以在边缘淡出。滚动条跟随系统设置，只在滚动时显示，或者始终显示并占用一列。有焦点时可以用键盘滚动 |
 | `TableView` | 重复使用行的列表，可以拖动排序，在 `ScrollView` 的基础上实现 |
 | `ColumnTableView` | 多列表格，用法与 `NSTableView` 相同，有标题，可以排序、改变列的宽度和顺序，行为 `TableView` |
 | `OutlineView` | 树形列表，用法与 `NSOutlineView` 相同，在 `ColumnTableView` 的基础上实现 |
@@ -189,11 +199,12 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `TextContentStorage` | 可以编辑的富文本，与 `NSTextContentStorage` 相同，可以同时由几个 `TextLayoutManager` 排版，可以折叠段落。内容不在内存中时用 `TextContentSource` 提供，如日志和数据库 |
 | `TextLayoutManager` | 按段落排版很长的富文本，与 `NSTextLayoutManager`、`NSTextContainer`、`NSTextLayoutFragment` 和 `NSTextViewportLayoutController` 相同，支持环绕、列表、表格和渲染属性 |
 | `TextLayoutWorker` | 在另一条线程测量段落的高度，由 `TextLayoutManager` 使用 |
-| `TextTable` | 表格，与 `NSTextTable` 和 `NSTextTableBlock` 相同，支持跨行跨列、增删行列、合并和拆分 |
+| `TextTable` | 表格，与 `NSTextTable` 和 `NSTextTableBlock` 相同，支持跨行跨列、增删行列、合并和拆分，格子里可以再放表格 |
+| `TextSearch` | 在文字中查找和替换，可以不区分大小写和全角半角、只找完整的词，与 `NSTextFinder` 的规则相同。只有计算 |
 | `TextFormats` | 读写 HTML 和 RTF，与 `NSAttributedString` 的 `initWithHTML:` 和 `RTFFromRange:` 用途相同，不访问网络 |
 | `TextSelection` | 移动光标、按词和段落选择、删除的范围，与 `NSTextSelection` 和 `NSTextSelectionNavigation` 相同 |
 | `TextBoundary` | 词和句子的边界 |
-| `TextLayout` | 分行、对齐、省略、制表符，以及光标的位置 |
+| `TextLayout` | 分行、对齐、两端对齐、省略、制表符，以及光标的位置 |
 | `LineBreak` | 哪里可以换行，包括中文标点的避头尾 |
 | `Bidi`、`BidiTable` | 从右向左的文字 |
 | `Emoji` | 识别 emoji |
@@ -206,7 +217,9 @@ Controls → View → Graphics → Text → Platform → Foundation
 | --- | --- | --- | --- | --- |
 | `SystemText` | 系统字体、分词、断字、旧的文字编码 | `_mac.c` | `_linux.c`、`_icu.c` | `_windows.c`、`_icu.c` |
 | `SystemDate` | 日期和时间的格式，月份和星期的名称 | `_mac.c` | `_linux.c` | `_windows.c` |
-| `SystemClipboard` | 剪贴板中的 HTML 和 RTF | `.m` | `.c` | `_windows.c` |
+| `SystemClipboard` | 剪贴板中的 HTML 和 RTF，以及应用之间共用的查找文字（只有 macOS 有） | `.m` | `.c` | `_windows.c` |
+| `SystemSpelling` | 拼写检查，在另一条线程使用系统的词典。Linux 使用 Enchant，没有安装时不检查 | `.m` | `_linux.c` | `_windows.c` |
+| `SystemColorSampler` | 取屏幕上任何地方的颜色，Linux 上没有 | `.m` | `.c`，没有 | `.c` |
 | `Hyphenation` | 断字，读取 `hyph_*.dic` 词典，放在系统的文件夹或者程序旁边的 `hyphen` 文件夹 | 使用系统的 | `.c` | `.c` |
 | `FontAccess` | 打开和关闭字体，后台排版时加锁 | `.c` | `.c` | `.c` |
 | `WakeEvent` | 从其他线程唤醒主循环 | `.c` | `.c` | `.c` |
@@ -217,8 +230,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemDrag` | 与其他应用之间的拖放 | `.m` | 只能拖进来，由 SDL 处理 | 只能拖进来，由 SDL 处理 |
 | `SystemMenu` | 系统的菜单和菜单栏，用键盘打开右键菜单的键 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
 | `SystemMouse` | 窗口没有激活时的第一次点击，双击的时间 | `.m` | `.c` | `.c` |
+| `SystemPanel` | 显示窗口但不激活，工具面板，应用是否激活，点击时只有输入框接收键盘 | `.m` | `.c`，Wayland 由系统决定顺序，点击总是接收键盘 | `.c`，点击总是接收键盘 |
+| `SystemTextService` | 对选中的文字查询、翻译、搜索和共享 | `.m` | `.c`，只有搜索 | `.c`，只有搜索 |
 | `SystemPopup` | 小窗口的圆角和阴影，以及带箭头的形状 | `.m` | `.c`，只有直角 | `.c`，需要 Windows 11，没有箭头 |
-| `SystemApplication` | 点击程序坞中的图标 | `.m` | 没有 | 没有 |
+| `SystemApplication` | 点击程序坞中的图标，提示音 | `.m` | 没有 | 没有 |
 | `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |
 | `TouchpadGesture` | 触控板双指缩放、旋转和轻点两下 | `.m` | 只有缩放，需要 Wayland | 不支持 |
 | `SystemWindow` | 由系统的窗口找到 SDL 的窗口，只供其他 `.m` 使用 | `.m` | 不需要 | 不需要 |

@@ -77,6 +77,18 @@ typedef enum Command {
 	COMMAND_ITALIC,
 	COMMAND_UNDERLINE,
 	COMMAND_PASTE_AND_MATCH_STYLE, // 只粘贴文字，使用光标处的样式，与 pasteAsPlainText: 相同
+	// 查找，名称与 UIResponderStandardEditActions 相同，有 FindBar 的 TextView 响应。
+	COMMAND_FIND,
+	COMMAND_FIND_AND_REPLACE,
+	COMMAND_FIND_NEXT,
+	COMMAND_FIND_PREVIOUS,
+	COMMAND_USE_SELECTION_FOR_FIND, // 查找选中的文字
+	COMMAND_JUMP_TO_SELECTION,      // 滚动到选中的文字
+	// 对选中的文字使用系统的功能，所有输入框响应，密码框除外。放进应用的菜单时，标题会自动加上选中的文字。
+	COMMAND_LOOK_UP,    // 查询，只有 macOS 有，翻译和共享也是
+	COMMAND_TRANSLATE,
+	COMMAND_SEARCH_WEB, // 在浏览器中搜索
+	COMMAND_SHARE,      // 没有选中时为全部文字
 	COMMAND_CUSTOM = 1000 // 应用自己的命令从这里开始编号
 } Command;
 

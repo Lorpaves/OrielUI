@@ -13,7 +13,7 @@
 //	text_table_release(table);
 typedef struct TextTable TextTable;
 
-enum { TEXT_TABLE_COLUMN_LIMIT = 64, TEXT_TABLE_SPAN_LIMIT = 1000 };
+enum { TEXT_TABLE_COLUMN_LIMIT = 64, TEXT_TABLE_SPAN_LIMIT = 1000, TEXT_TABLE_DEPTH_LIMIT = 8 };
 
 typedef enum TextVerticalAlignment {
 	TEXT_VERTICAL_TOP,
@@ -41,6 +41,14 @@ TextTable *text_table_create(int column_count); // 返回一份引用，最多 T
 TextTable *text_table_retain(TextTable *table);
 void text_table_release(TextTable *table);
 int text_table_get_column_count(const TextTable *table);
+TextTable *text_table_create_copy(const TextTable *table, const TextTableCell *container); // 列宽和边框相同的新表格，放在 container 里面
+// 表格放在另一个表格的一格里面时，为那一格，多持有一份引用，与 NSParagraphStyle 的 textBlocks 有几个时相同。在放进文字之前设置。
+// 一般不需要调用，把有表格的内容交给 attributed_text_append_cell 时自动设置。超过 TEXT_TABLE_DEPTH_LIMIT 层时返回 false。
+bool text_table_set_container(TextTable *table, const TextTableCell *container);
+const TextTableCell *text_table_get_container(const TextTable *table); // 没有时返回 NULL
+int text_table_cell_get_depth(const TextTableCell *cell);              // 在第几层表格中，最外面为 1，NULL 为 0
+const TextTableCell *text_table_cell_get_ancestor(const TextTableCell *cell, const TextTable *table); // cell 在 table 中的哪一格，包括它自己，不在时返回 NULL
+bool text_table_cell_contains(const TextTableCell *cell, const TextTableCell *other);                 // other 是 cell 自己，或者在它里面
 // 以下在放进文字之前设置。width 包括边框和边距，is_fraction 为真时是占整个表格的比例。没有设置的列平分剩下的宽度。
 void text_table_set_column_width(TextTable *table, int column, float width, bool is_fraction);
 float text_table_get_column_width(const TextTable *table, int column, bool *is_fraction); // 0 表示没有设置
@@ -52,12 +60,11 @@ TextTableCell *text_table_cell_create(TextTable *table, int row, int column, int
 TextTableCell *text_table_cell_retain(const TextTableCell *cell);
 void text_table_cell_release(const TextTableCell *cell);
 
-// 在末尾添加一格，content 可以为 NULL，可以有几段。需要时先换行，末尾总有换行符。
+// 在末尾添加一格，content 可以为 NULL，可以有几段，也可以有表格。需要时先换行，末尾总有换行符。
 bool attributed_text_append_cell(AttributedText *text, const TextTableCell *cell, const AttributedText *content);
-// 全部内容都放进 cell，NULL 为移出表格。
-void attributed_text_set_cell(AttributedText *text, const TextTableCell *cell);
-// 换成同样的新表格，粘贴之后不会与原来的连在一起。内存不足时返回 false。
-bool attributed_text_separate_tables(AttributedText *text);
+// 原来在 from 里面的内容改为在 to 里面，其中的表格换成同样的新表格，不会与原来的连在一起。
+// 都可以为 NULL，表示不在表格中。太深的表格只留下文字。内存不足时返回 false。
+bool attributed_text_move_tables(AttributedText *text, const TextTableCell *from, const TextTableCell *to);
 
 typedef enum TextTableEdit {
 	TEXT_TABLE_INSERT_ROW_ABOVE,
@@ -76,3 +83,4 @@ typedef enum TextTableEdit {
 AttributedText *text_table_create_edited(const AttributedText *text, TextTableEdit edit, const TextTableCell *first, const TextTableCell *last, size_t *focus);
 AttributedText *text_table_create_restyled(const AttributedText *text, TextTableCellStyle style, const TextTableCell *first, const TextTableCell *last);
 AttributedText *text_table_create_blank(int row_count, int column_count);
+AttributedText *text_table_create_resized(const AttributedText *text, const TextTable *table, const float *widths); // 每一列换成固定的宽度

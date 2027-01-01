@@ -44,7 +44,17 @@
 #include "test_text_view.h"
 #include "Platform/Hyphenation.h"
 #include "test_rich_text.h"
+#include "test_scroll_keys.h"
 #include "test_text_formats.h"
+#include "test_text_justify.h"
+#include "test_text_drag.h"
+#include "test_nested_tables.h"
+#include "test_column_resize.h"
+#include "test_find_bar.h"
+#include "test_spelling.h"
+#include "test_text_services.h"
+#include "test_clock_view.h"
+#include "test_color_pages.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -234,6 +244,7 @@ void test(){
 	test_command_routing();
 	test_edit_menu();
 	test_key_release();
+	test_scroll_keys();
 	test_pan_velocity();
 	test_tap_failure();
 	test_other_buttons();
@@ -256,6 +267,7 @@ void test(){
 	test_drag_between_windows();
 	test_window_objects();
 	test_window_end_editing();
+	test_utility_panel();
 	test_application_run();
 	test_control_colors();
 	test_control_text();
@@ -346,6 +358,7 @@ void test(){
 	test_attributed_editing();
 	test_layout_manager();
 	test_hyphenation();
+	test_justified_text();
 	test_content_source();
 	test_background_layout();
 	test_table_layout();
@@ -356,6 +369,24 @@ void test(){
 	test_format_round_trip();
 	test_format_random();
 	test_rich_paste();
+	test_text_drag();
+	test_nested_table_layout();
+	test_nested_table_editing();
+	test_nested_table_formats();
+	test_nested_table_paste();
+	test_column_resize();
+	test_text_search();
+	test_find_bar();
+	test_spelling();
+	test_spelling_random();
+	test_text_services();
+	test_clock_view();
+	test_date_first_mouse();
+	test_color_pencils();
+	test_color_palettes();
+	test_color_image();
+	test_color_favorites();
+	test_color_picker_modes();
 	test_text_view_styles();
 	test_text_view_lists();
 	test_text_view_multiple();

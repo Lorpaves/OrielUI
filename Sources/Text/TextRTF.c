@@ -24,7 +24,7 @@ typedef struct RtfParagraph {
 	TextAlignment alignment;
 	float left, first, right, before, after, line_multiple, line_height; // 点
 	int list, level; // list 为 \ls 的编号，0 表示不是列表
-	bool in_table;
+	int depth; // 在第几层表格中，不在时为 0
 } RtfParagraph;
 
 typedef struct RtfState {
@@ -61,6 +61,16 @@ typedef struct RtfRow {
 	AttributedText *contents[CELL_LIMIT];
 } RtfRow;
 
+// 一层表格，一行结束时才知道格子的位置。
+typedef struct RtfTable {
+	RtfCell definition[CELL_LIMIT]; // 正在定义的一行
+	int definition_count;
+	RtfRow *rows;
+	int row_count;
+	AttributedText *pending[CELL_LIMIT]; // 这一行已经收到的格子
+	int pending_count;
+} RtfTable;
+
 typedef struct RtfReader {
 	const char *p, *end;
 	TextImporter importer;
@@ -84,14 +94,8 @@ typedef struct RtfReader {
 	int picture_scale_x, picture_scale_y;
 	char *links[1024];
 	int link_count;
-	// 表格
-	RtfCell definition[CELL_LIMIT], current; // 正在定义的一行
-	int definition_count;
-	RtfRow *rows;
-	int row_count;
-	AttributedText *pending[CELL_LIMIT]; // 这一行已经收到的格子
-	int pending_count;
-	bool cell_open, failed;
+	RtfTable tables[TEXT_TABLE_DEPTH_LIMIT]; // 打开了几层与 importer.depth 相同
+	RtfCell current; // 正在定义的一格
 } RtfReader;
 
 static RtfState *get_state(RtfReader *reader) {
@@ -174,20 +178,17 @@ static void update_paragraph(RtfReader *reader) {
 	style->first_line_indent = SDL_max(own->left + own->first, 0);
 }
 
-static void finish_rows(RtfReader *reader);
+static void close_table(RtfReader *reader);
 
+// 进入或离开表格，打开这一段所在的格子。
 static void begin_content(RtfReader *reader) {
-	const bool in_table = get_state(reader)->paragraph.in_table;
-	if (in_table && !reader->cell_open) {
-		text_importer_begin_cell(&reader->importer, 0, 0, 1, 1, text_table_default_style());
-		reader->cell_open = true;
-	}
-	if (!in_table) {
-		if (reader->cell_open) { // 没有正常结束
-			text_importer_end_cell(&reader->importer);
-			reader->cell_open = false;
-		}
-		finish_rows(reader);
+	TextImporter *importer = &reader->importer;
+	const int depth = get_state(reader)->paragraph.depth;
+	while (importer->depth > depth) close_table(reader);
+	while (importer->depth < depth || (depth && !text_importer_has_open_cell(importer))) {
+		if (!importer->depth || text_importer_has_open_cell(importer)) text_importer_begin_table(importer);
+		text_importer_begin_cell(importer, 0, 0, 1, 1, text_table_default_style());
+		if (!text_importer_has_open_cell(importer)) break;
 	}
 	update_paragraph(reader);
 }
@@ -199,36 +200,46 @@ static void end_paragraph(RtfReader *reader) {
 	text_importer_end_paragraph(&reader->importer, get_state(reader)->style);
 }
 
-static void end_cell(RtfReader *reader) {
-	flush_bytes(reader);
-	if (get_state(reader)->destination != RTF_TEXT) return;
-	get_state(reader)->paragraph.in_table = true;
-	begin_content(reader);
-	text_importer_end_cell(&reader->importer);
-	reader->cell_open = false;
-	// 格子的位置在一行结束时才知道，先取出内容。
-	TextImporter *importer = &reader->importer;
-	AttributedText *content = importer->cell_count ? importer->cells[--importer->cell_count].content : NULL;
-	if (reader->pending_count < CELL_LIMIT) reader->pending[reader->pending_count++] = content;
+static void collect_cell(RtfReader *reader) {
+	RtfTable *table = &reader->tables[reader->importer.depth - 1];
+	AttributedText *content = text_importer_take_cell(&reader->importer);
+	if (table->pending_count < CELL_LIMIT) table->pending[table->pending_count++] = content;
 	else attributed_text_destroy(content);
 }
 
-static void end_row(RtfReader *reader) {
-	RtfRow *rows = reader->pending_count ? SDL_realloc(reader->rows, (size_t)(reader->row_count + 1) * sizeof *rows) : NULL;
+static void end_cell(RtfReader *reader, int depth) {
+	flush_bytes(reader);
+	RtfParagraph *paragraph = &get_state(reader)->paragraph;
+	if (get_state(reader)->destination != RTF_TEXT) return;
+	const bool has_paragraph = paragraph->depth == depth;
+	paragraph->depth = depth;
+	begin_content(reader);
+	// 里面的表格后面还有一个空的段落。
+	if (has_paragraph && reader->importer.ends_with_table && text_importer_is_empty(&reader->importer)) text_importer_end_paragraph(&reader->importer, get_state(reader)->style);
+	if (text_importer_has_open_cell(&reader->importer)) collect_cell(reader);
+}
+
+static void add_row(RtfTable *table) {
+	RtfRow *rows = table->pending_count ? SDL_realloc(table->rows, (size_t)(table->row_count + 1) * sizeof *rows) : NULL;
 	if (rows) {
-		reader->rows = rows;
-		RtfRow *row = &rows[reader->row_count++];
-		*row = (RtfRow){.count = reader->definition_count};
-		SDL_memcpy(row->cells, reader->definition, sizeof row->cells);
-		for (int i = 0; i < CELL_LIMIT; i++) row->contents[i] = i < reader->pending_count ? reader->pending[i] : NULL;
-		for (int i = row->count; i < reader->pending_count; i++) { // 没有定义宽度
+		table->rows = rows;
+		RtfRow *row = &rows[table->row_count++];
+		*row = (RtfRow){.count = table->definition_count};
+		SDL_memcpy(row->cells, table->definition, sizeof row->cells);
+		for (int i = 0; i < CELL_LIMIT; i++) row->contents[i] = i < table->pending_count ? table->pending[i] : NULL;
+		for (int i = row->count; i < table->pending_count; i++) { // 没有定义宽度
 			row->cells[i] = (RtfCell){.right = (i ? row->cells[i - 1].right : 0) + 100, .has_border = true};
 			row->count++;
 		}
 	} else {
-		for (int i = 0; i < reader->pending_count; i++) attributed_text_destroy(reader->pending[i]);
+		for (int i = 0; i < table->pending_count; i++) attributed_text_destroy(table->pending[i]);
 	}
-	reader->pending_count = 0;
+	table->pending_count = 0;
+}
+
+static void end_row(RtfReader *reader, int depth) {
+	while (reader->importer.depth > depth) close_table(reader);
+	if (reader->importer.depth == depth) add_row(&reader->tables[depth - 1]);
 }
 
 static int SDLCALL compare_edges(const void *a, const void *b) {
@@ -242,19 +253,20 @@ static int find_column(const float *edges, int count, float edge) {
 	return best;
 }
 
-// 各行右边缘的位置可能不同，合在一起得到全部的列。
-static void finish_rows(RtfReader *reader) {
-	if (reader->pending_count) end_row(reader);
-	if (!reader->row_count) return;
-	float *all = SDL_malloc((size_t)reader->row_count * CELL_LIMIT * sizeof *all), edges[CELL_LIMIT + 1] = {0}, fractions[CELL_LIMIT];
+// 结束最里面一层表格，放进外面一层打开的格子。各行右边缘的位置可能不同，合在一起得到全部的列。
+static void close_table(RtfReader *reader) {
+	RtfTable *table = &reader->tables[reader->importer.depth - 1];
+	if (text_importer_has_open_cell(&reader->importer)) collect_cell(reader); // 没有正常结束
+	if (table->pending_count) add_row(table);
+	float *all = SDL_malloc((size_t)SDL_max(table->row_count, 1) * CELL_LIMIT * sizeof *all), edges[CELL_LIMIT + 1] = {0}, fractions[CELL_LIMIT];
 	int total = 0, count = 0;
-	for (int i = 0; all && i < reader->row_count; i++) for (int k = 0; k < reader->rows[i].count; k++) all[total++] = reader->rows[i].cells[k].right;
+	for (int i = 0; all && i < table->row_count; i++) for (int k = 0; k < table->rows[i].count; k++) all[total++] = table->rows[i].cells[k].right;
 	if (total) SDL_qsort(all, (size_t)total, sizeof *all, compare_edges);
 	for (int i = 0; i < total && count < CELL_LIMIT; i++) if (all[i] - edges[count] > 2) edges[++count] = all[i];
 	SDL_free(all);
 	for (int i = 0; i < count; i++) fractions[i] = (edges[i + 1] - edges[i]) / edges[count];
-	for (int i = 0; i < reader->row_count; i++) {
-		RtfRow *row = &reader->rows[i];
+	for (int i = 0; i < table->row_count; i++) {
+		RtfRow *row = &table->rows[i];
 		int column = 0;
 		for (int k = 0; k < row->count; k++) {
 			const RtfCell *cell = &row->cells[k];
@@ -262,8 +274,8 @@ static void finish_rows(RtfReader *reader) {
 			while (cell->begins_columns && last + 1 < row->count && row->cells[last + 1].continues_columns) last++;
 			const int end = SDL_max(find_column(edges, count, row->cells[last].right), column + 1);
 			int rows = 1;
-			while (cell->begins_rows && i + rows < reader->row_count) { // 下面同一列的格子标明继续
-				const RtfRow *below = &reader->rows[i + rows];
+			while (cell->begins_rows && i + rows < table->row_count) { // 下面同一列的格子标明继续
+				const RtfRow *below = &table->rows[i + rows];
 				bool continues = false;
 				for (int m = 0; m < below->count; m++) continues |= below->cells[m].continues_rows && SDL_fabsf(below->cells[m].right - row->cells[last].right) < 2;
 				if (!continues) break;
@@ -280,8 +292,10 @@ static void finish_rows(RtfReader *reader) {
 			k = last;
 		}
 	}
-	for (int i = 0; i < reader->row_count; i++) for (int k = 0; k < CELL_LIMIT; k++) attributed_text_destroy(reader->rows[i].contents[k]);
-	reader->row_count = 0;
+	for (int i = 0; i < table->row_count; i++) for (int k = 0; k < CELL_LIMIT; k++) attributed_text_destroy(table->rows[i].contents[k]);
+	SDL_free(table->rows);
+	table->rows = NULL;
+	table->row_count = 0;
 	text_importer_end_table(&reader->importer, fractions, count);
 }
 
@@ -374,7 +388,7 @@ static void set_bullet(RtfReader *reader, Uint32 value) {
 // 整个组都属于另一部分。返回是否认识。
 static bool begin_destination(RtfReader *reader, const char *word) {
 	static const struct { const char *word; RtfDestination destination; } words[] = {
-		{"fonttbl", RTF_FONTS}, {"colortbl", RTF_COLORS}, {"listtable", RTF_LISTS}, {"leveltext", RTF_LEVEL_TEXT}, {"listoverridetable", RTF_OVERRIDES}, {"field", RTF_TEXT}, {"fldinst", RTF_INSTRUCTION}, {"fldrslt", RTF_TEXT}, {"pict", RTF_PICTURE},
+		{"fonttbl", RTF_FONTS}, {"colortbl", RTF_COLORS}, {"listtable", RTF_LISTS}, {"leveltext", RTF_LEVEL_TEXT}, {"listoverridetable", RTF_OVERRIDES}, {"field", RTF_TEXT}, {"fldinst", RTF_INSTRUCTION}, {"fldrslt", RTF_TEXT}, {"pict", RTF_PICTURE}, {"nesttableprops", RTF_TEXT}, {"nonesttables", RTF_SKIP},
 		{"stylesheet", RTF_SKIP}, {"info", RTF_SKIP}, {"header", RTF_SKIP}, {"footer", RTF_SKIP}, {"headerl", RTF_SKIP}, {"headerr", RTF_SKIP}, {"headerf", RTF_SKIP}, {"footerl", RTF_SKIP}, {"footerr", RTF_SKIP}, {"footerf", RTF_SKIP},
 		{"listtext", RTF_SKIP}, {"pntext", RTF_SKIP}, {"nonshppict", RTF_SKIP}, {"footnote", RTF_SKIP}, {"annotation", RTF_SKIP}, {"xe", RTF_SKIP}, {"tc", RTF_SKIP}, {"levelnumbers", RTF_SKIP}, {"listname", RTF_SKIP}, {"fontemb", RTF_SKIP}, {"falt", RTF_SKIP},
 		{"object", RTF_SKIP}, {"filetbl", RTF_SKIP}, {"revtbl", RTF_SKIP}, {"themedata", RTF_SKIP}, {"colorschememapping", RTF_SKIP}, {"datastore", RTF_SKIP}, {"latentstyles", RTF_SKIP}, {"NeXTGraphic", RTF_SKIP}
@@ -401,12 +415,14 @@ static bool begin_destination(RtfReader *reader, const char *word) {
 static bool perform_table_word(RtfReader *reader, const char *word, int value, bool has_value) {
 	#define IS(text) (SDL_strcmp(word, text) == 0)
 	RtfCell *cell = &reader->current;
+	RtfParagraph *paragraph = &get_state(reader)->paragraph;
+	RtfTable *table = &reader->tables[SDL_max(paragraph->depth, 1) - 1];
 	if (IS("trowd")) {
-		reader->definition_count = 0;
+		table->definition_count = 0;
 		*cell = (RtfCell){0};
 	} else if (IS("cellx")) {
 		cell->right = (float)value / TWIPS;
-		if (reader->definition_count < CELL_LIMIT) reader->definition[reader->definition_count++] = *cell;
+		if (table->definition_count < CELL_LIMIT) table->definition[table->definition_count++] = *cell;
 		*cell = (RtfCell){0};
 	} else if (IS("clcbpat")) cell->background = value > 0 && value < reader->color_count ? reader->colors[value] : (SDL_Color){0};
 	else if (IS("clvertalc")) cell->alignment = TEXT_VERTICAL_MIDDLE;
@@ -417,10 +433,12 @@ static bool perform_table_word(RtfReader *reader, const char *word, int value, b
 	else if (IS("clmrg")) cell->continues_columns = true;
 	else if (SDL_strncmp(word, "clbrdr", 6) == 0) cell->has_border = true;
 	else if (IS("brdrnil") || IS("brdrnone")) cell->has_border = false;
-	else if (IS("intbl")) get_state(reader)->paragraph.in_table = true;
-	else if (IS("itap")) get_state(reader)->paragraph.in_table = has_value && value > 0;
-	else if (IS("cell") || IS("nestcell")) end_cell(reader);
-	else if (IS("row") || IS("nestrow")) end_row(reader);
+	else if (IS("intbl")) paragraph->depth = SDL_max(paragraph->depth, 1);
+	else if (IS("itap")) paragraph->depth = has_value ? SDL_clamp(value, 0, TEXT_TABLE_DEPTH_LIMIT) : 0;
+	else if (IS("cell")) end_cell(reader, 1);
+	else if (IS("nestcell")) end_cell(reader, SDL_max(paragraph->depth, 2));
+	else if (IS("row")) end_row(reader, 1);
+	else if (IS("nestrow")) end_row(reader, SDL_max(paragraph->depth, 2));
 	else return false;
 	return true;
 }
@@ -518,6 +536,7 @@ static void perform_word(RtfReader *reader, const char *word, int value, bool ha
 	else if (IS("ql")) paragraph->alignment = TEXT_ALIGN_NATURAL;
 	else if (IS("qc")) paragraph->alignment = TEXT_ALIGN_CENTER;
 	else if (IS("qr")) paragraph->alignment = TEXT_ALIGN_RIGHT;
+	else if (IS("qj")) paragraph->alignment = TEXT_ALIGN_JUSTIFIED;
 	else if (IS("li") || IS("lin")) paragraph->left = (float)value / TWIPS;
 	else if (IS("ri") || IS("rin")) paragraph->right = (float)value / TWIPS;
 	else if (IS("fi")) paragraph->first = (float)value / TWIPS;
@@ -659,7 +678,7 @@ static void end_group(RtfReader *reader) {
 	}
 	const RtfParagraph paragraph = get_state(reader)->paragraph;
 	reader->depth--;
-	if (ended == RTF_TEXT && outer == RTF_TEXT && !text_importer_is_empty(&reader->importer)) get_state(reader)->paragraph.in_table = paragraph.in_table;
+	if (ended == RTF_TEXT && outer == RTF_TEXT && !text_importer_is_empty(&reader->importer)) get_state(reader)->paragraph.depth = paragraph.depth;
 }
 
 AttributedText *attributed_text_create_rtf(const char *rtf, size_t length) {
@@ -687,24 +706,34 @@ AttributedText *attributed_text_create_rtf(const char *rtf, size_t length) {
 	flush_bytes(reader);
 	reader->depth = 0;
 	reader->stack[0].destination = RTF_TEXT;
-	if (reader->cell_open) end_cell(reader);
-	finish_rows(reader);
+	while (reader->importer.depth) close_table(reader);
 	AttributedText *text = text_importer_finish(&reader->importer);
 	for (int i = 0; i < reader->link_count; i++) SDL_free(reader->links[i]);
 	SDL_free(reader->bytes.data);
 	SDL_free(reader->instruction.data);
 	SDL_free(reader->picture.data);
-	SDL_free(reader->rows);
 	SDL_free(reader);
 	return text;
 }
 
 // MARK: ---写出---
+// 一行的格子。跨行的格子在下面几行中也要写出，标明继续。
+typedef struct RowCell {
+	const TextTableCell *cell;
+	bool continues;
+} RowCell;
+
+typedef struct RowState {
+	RowCell cells[CELL_LIMIT];
+	int count, next;
+} RowState;
+
 typedef struct RtfWriter {
 	TextBuffer buffer;
 	const AttributedText *text;
 	SDL_Color *colors;
 	int color_count;
+	RowState rows[TEXT_TABLE_DEPTH_LIMIT]; // 每一层表格正在写出的一行
 } RtfWriter;
 
 static int get_color_index(RtfWriter *writer, SDL_Color color) {
@@ -805,33 +834,25 @@ static void write_lists(TextBuffer *buffer) {
 	text_buffer_print(buffer, "}\n");
 }
 
-// 一行的定义。跨行的格子在下面几行中也要写出，标明继续。返回这一行有几格需要写出。
-typedef struct RowCell {
-	const TextTableCell *cell;
-	bool continues;
-} RowCell;
-
-static int collect_row(const RtfWriter *writer, size_t start, int row, RowCell *cells) {
-	const TextTableCell *first = attributed_text_get_paragraph(writer->text, start).cell, *found[CELL_LIMIT] = {NULL};
+// start 在 cell 中，找到同一行的全部格子。
+static void collect_row(const RtfWriter *writer, size_t start, const TextTableCell *cell, RowState *row) {
+	const TextTableCell *found[CELL_LIMIT] = {NULL}, *other;
 	const char *string = attributed_text_get_string(writer->text);
 	const size_t length = attributed_text_get_length(writer->text);
-	while (start && attributed_text_get_paragraph(writer->text, start - 1).cell && attributed_text_get_paragraph(writer->text, start - 1).cell->table == first->table) { // 到表格的开头
+	while (start && text_table_cell_get_ancestor(attributed_text_get_paragraph(writer->text, start - 1).cell, cell->table)) { // 到表格的开头
 		start--;
 		while (start && string[start - 1] != '\n') start--;
 	}
-	while (start < length) {
-		const TextTableCell *cell = attributed_text_get_paragraph(writer->text, start).cell;
-		if (!cell || cell->table != first->table || cell->row > row) break;
-		if (cell->row + cell->row_span > row) found[cell->column] = cell;
+	while (start < length && (other = text_table_cell_get_ancestor(attributed_text_get_paragraph(writer->text, start).cell, cell->table)) && other->row <= cell->row) {
+		if (other->row + other->row_span > cell->row) found[other->column] = other;
 		const char *next = SDL_strchr(string + start, '\n');
 		start = next ? (size_t)(next - string) + 1 : length;
 	}
-	int count = 0;
-	for (int i = 0; i < CELL_LIMIT; i++) if (found[i]) cells[count++] = (RowCell){found[i], found[i]->row < row};
-	return count;
+	*row = (RowState){0};
+	for (int i = 0; i < CELL_LIMIT; i++) if (found[i]) row->cells[row->count++] = (RowCell){found[i], found[i]->row < cell->row};
 }
 
-static void begin_row(RtfWriter *writer, const RowCell *cells, int count) {
+static void write_row_definition(RtfWriter *writer, const RowCell *cells, int count) {
 	TextBuffer *buffer = &writer->buffer;
 	const TextTable *table = cells[0].cell->table;
 	const int columns = text_table_get_column_count(table);
@@ -865,9 +886,10 @@ static void begin_row(RtfWriter *writer, const RowCell *cells, int count) {
 
 static void write_paragraph_style(RtfWriter *writer, const ParagraphStyle *style) {
 	TextBuffer *buffer = &writer->buffer;
-	text_buffer_print(buffer, style->cell ? "\\pard\\intbl\\itap1" : "\\pard");
+	text_buffer_print(buffer, style->cell ? "\\pard\\intbl\\itap%d" : "\\pard", text_table_cell_get_depth(style->cell));
 	if (style->alignment == TEXT_ALIGN_CENTER) text_buffer_print(buffer, "\\qc");
 	if (style->alignment == TEXT_ALIGN_RIGHT) text_buffer_print(buffer, "\\qr");
+	if (style->alignment == TEXT_ALIGN_JUSTIFIED) text_buffer_print(buffer, "\\qj");
 	if (style->spacing_before > 0) text_buffer_print(buffer, "\\sb%d", (int)(style->spacing_before * TWIPS));
 	if (style->spacing > 0) text_buffer_print(buffer, "\\sa%d", (int)(style->spacing * TWIPS));
 	if (style->line_height_multiple > 0) text_buffer_print(buffer, "\\sl%d\\slmult1", (int)SDL_lroundf(style->line_height_multiple * 240));
@@ -890,32 +912,55 @@ static void write_list_text(RtfWriter *writer, const ExportedParagraph *paragrap
 	text_buffer_print(&writer->buffer, "\\tab }");
 }
 
+static void write_continued(RtfWriter *writer, int depth) {
+	RowState *row = &writer->rows[depth - 1];
+	for (; row->next < row->count && row->cells[row->next].continues; row->next++) text_buffer_print(&writer->buffer, "\\pard\\intbl\\itap%d\\%s\n", depth, depth > 1 ? "nestcell" : "cell");
+}
+
+static void begin_cell(RtfWriter *writer, size_t start, const TextTableCell *cell, int depth) {
+	RowState *row = &writer->rows[depth - 1];
+	if (row->next == row->count) {
+		collect_row(writer, start, cell, row);
+		if (depth == 1) write_row_definition(writer, row->cells, row->count);
+	}
+	write_continued(writer, depth);
+}
+
+// 里面的表格一行结束之后才写出定义，与 Word 相同。
+static void finish_cell(RtfWriter *writer, int depth) {
+	RowState *row = &writer->rows[depth - 1];
+	text_buffer_print(&writer->buffer, depth > 1 ? "\\nestcell\n" : "\\cell\n");
+	row->next++;
+	write_continued(writer, depth);
+	if (row->next < row->count) return;
+	if (depth > 1) {
+		text_buffer_print(&writer->buffer, "{\\*\\nesttableprops");
+		write_row_definition(writer, row->cells, row->count);
+	}
+	text_buffer_print(&writer->buffer, depth > 1 ? "\\nestrow}\n" : "\\row\n");
+}
+
 char *attributed_text_copy_rtf(const AttributedText *text, size_t *length) {
 	RtfWriter writer = {.text = text};
 	TextExporter exporter = {.text = text};
 	ExportedParagraph paragraph;
-	RowCell cells[CELL_LIMIT];
-	int cell_count = 0, next_cell = 0;
 	while (text_exporter_next(&exporter, &paragraph)) {
-		const TextTableCell *cell = paragraph.style.cell;
-		if (paragraph.begins_cell) {
-			if (next_cell == cell_count) {
-				cell_count = collect_row(&writer, paragraph.start, cell->row, cells);
-				next_cell = 0;
-				begin_row(&writer, cells, cell_count);
-			}
-			while (next_cell < cell_count && cells[next_cell].continues) text_buffer_print(&writer.buffer, "\\pard\\intbl\\itap1\\cell\n"), next_cell++;
+		const TextTableCell *cells[TEXT_TABLE_DEPTH_LIMIT], *cell = paragraph.style.cell; // 由外到内
+		const int depth = text_table_cell_get_depth(cell);
+		for (int i = depth - 1; i >= 0; i--, cell = text_table_get_container(cell->table)) cells[i] = cell;
+		for (int i = 0; i < depth; i++) {
+			if (text_table_cell_get_ancestor(paragraph.previous_cell, cells[i]->table) != cells[i]) begin_cell(&writer, paragraph.start, cells[i], i + 1);
 		}
 		write_paragraph_style(&writer, &paragraph.style);
 		write_list_text(&writer, &paragraph);
 		write_runs(&writer, paragraph.start, paragraph.length);
-		if (!paragraph.ends_cell) {
-			if (!paragraph.last) text_buffer_print(&writer.buffer, "\\par\n");
-			continue;
+		bool finished = false;
+		for (int i = depth - 1; i >= 0; i--) {
+			if (text_table_cell_get_ancestor(paragraph.next_cell, cells[i]->table) == cells[i]) break;
+			finish_cell(&writer, i + 1);
+			finished = true;
 		}
-		text_buffer_print(&writer.buffer, "\\cell\n");
-		for (next_cell++; next_cell < cell_count && cells[next_cell].continues; next_cell++) text_buffer_print(&writer.buffer, "\\pard\\intbl\\itap1\\cell\n");
-		if (next_cell == cell_count) text_buffer_print(&writer.buffer, "\\row\n");
+		if (!finished && !paragraph.last) text_buffer_print(&writer.buffer, "\\par\n");
 	}
 	// 颜色在前面，写完之后才知道用了哪些。
 	TextBuffer result = {0};

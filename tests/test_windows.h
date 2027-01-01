@@ -518,6 +518,51 @@ static void SDLCALL note_open_file(const char *path, void *context) {
 	log_run_call(context, path);
 }
 
+// 工具面板浮在其他窗口上面，切换到别的应用时隐藏，回来时恢复，与 NSPanel 相同。
+static void test_utility_panel(void) {
+	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+	const bool ready = SDL_InitSubSystem(SDL_INIT_VIDEO);
+	Window *window = ready ? window_create("main", 200, 100, WINDOW_STYLE_BORDERLESS) : NULL;
+	Window *panel = window ? window_create("panel", 200, 100, WINDOW_STYLE_TITLED | WINDOW_STYLE_UTILITY) : NULL;
+	if (!panel) {
+		printf("SKIP: %s，没有可用的窗口或显卡\n", __func__);
+		window_close_all();
+		if (ready) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+		return;
+	}
+	assert(SDL_GetWindowFlags(panel->handle) & SDL_WINDOW_ALWAYS_ON_TOP && !(SDL_GetWindowFlags(window->handle) & SDL_WINDOW_ALWAYS_ON_TOP));
+	panel->released_when_closed = false;
+	SDL_SetWindowOpacity(window->handle, 0); // 不在屏幕上闪一下
+	SDL_SetWindowOpacity(panel->handle, 0);
+	window_order_front(window);
+	window_order_front(panel);
+	assert(window_is_visible(window) && window_is_visible(panel));
+	window_set_application_active(true);
+	window_set_application_active(false);
+	assert(window_is_visible(window) && !window_is_visible(panel));
+	window_set_application_active(true);
+	assert(window_is_visible(panel));
+	// 没有激活时才要求显示的，等到回来。
+	window_order_out(panel);
+	window_set_application_active(false);
+	window_order_front(panel);
+	assert(!window_is_visible(panel));
+	window_set_application_active(true);
+	assert(window_is_visible(panel));
+	// 暂时隐藏时关闭的，回来时不再出现。
+	window_set_application_active(false);
+	window_close(panel);
+	window_set_application_active(true);
+	assert(!window_is_visible(panel));
+	window_order_front(panel);
+	assert(window_is_visible(panel));
+	window_close_all();
+	window_take_closed();
+	SDL_QuitSubSystem(SDL_INIT_VIDEO);
+	SDL_ResetHint(SDL_HINT_MAC_BACKGROUND_APP);
+	printf("PASS: %s\n", __func__);
+}
+
 static void test_application_run(void) {
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
 	RunCalls run_calls = {0};

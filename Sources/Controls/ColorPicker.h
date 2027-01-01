@@ -6,7 +6,7 @@
 
 typedef struct ColorPicker ColorPicker;
 
-// 选择任意的颜色，有色轮和滑块两种方式，与 NSColorPanel 的前两页相同，三个平台都一样。一般使用 ColorWell，由它打开。
+// 选择任意的颜色，有色轮、滑块、调色板、图像和铅笔五种方式，与 NSColorPanel 的五页相同，三个平台都一样。一般使用 ColorWell，由它打开。
 //
 //	ColorPicker *picker = color_picker_create();
 //	color_picker_set_color(picker, brush);
@@ -23,6 +23,9 @@ struct ColorPicker {
 	float hue, saturation, brightness; // 0–1。灰色时仍然记得原来的色相
 	SegmentedControl modes;
 	View pages, wheel_page, slider_page, wheel;
+	struct ColorPaletteView *palettes; // 以下三页第一次显示时创建
+	struct ColorImageView *images;
+	struct ColorPencilView *pencils;
 	struct { View base; int channel; Gradient gradient; } tracks[5]; // 亮度、红、绿、蓝、不透明度
 	struct { View row, line; Label label; } rows[5];             // 红、绿、蓝、十六进制、不透明度
 	TextField fields[5];
@@ -34,3 +37,9 @@ void color_picker_init(ColorPicker *picker);
 // 不调用 on_change。没有打开 shows_alpha 时，变成不透明的颜色。
 void color_picker_set_color(ColorPicker *picker, SDL_Color color);
 void color_picker_set_shows_alpha(ColorPicker *picker, bool shows_alpha);
+
+typedef enum ColorPickerMode { COLOR_PICKER_WHEEL, COLOR_PICKER_SLIDERS, COLOR_PICKER_PALETTES, COLOR_PICKER_IMAGE, COLOR_PICKER_PENCILS, COLOR_PICKER_MODE_COUNT } ColorPickerMode;
+void color_picker_set_mode(ColorPicker *picker, ColorPickerMode mode);
+// 加上应用自己的颜色和图片，见 ColorPaletteView.h 和 ColorImageView.h。内存不足时为 NULL。
+struct ColorPaletteView *color_picker_get_palette_view(ColorPicker *picker);
+struct ColorImageView *color_picker_get_image_view(ColorPicker *picker);

@@ -1,6 +1,7 @@
 #include "TextField.h"
 #include "ControlText.h"
 #include "TextEditing.h"
+#include "TextService.h"
 #include "Graphics/Renderer.h"
 #include "Platform/SystemFocus.h"
 #include "View/Cursor.h"
@@ -436,9 +437,20 @@ static bool is_deletion(SDL_Keycode key, SDL_Keymod mod) {
 }
 
 // 与 NSTextView 的 validateUserInterfaceItem: 相同。
+// 选中的文字，用完后 SDL_free。没有选中时为 NULL。
+static char *create_selected(const TextField *field) {
+	return has_selection(field) ? SDL_strndup(field->text + get_start(field), get_end(field) - get_start(field)) : NULL;
+}
+
 static CommandState SDLCALL validate_command(View *view, Command command, MenuItem *item) {
-	(void)item;
 	const TextField *field = TO_VIEW(view, TextField);
+	if (text_service_has_command(command)) {
+		if (hides_text(field)) return COMMAND_DISABLED;
+		char *selected = create_selected(field);
+		const CommandState state = text_service_validate(command, selected, field->length, item);
+		SDL_free(selected);
+		return state;
+	}
 	const struct TextHistory *history = field->history;
 	bool valid = false;
 	switch (command) {
@@ -459,6 +471,12 @@ static void SDLCALL perform_command(View *view, Command command) {
 	TextField *field = TO_VIEW(view, TextField);
 	bool changed = false;
 	finish_composition(field);
+	if (text_service_has_command(command)) {
+		char *selected = create_selected(field);
+		text_service_perform(view, command, selected ? selected : field->text, field->label.font ? TTF_GetFontSize(field->label.font) : metrics[field->control_size].font_size);
+		SDL_free(selected);
+		return;
+	}
 	if (command == COMMAND_UNDO || command == COMMAND_REDO) changed = restore(field, command == COMMAND_REDO);
 	if (command == COMMAND_COPY || command == COMMAND_CUT) copy_selection(field);
 	if (command == COMMAND_CUT || command == COMMAND_DELETE) changed = delete_to(field, field->caret);
@@ -657,7 +675,7 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	field->keeps_selection = !view->is_first_responder;
 	view_become_first_responder(view);
 	view_set_needs_display(view);
-	return view->menu ? view->menu : text_get_edit_menu();
+	return view->menu ? view->menu : hides_text(field) ? text_get_secure_edit_menu() : text_get_edit_menu();
 }
 
 // 选中的文字，没有选中时为光标。

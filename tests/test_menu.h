@@ -1,4 +1,5 @@
 #pragma once
+#include "Controls/TextEditing.h"
 #include "Controls/Button.h"
 #include "Controls/Menu.h"
 #include "Controls/ScrollView.h"
@@ -401,6 +402,19 @@ static View *SDLCALL create_plain_cell(TableView *table, int row) {
 	return view_create();
 }
 
+// 默认的右键菜单中某个命令所在的行，前面的几项不一定都有。
+static const View *get_edit_row(const View *root, Command command) {
+	int row = 0;
+	bool line = true; // 开头和连着的分隔线不显示
+	for (const MenuItem *item = text_get_edit_menu()->first_item; item; item = item->next) {
+		if (item->command == command) return get_menu_row(root, 0, row);
+		if (item->hidden || (item->is_separator && line)) continue;
+		line = item->is_separator;
+		row++;
+	}
+	return NULL;
+}
+
 static void test_menu_controls(void) {
 	MenuStage stage;
 	init_menu_stage(&stage);
@@ -431,10 +445,10 @@ static void test_menu_controls(void) {
 	assert(field.base.is_first_responder && field.anchor == 0 && field.caret == 5 && get_menu_panel(root, 0));
 	menu_key(root, SDLK_X, 0); // 菜单打开时不会输入
 	assert(SDL_strcmp(field.text, "hello world") == 0);
-	menu_left_click(root, get_menu_row(root, 0, 0)->x + 20, get_menu_row(root, 0, 0)->y + 10); // 剪切
+	menu_left_click(root, get_edit_row(root, COMMAND_CUT)->x + 20, get_edit_row(root, COMMAND_CUT)->y + 10);
 	assert(SDL_strcmp(field.text, " world") == 0);
 	menu_right_click(root, field.base.x + 30, field.base.y + 10);
-	menu_left_click(root, get_menu_row(root, 0, 3)->x + 20, get_menu_row(root, 0, 3)->y + 10); // 全选
+	menu_left_click(root, get_edit_row(root, COMMAND_SELECT_ALL)->x + 20, get_edit_row(root, COMMAND_SELECT_ALL)->y + 10);
 	assert(field.anchor == 0 && field.caret == 6);
 	menu_right_click(root, field.base.x + 30, field.base.y + 10);
 	view_destroy(&field.base); // 打开时销毁

@@ -50,20 +50,50 @@ Command text_get_command(const KeyPress *press) {
 	}
 }
 
-static Menu *edit_menu; // 文字按系统的语言，中文和英文
+static Menu *edit_menu, *secure_menu; // 文字按系统的语言，中文和英文
+
+typedef struct EditItem {
+	Command command; // COMMAND_NONE 为分隔线
+	const char *english, *chinese;
+} EditItem;
+
+static void add_items(Menu *menu, const EditItem *items, size_t count) {
+	const bool chinese = prefers_chinese();
+	for (size_t i = 0; i < count; i++) {
+		if (items[i].command) menu_add_command(menu, chinese ? items[i].chinese : items[i].english, items[i].command, 0);
+		else menu_add_separator(menu);
+	}
+}
+
+void text_add_edit_items(Menu *menu) {
+	static const EditItem items[] = {
+		{COMMAND_LOOK_UP, "Look Up", "查询"}, {COMMAND_TRANSLATE, "Translate", "翻译"}, {COMMAND_NONE, NULL, NULL}, {COMMAND_SEARCH_WEB, "Search", "搜索"}, {COMMAND_NONE, NULL, NULL},
+		{COMMAND_CUT, "Cut", "剪切"}, {COMMAND_COPY, "Copy", "拷贝"}, {COMMAND_PASTE, "Paste", "粘贴"}, {COMMAND_PASTE_AND_MATCH_STYLE, "Paste and Match Style", "粘贴并匹配样式"},
+		{COMMAND_SELECT_ALL, "Select All", "全选"}, {COMMAND_NONE, NULL, NULL}, {COMMAND_SHARE, "Share…", "共享…"}
+	};
+	add_items(menu, items, SDL_arraysize(items));
+}
 
 Menu *text_get_edit_menu(void) {
 	if (edit_menu) return edit_menu;
-	static const Command commands[] = {COMMAND_CUT, COMMAND_COPY, COMMAND_PASTE, COMMAND_SELECT_ALL};
-	static char *const titles[2][SDL_arraysize(commands)] = {{"Cut", "Copy", "Paste", "Select All"}, {"剪切", "拷贝", "粘贴", "全选"}};
-	bool chinese = prefers_chinese();
 	edit_menu = menu_create();
-	for (size_t i = 0; edit_menu && i < SDL_arraysize(commands); i++) menu_add_command(edit_menu, titles[chinese][i], commands[i], 0);
+	if (edit_menu) text_add_edit_items(edit_menu);
 	return edit_menu;
 }
 
+Menu *text_get_secure_edit_menu(void) {
+	static const EditItem items[] = {
+		{COMMAND_CUT, "Cut", "剪切"}, {COMMAND_COPY, "Copy", "拷贝"}, {COMMAND_PASTE, "Paste", "粘贴"}, {COMMAND_DELETE, "Delete", "删除"}, {COMMAND_SELECT_ALL, "Select All", "全选"}
+	};
+	if (secure_menu) return secure_menu;
+	secure_menu = menu_create();
+	if (secure_menu) add_items(secure_menu, items, SDL_arraysize(items));
+	return secure_menu;
+}
+
 void text_close_edit_menu(const View *view) {
-	if (edit_menu && edit_menu->is_open && edit_menu->view == view) menu_cancel_tracking();
+	const Menu *const menus[] = {edit_menu, secure_menu};
+	for (int i = 0; i < 2; i++) if (menus[i] && menus[i]->is_open && menus[i]->view == view) menu_cancel_tracking();
 }
 
 bool text_copy_to_clipboard(const char *text, size_t length) {

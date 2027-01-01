@@ -42,22 +42,32 @@ void text_importer_end_paragraph(TextImporter *importer, TextStyle style) {
 	importer->start = attributed_text_get_length(importer->target);
 }
 
+static ImportedTable *get_table(TextImporter *importer) {
+	return importer->depth ? &importer->tables[importer->depth - 1] : NULL;
+}
+
+bool text_importer_begin_table(TextImporter *importer) {
+	if (importer->depth == TEXT_TABLE_DEPTH_LIMIT) return false;
+	importer->tables[importer->depth++] = (ImportedTable){0};
+	return true;
+}
+
+bool text_importer_has_open_cell(const TextImporter *importer) {
+	return importer->depth && importer->tables[importer->depth - 1].open.content;
+}
+
 void text_importer_begin_cell(TextImporter *importer, int row, int column, int row_span, int column_span, TextTableCellStyle style) {
-	AttributedText *content = attributed_text_create(NULL);
-	if (!content || importer->target != importer->text) {
-		attributed_text_destroy(content);
-		return;
-	}
-	importer->outer_start = importer->start;
-	importer->outer_paragraph = importer->paragraph;
+	ImportedTable *table = get_table(importer);
+	AttributedText *content = table && !table->open.content ? attributed_text_create(NULL) : NULL;
+	if (!content) return;
+	table->open = (ImportedCell){content, row, column, row_span, column_span, style};
+	table->outer = importer->target;
+	table->outer_start = importer->start;
+	table->outer_paragraph = importer->paragraph;
 	importer->target = content;
 	importer->start = 0;
 	importer->paragraph = (ParagraphStyle){0};
-	importer->cell_row = row;
-	importer->cell_column = column;
-	importer->cell_row_span = row_span;
-	importer->cell_column_span = column_span;
-	importer->cell_style = style;
+	importer->ends_with_table = false;
 }
 
 // 去掉末尾的一个换行符。
@@ -67,54 +77,66 @@ static void trim_newline(AttributedText *text) {
 }
 
 void text_importer_add_cell(TextImporter *importer, AttributedText *content, int row, int column, int row_span, int column_span, TextTableCellStyle style) {
-	if (importer->cell_count == importer->cell_capacity) {
-		const int capacity = SDL_max(16, importer->cell_capacity * 2);
-		ImportedCell *cells = SDL_realloc(importer->cells, (size_t)capacity * sizeof *cells);
-		if (!cells) {
-			attributed_text_destroy(content);
-			return;
+	ImportedTable *table = get_table(importer);
+	if (table && table->count == table->capacity) {
+		const int capacity = SDL_max(16, table->capacity * 2);
+		ImportedCell *cells = SDL_realloc(table->cells, (size_t)capacity * sizeof *cells);
+		if (cells) {
+			table->cells = cells;
+			table->capacity = capacity;
 		}
-		importer->cells = cells;
-		importer->cell_capacity = capacity;
 	}
-	importer->cells[importer->cell_count++] = (ImportedCell){content, row, column, row_span, column_span, style};
+	if (table && table->count < table->capacity) table->cells[table->count++] = (ImportedCell){content, row, column, row_span, column_span, style};
+	else attributed_text_destroy(content);
+}
+
+AttributedText *text_importer_take_cell(TextImporter *importer) {
+	if (!text_importer_has_open_cell(importer)) return NULL;
+	ImportedTable *table = get_table(importer);
+	AttributedText *content = table->open.content;
+	if (text_importer_is_empty(importer)) trim_newline(content);
+	else apply_paragraph(importer);
+	table->open.content = NULL;
+	importer->target = table->outer;
+	importer->start = table->outer_start;
+	importer->paragraph = table->outer_paragraph;
+	return content;
 }
 
 void text_importer_end_cell(TextImporter *importer) {
-	if (importer->target == importer->text) return;
-	if (text_importer_is_empty(importer)) trim_newline(importer->target);
-	else apply_paragraph(importer);
-	text_importer_add_cell(importer, importer->target, importer->cell_row, importer->cell_column, importer->cell_row_span, importer->cell_column_span, importer->cell_style);
-	importer->target = importer->text;
-	importer->start = importer->outer_start;
-	importer->paragraph = importer->outer_paragraph;
+	AttributedText *content = text_importer_take_cell(importer);
+	if (!content) return;
+	const ImportedCell *cell = &get_table(importer)->open;
+	text_importer_add_cell(importer, content, cell->row, cell->column, cell->row_span, cell->column_span, cell->style);
 }
 
 void text_importer_end_table(TextImporter *importer, const float *fractions, int column_count) {
 	text_importer_end_cell(importer);
+	ImportedTable *parts = get_table(importer);
+	if (!parts) return;
 	int columns = 0;
-	for (int i = 0; i < importer->cell_count; i++) columns = SDL_max(columns, importer->cells[i].column + importer->cells[i].column_span);
+	for (int i = 0; i < parts->count; i++) columns = SDL_max(columns, parts->cells[i].column + parts->cells[i].column_span);
 	TextTable *table = columns ? text_table_create(columns) : NULL;
 	if (table && !text_importer_is_empty(importer)) text_importer_end_paragraph(importer, (TextStyle){0});
 	for (int i = 0; table && fractions && column_count == columns && i < columns; i++) text_table_set_column_width(table, i, fractions[i], true);
-	for (int i = 0; i < importer->cell_count; i++) {
-		ImportedCell *part = &importer->cells[i];
+	for (int i = 0; i < parts->count; i++) {
+		ImportedCell *part = &parts->cells[i];
 		TextTableCell *cell = table && part->column < TEXT_TABLE_COLUMN_LIMIT ? text_table_cell_create(table, part->row, part->column, part->row_span, part->column_span, part->style) : NULL;
-		if (cell) attributed_text_append_cell(importer->text, cell, part->content);
+		if (cell) attributed_text_append_cell(importer->target, cell, part->content);
 		text_table_cell_release(cell);
 		attributed_text_destroy(part->content);
 	}
 	if (table) importer->ends_with_table = true;
-	importer->cell_count = 0;
-	importer->start = attributed_text_get_length(importer->text);
+	SDL_free(parts->cells);
+	importer->depth--;
+	importer->start = attributed_text_get_length(importer->target);
 	text_table_release(table);
 }
 
 AttributedText *text_importer_finish(TextImporter *importer) {
-	if (importer->cell_count || importer->target != importer->text) text_importer_end_table(importer, NULL, 0);
+	while (importer->depth) text_importer_end_table(importer, NULL, 0);
 	if (!text_importer_is_empty(importer)) apply_paragraph(importer);
 	else if (!importer->ends_with_table) trim_newline(importer->text);
-	SDL_free(importer->cells);
 	return importer->text;
 }
 
@@ -171,10 +193,8 @@ bool text_exporter_next(TextExporter *exporter, ExportedParagraph *paragraph) {
 	const size_t end = found ? (size_t)(found - string) : length;
 	const ParagraphStyle style = attributed_text_get_paragraph(exporter->text, start);
 	*paragraph = (ExportedParagraph){.start = start, .length = end - start, .style = style, .last = !found};
-	if (style.cell) {
-		paragraph->begins_cell = !start || attributed_text_get_paragraph(exporter->text, start - 1).cell != style.cell;
-		paragraph->ends_cell = !found || end + 1 == length || attributed_text_get_paragraph(exporter->text, end + 1).cell != style.cell;
-	}
+	if (start) paragraph->previous_cell = attributed_text_get_paragraph(exporter->text, start - 1).cell;
+	if (found && end + 1 < length) paragraph->next_cell = attributed_text_get_paragraph(exporter->text, end + 1).cell;
 	const int count = (int)SDL_arraysize(exporter->numbers), level = SDL_clamp(style.list_level, 0, count - 1);
 	for (int i = style.list_marker ? level + 1 : 0; i < count; i++) exporter->markers[i] = TEXT_LIST_NONE;
 	if (style.list_marker) {

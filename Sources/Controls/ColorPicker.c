@@ -1,11 +1,15 @@
 #include "ColorPicker.h"
+#include "ColorImageView.h"
+#include "ColorPaletteView.h"
+#include "ColorPencilView.h"
 #include "ControlDraw.h"
+#include "Shape.h"
 #include "Foundation/utils.h"
 #include <stdlib.h>
 
 // 以下从 macOS 27 的 NSColorPanel 的视图中读取。
 #define WIDTH 226.0f
-#define WHEEL_SIZE 180.0f
+#define WHEEL_SIZE 191.0f
 #define TRACK_HEIGHT 22.0f
 #define KNOB_SIZE 20.0f
 #define KNOB_BORDER 3.0f
@@ -14,7 +18,7 @@
 #define FIELD_GAP 8.0f
 #define LABEL_SIZE 11.0f
 #define CHECK_COUNT 3 // 透明的格子有几行
-#define PAGE_HEIGHT 222.0f // 两种方式一样高，切换时窗口的大小不变
+#define PAGE_HEIGHT 243.0f // 几种方式一样高，切换时窗口的大小不变
 
 enum { TRACK_BRIGHTNESS, TRACK_RED, TRACK_GREEN, TRACK_BLUE, TRACK_ALPHA, TRACK_COUNT };
 enum { FIELD_RED, FIELD_GREEN, FIELD_BLUE, FIELD_HEX, FIELD_ALPHA, FIELD_COUNT };
@@ -94,6 +98,12 @@ static void update_fields(ColorPicker *picker) {
 	view_set_needs_display(&picker->base);
 }
 
+// 在其他页中改变颜色之后，选中同样的一种。正在使用的一页自己已经选中。
+static void update_pages(ColorPicker *picker) {
+	if (picker->palettes && !picker->palettes->base.hidden) color_palette_view_set_color(picker->palettes, picker->color);
+	if (picker->pencils) color_pencil_view_set_color(picker->pencils, picker->color);
+}
+
 // 之后不能再使用 picker，on_change 中可能已经释放。
 static void change_color(ColorPicker *picker, SDL_Color color, bool keeps_hsv) {
 	if (!picker->shows_alpha) color.a = 255;
@@ -101,14 +111,18 @@ static void change_color(ColorPicker *picker, SDL_Color color, bool keeps_hsv) {
 	picker->color = color;
 	if (!keeps_hsv) update_hsv(picker);
 	update_fields(picker);
+	update_pages(picker);
 	if (changed && picker->on_change) picker->on_change(picker);
 }
 
 void color_picker_set_color(ColorPicker *picker, SDL_Color color) {
 	if (!picker->shows_alpha) color.a = 255;
+	const bool changed = SDL_memcmp(&color, &picker->color, sizeof color) != 0;
 	picker->color = color;
 	update_hsv(picker);
 	update_fields(picker);
+	update_pages(picker);
+	if (changed && picker->images) color_image_view_clear_point(picker->images);
 }
 
 // MARK: ---色轮---
@@ -297,12 +311,90 @@ static void SDLCALL submit_field(TextField *field) {
 	field->base.is_first_responder = focused;
 }
 
-// MARK: ---LifeCycle---
-static void SDLCALL change_mode(SegmentedControl *control, int segment) {
-	ColorPicker *picker = control->userdata;
-	view_set_hidden(&picker->wheel_page, segment != 0);
-	view_set_hidden(&picker->slider_page, segment != 1);
+// MARK: ---其他几页---
+static void change_rgb(ColorPicker *picker, SDL_Color color) {
+	color.a = picker->color.a;
+	change_color(picker, color, false);
 }
+
+static void SDLCALL pick_from_palette(ColorPaletteView *view, SDL_Color color) {
+	change_rgb(find_picker(&view->base), color);
+}
+
+static void SDLCALL pick_from_image(ColorImageView *view, SDL_Color color) {
+	change_rgb(find_picker(&view->base), color);
+}
+
+static void SDLCALL pick_from_pencils(ColorPencilView *view, SDL_Color color) {
+	change_rgb(find_picker(&view->base), color);
+}
+
+static void add_page(ColorPicker *picker, View *page) {
+	if (!page) return;
+	page->hidden = true;
+	view_add_subview(&picker->pages, page);
+	view_release(page); // 由 picker 持有
+}
+
+ColorPaletteView *color_picker_get_palette_view(ColorPicker *picker) {
+	if (picker->palettes) return picker->palettes;
+	picker->palettes = color_palette_view_create();
+	if (picker->palettes) picker->palettes->on_select = pick_from_palette;
+	add_page(picker, color_palette_view_as_view(picker->palettes));
+	return picker->palettes;
+}
+
+ColorImageView *color_picker_get_image_view(ColorPicker *picker) {
+	if (picker->images) return picker->images;
+	picker->images = color_image_view_create();
+	if (picker->images) picker->images->on_select = pick_from_image;
+	add_page(picker, color_image_view_as_view(picker->images));
+	return picker->images;
+}
+
+static ColorPencilView *get_pencils(ColorPicker *picker) {
+	if (picker->pencils) return picker->pencils;
+	picker->pencils = color_pencil_view_create();
+	if (picker->pencils) picker->pencils->on_select = pick_from_pencils;
+	add_page(picker, color_pencil_view_as_view(picker->pencils));
+	return picker->pencils;
+}
+
+void color_picker_set_mode(ColorPicker *picker, ColorPickerMode mode) {
+	if (mode == COLOR_PICKER_PALETTES) color_picker_get_palette_view(picker);
+	if (mode == COLOR_PICKER_IMAGE) color_picker_get_image_view(picker);
+	if (mode == COLOR_PICKER_PENCILS) get_pencils(picker);
+	View *const pages[] = {&picker->wheel_page, &picker->slider_page, color_palette_view_as_view(picker->palettes), color_image_view_as_view(picker->images), color_pencil_view_as_view(picker->pencils)};
+	for (int i = 0; i < COLOR_PICKER_MODE_COUNT; i++) if (pages[i]) view_set_hidden(pages[i], i != (int)mode);
+	segmented_control_set_selected(&picker->modes, mode, true);
+	update_pages(picker);
+}
+
+static void SDLCALL change_mode(SegmentedControl *control, int segment) {
+	color_picker_set_mode(control->userdata, (ColorPickerMode)segment);
+}
+
+// 依次为色轮、滑块、几种颜色、图片和铅笔，大小为 16 × 16。
+static View *create_mode_icon(int mode) {
+	static const char *const data[COLOR_PICKER_MODE_COUNT] = {
+		"M8 1.6A6.4 6.4 0 1 1 8 14.4A6.4 6.4 0 1 1 8 1.6ZM8 1.6V14.4M2.46 4.8L13.54 11.2M13.54 4.8L2.46 11.2",
+		"M1.6 4H4M8 4H14.4M6 2A2 2 0 1 1 6 6A2 2 0 1 1 6 2ZM1.6 12H8M12 12H14.4M10 10A2 2 0 1 1 10 14A2 2 0 1 1 10 10Z",
+		"M2.2 2.2H6.6V6.6H2.2ZM9.4 2.2H13.8V6.6H9.4ZM2.2 9.4H6.6V13.8H2.2ZM9.4 9.4H13.8V13.8H9.4Z",
+		"M1.6 3H14.4V13H1.6ZM1.6 11L5.6 7L9 10.4L10.8 8.6L14.4 12M10.6 5.2H10.7",
+		"M4 14.4V6.4L5.6 2.2L7.2 6.4V14.4ZM8.8 14.4V6.4L10.4 2.2L12 6.4V14.4ZM4 6.4H7.2M8.8 6.4H12"
+	};
+	static Path *paths[COLOR_PICKER_MODE_COUNT]; // 一直保留
+	if (!paths[mode]) paths[mode] = path_create_svg(data[mode]);
+	Shape *icon = shape_create(paths[mode]);
+	if (!icon) return NULL;
+	icon->view_box = (SDL_FRect){0, 0, 16, 16};
+	icon->fill_color.a = 0;
+	icon->stroke_color = COLOR_LABEL;
+	icon->stroke = (StrokeStyle){.width = 1.2f, .cap = LINE_CAP_ROUND, .join = LINE_JOIN_ROUND, .trim_end = 1};
+	return &icon->base;
+}
+
+// MARK: ---LifeCycle---
 
 static void SDLCALL deinit_view(View *view) {
 	ColorPicker *picker = TO_VIEW(view, ColorPicker);
@@ -310,6 +402,9 @@ static void SDLCALL deinit_view(View *view) {
 		label_deinit(&picker->rows[i].label);
 		picker->fields[i].on_change = NULL;
 	}
+	picker->palettes = NULL; // 随子视图释放
+	picker->images = NULL;
+	picker->pencils = NULL;
 }
 
 static const ViewClass picker_class = {.deinit = deinit_view};
@@ -371,7 +466,6 @@ static void init_row(ColorPicker *picker, int index, const char *title, int chan
 
 void color_picker_init(ColorPicker *picker) {
 	static const char *const titles[2][FIELD_COUNT] = {{"Red", "Green", "Blue", "Hex Color #", "Opacity"}, {"红色", "绿色", "蓝色", "十六进制颜色 #", "不透明度"}};
-	static const char *const modes[2][2] = {{"Wheel", "Sliders"}, {"色轮", "滑块"}};
 	const bool chinese = prefers_chinese();
 	SDL_zerop(picker);
 	picker->color = (SDL_Color){255, 255, 255, 255};
@@ -383,7 +477,11 @@ void color_picker_init(ColorPicker *picker) {
 	base->spacing = 12;
 	base->alignment_x = 0.5f;
 	segmented_control_init(&picker->modes, SEGMENT_SWITCH_TRACKING_SELECT_ONE);
-	for (int i = 0; i < 2; i++) segmented_control_add_segment(&picker->modes, modes[chinese][i], NULL);
+	for (int i = 0; i < COLOR_PICKER_MODE_COUNT; i++) {
+		View *icon = create_mode_icon(i);
+		segmented_control_add_segment(&picker->modes, NULL, icon);
+		view_release(icon); // 由分段选择持有
+	}
 	segmented_control_set_selected(&picker->modes, 0, true);
 	picker->modes.on_change = change_mode;
 	picker->modes.userdata = picker;

@@ -3,8 +3,16 @@
 #include "Font.h"
 #include <SDL3_ttf/SDL_textengine.h>
 
+// 两端对齐时需要拉开几处，空格和字母拉开的距离不同。
+typedef struct TextGaps {
+	int spaces, letters;
+} TextGaps;
+
 typedef struct TextLine {
-	float width;        // 包括省略号
+	float width;        // 包括省略号，两端对齐时为整行的宽度
+	float natural_width; // 没有拉开时的宽度
+	TextGaps gaps;      // 两端对齐时需要拉开几处，其他时候都为 0
+	float gap_size;     // 这时的字号
 	size_t start_index;
 	size_t length;      // 原始 UTF-8 字节数，包括行尾空白
 	size_t draw_length; // 不绘制换行符和行尾空白
@@ -22,6 +30,7 @@ static inline float text_line_get_alignment(const TextLine *line, float natural)
 		case TEXT_ALIGN_LEFT: return 0;
 		case TEXT_ALIGN_CENTER: return 0.5f;
 		case TEXT_ALIGN_RIGHT: return 1;
+		case TEXT_ALIGN_JUSTIFIED: return 0;
 		default: return natural;
 	}
 }
@@ -107,6 +116,7 @@ typedef struct TextRun {
 	Uint8 level;             // 双向文字的层级
 	const TextRunStyle *style;
 	int width;               // 测量得到的宽度，视图附件按它确定位置
+	TextGaps gaps;           // 两端对齐时，这一段中和它后面需要拉开几处
 	float pixel_width;       // 占用的物理像素，绘制时填写
 	float end_widths[2];     // 粗细变化的途中，起点和终点的排版各自占用的物理像素
 	int text_count;          // 绘制时创建了几份文字，附件为 0
@@ -114,6 +124,15 @@ typedef struct TextRun {
 
 // 把一行分成几段，按从左到右的显示顺序排列，包括省略号。结果由 layout 持有，下次调用时失效。
 TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *count);
+static inline bool text_line_is_expanded(const TextLine *line) { return line->gaps.spaces || line->gaps.letters; }
+// 两端对齐时，空格和字母各拉开多少。slack 为这一行还差多宽，size 为字号，使用同样的单位。
+typedef struct TextExpansion {
+	float space, letter;
+} TextExpansion;
+TextExpansion text_line_get_expansion(const TextLine *line, float slack, float size);
+static inline float text_expansion_get_distance(TextExpansion expansion, TextGaps gaps) { return expansion.space * (float)gaps.spaces + expansion.letter * (float)gaps.letters; }
+// offset 之前在它所在的行中需要拉开几处，只用于两端对齐的行。
+TextGaps text_layout_get_gaps(const TextLayout *layout, size_t offset);
 // attributed 在测量之后又修改过时返回 false。
 bool text_layout_matches(const TextLayout *layout, const AttributedText *attributed);
 

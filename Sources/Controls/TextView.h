@@ -38,6 +38,7 @@ struct TextView {
 	bool editable;     // 默认开启。关闭后仍然可以选择和拷贝
 	bool selectable;   // 默认开启。关闭后也不能编辑
 	bool inserts_tabs; // 按 Tab 输入制表符，默认开启，与 NSTextView 相同，这时用 Ctrl-Tab 切换到下一个控件。关闭后 Tab 用来切换
+	bool checks_spelling;           // 一边输入一边检查拼写，拼错的词下面有红色的点，右键菜单中有建议。用 text_view_set_checks_spelling 修改，默认关闭
 	bool allows_editing_attributes; // 用户可以修改样式，与 UITextView 的同名属性相同，默认关闭，这时粘贴的内容使用光标处的样式
 
 	// 以下回调里可以增删视图，也可以销毁输入框自己。
@@ -77,6 +78,15 @@ struct TextView {
 	int kept_count;
 	SDL_FPoint pointer, press_point;
 	bool selects_columns;
+	bool may_drag;        // 按在选中的文字上，移动之后才知道是拖动还是重新选择
+	Uint64 press_time;
+	struct ColumnResize *resize; // 正在拖动表格的列宽，没有时为 NULL
+	struct FindBar *find_bar;    // 由 find_bar_create 设置，没有时为 NULL
+	struct TextSpelling *spelling; // 没有检查拼写时为 NULL
+	bool reveals_range;          // 下次绘制之前滚动到 revealed_range
+	StringRange revealed_range;
+	bool shows_drop;      // 正在拖到这里，drop_place 为放下的位置
+	TextSelection drop_place;
 	Uint64 scroll_time;
 	struct TextViewAttachment *attachments;
 	int attachment_count;
@@ -108,6 +118,9 @@ size_t text_view_get_length(const TextView *view);
 // 把选中的内容换成 text，光标移到它后面，可以撤销，如插入表情。不询问 should_change，也不会调用 on_change。
 bool text_view_insert_text(TextView *view, const char *text);
 bool text_view_insert_attributed_text(TextView *view, const AttributedText *text); // 如插入图片
+// 与用户修改相同：把几处都换成 text，每一处使用原来第一个字的样式，只需要撤销一次。先询问 should_change，之后调用 on_change。
+// ranges 从前到后排列，互相不重叠。不能编辑，或者应用不允许时返回 false。
+bool text_view_replace_ranges(TextView *view, const StringRange *ranges, int count, const char *text);
 
 // MARK: ---选择---
 // 选中 [start, end)，光标位于 end。以字节为单位，超出范围时停在末尾。不会滚动。
@@ -117,6 +130,7 @@ void text_view_get_selection(const TextView *view, size_t *start, size_t *end); 
 bool text_view_set_selections(TextView *view, const TextSelection *selections, int count);
 const TextSelection *text_view_get_selections(const TextView *view, int *count);
 void text_view_scroll_to_selection(TextView *view); // 让光标显示出来
+void text_view_scroll_range_to_visible(TextView *view, StringRange range); // 不能完整显示时，滚动到正中间
 
 // MARK: ---样式---
 // 以下修改选中的部分，可以撤销，不会调用 on_change。没有选中时用于接着输入的内容。
@@ -132,7 +146,8 @@ ParagraphStyle text_view_get_paragraph_style(const TextView *view); // 光标所
 void text_view_set_list(TextView *view, TextListMarker marker);
 
 // MARK: ---表格---
-// 在光标处插入表格，可以撤销，光标移到第一格，在格子中时失败。用户按 Tab 和 Shift-Tab 切换格子，删除几格的内容时保留格子。
+// 在光标处插入表格，可以撤销，光标移到第一格。在格子中时放在这一格里面，最多 TEXT_TABLE_DEPTH_LIMIT 层。
+// 用户按 Tab 和 Shift-Tab 切换格子，拖动格子的右边界改变列宽，删除几格的内容时保留格子。
 bool text_view_insert_table(TextView *view, int row_count, int column_count);
 bool text_view_edit_table(TextView *view, TextTableEdit edit); // 修改光标所在的表格，如增加一行，选中几格时一起处理。没有效果时返回 false
 bool text_view_set_cell_style(TextView *view, TextTableCellStyle style); // 选中的格子
@@ -143,6 +158,8 @@ void text_view_set_line_spacing(TextView *view, float line_spacing);    // 两�
 // 单词放不下时从中间断开，1 为尽量断开，默认为 0，不断开。文字的语言与系统不同时，用 TextStyle 的 language 指定。
 void text_view_set_hyphenation_factor(TextView *view, float factor);
 void text_view_set_wraps_lines(TextView *view, bool wraps_lines);       // 关闭后不自动换行，可以横向滚动，适合代码。默认开启
+// 使用系统的词典，自动判断语言，与 continuousSpellCheckingEnabled 相同。Linux 上需要安装 Enchant，没有时不起作用。
+void text_view_set_checks_spelling(TextView *view, bool checks_spelling);
 void text_view_set_editable(TextView *view, bool editable);
 void text_view_set_selectable(TextView *view, bool selectable);
 void text_view_set_text_color(TextView *view, SDL_Color text_color);

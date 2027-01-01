@@ -37,7 +37,16 @@ typedef struct TextLayoutFragment {
 	float leading_padding;           // 列表的缩进
 	const TextTableCell *cell;       // 所在的格子，不在表格中时为 NULL。一行中的几格 frame.y 可能相同
 	SDL_FRect cell_frame;            // 整个格子
+	SDL_FRect outer_cell_frame;      // 格子在另一个表格里面时，为最外面的一格，否则与 cell_frame 相同
 } TextLayoutFragment;
+
+// 一段所在的某一层格子。
+typedef struct TextCellBox {
+	const TextTableCell *cell;
+	SDL_FRect frame;
+	bool is_first;                  // 这一段是这一格的第一段
+	bool draws_right, draws_bottom; // 相邻两格共用边框时，右边和下边由旁边的画
+} TextCellBox;
 
 // 显示的一行，与 NSTextLineFragment 相同。文字环绕其他内容时，同一排可能有几个。
 typedef struct TextLineFragment {
@@ -172,7 +181,9 @@ void text_layout_manager_process_edit(TextLayoutManager *manager, StringRange ol
 void text_layout_manager_set_observer(TextLayoutManager *manager, void (*did_edit)(void *owner, StringRange old_range, StringRange new_range), void (*did_layout)(void *owner), void *owner);
 bool text_layout_manager_has_tables(const TextLayoutManager *manager);
 bool text_layout_manager_is_row_start(const TextLayoutManager *manager, int fragment); // 不在表格中时总为真。表格中一行的几格按顺序排列，看得见的范围从它开始
-bool text_layout_manager_get_cell_borders(const TextLayoutManager *manager, int fragment, bool *draws_right, bool *draws_bottom); // 是一格的第一段时返回真
+// table 每一列的左边和最后一列的右边，相对于容器，edges 需要 TEXT_TABLE_COLUMN_LIMIT + 1 个。fragment 为 table 中的一段，不是时返回 false。
+bool text_layout_manager_get_column_edges(TextLayoutManager *manager, int fragment, const TextTable *table, float *edges);
+int text_layout_manager_get_cells(const TextLayoutManager *manager, int fragment, TextCellBox *boxes); // 由外到内的每一层格子，最多 TEXT_TABLE_DEPTH_LIMIT 个，返回有几层
 TextLayout *text_layout_manager_get_layout(TextLayoutManager *manager, int fragment, const TextLine **lines, int *count);
 const TextLayoutManagerDelegate *text_layout_manager_get_delegate(const TextLayoutManager *manager);
 void text_layout_manager_validate_rendering(TextLayoutManager *manager, int fragment);

@@ -23,3 +23,8 @@ void system_application_set_reopen_handler(void (*handler)(void)) {
 		else [manager removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEReopenApplication];
 	}
 }
+
+void system_application_beep(void) {
+	const char *driver = SDL_GetCurrentVideoDriver();
+	if (driver && SDL_strcmp(driver, "cocoa") == 0) NSBeep();
+}

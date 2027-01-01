@@ -3,6 +3,15 @@
 static const char TEXT_TYPE[] = "text/plain;charset=utf-8", HTML_TYPE[] = "text/html", RTF_TYPE[] = "text/rtf";
 
 #if !defined(SDL_PLATFORM_APPLE)
+bool system_clipboard_write_find_string(const char *text) {
+	(void)text;
+	return false;
+}
+
+char *system_clipboard_read_find_string(void) {
+	return NULL;
+}
+
 #if !defined(SDL_PLATFORM_WINDOWS)
 bool system_clipboard_write(const SystemClipboardContent *content) {
 	(void)content;
@@ -93,4 +102,23 @@ char *system_clipboard_copy_rtf(size_t *length) {
 	if (supported) return data;
 	data = copy_data(RTF_TYPE, length);
 	return data ? data : copy_data("application/rtf", length);
+}
+
+// MARK: ---查找---
+static char *find_string;
+
+static void keep_find_string(char *text) {
+	if (!text) return;
+	SDL_free(find_string);
+	find_string = text;
+}
+
+void system_clipboard_set_find_string(const char *text) {
+	keep_find_string(SDL_strdup(text));
+	system_clipboard_write_find_string(text);
+}
+
+const char *system_clipboard_get_find_string(void) {
+	keep_find_string(system_clipboard_read_find_string());
+	return find_string ? find_string : "";
 }

@@ -1,13 +1,18 @@
 #include "TextView.h"
 #include "ControlDraw.h"
 #include "ControlText.h"
+#include "FindBar.h"
 #include "TextEditing.h"
+#include "TextService.h"
 #include "TextHistory.h"
+#include "TextSpelling.h"
+#include "Foundation/utils.h"
 #include "Graphics/Renderer.h"
 #include "Platform/SystemClipboard.h"
 #include "Platform/SystemFocus.h"
 #include "Text/TextFormats.h"
 #include "View/Cursor.h"
+#include "View/Dragging.h"
 #include "View/TextDraw.h"
 #include "View/TextLayoutDraw.h"
 #include <float.h>
@@ -19,7 +24,9 @@
 #define MIN_WIDTH 40.0f       // 与 TextField 相同
 #define PAGE_OVERLAP 10.0f    // 翻页之后仍然看得见的一段，与 NSScrollView 的 verticalPageScroll 相同
 #define SELECT_DISTANCE 10.0f // 手指横向移动多远才开始选择
+#define RESIZE_DISTANCE 1.1f  // 离格子的边界这么近时可以拖动列宽，与 NSTextView 相同
 #define CLICK_DISTANCE 3.0f   // 移动更远之后不算点击链接
+#define DRAG_DELAY SDL_MS_TO_NS(150) // 在选中的文字上按住这么久之后，移动时拖动它，之前移动为重新选择，与 NSDragAndDropTextDelay 相同
 #define SCROLL_TIME 0.05      // 拖到边缘之外时，每隔这么多秒滚动到指针的位置，与 NSTextView 相同
 enum { COLUMN_LIMIT = 1000 };
 
@@ -163,6 +170,18 @@ static SDL_FRect get_caret_rect(const TextView *view, const TextSelection *selec
 }
 
 // 内容改变之后调用，包括应用直接修改 storage，以及使用同一份内容的其他视图。
+// 拖动时直接修改表格的列宽，只重新排版，松开时恢复原来的，再换成新的表格，这样只需要撤销一次。
+typedef struct ColumnResize {
+	TextTable *table; // 持有一份引用
+	size_t offset;    // 表格中的一处
+	int edge;         // 第几条边界，它左右两列改变，最右边的只改变最后一列
+	float start;      // 按下的位置
+	float edges[TEXT_TABLE_COLUMN_LIMIT + 1];
+	float widths[TEXT_TABLE_COLUMN_LIMIT]; // 原来的
+	bool is_fraction[TEXT_TABLE_COLUMN_LIMIT];
+	bool changed;
+} ColumnResize;
+
 static void did_edit(void *owner, StringRange old, StringRange new) {
 	TextView *view = owner;
 	const size_t old_end = old.start + old.length;
@@ -173,7 +192,10 @@ static void did_edit(void *owner, StringRange old, StringRange new) {
 			else if (*offsets[k] > old.start) *offsets[k] = new.start + SDL_min(*offsets[k] - old.start, new.length);
 		}
 	}
-	if (view->top_offset >= old_end) view->top_offset = view->top_offset - old.length + new.length;
+	size_t *const places[] = {&view->top_offset, view->resize ? &view->resize->offset : NULL};
+	for (int i = 0; i < 2; i++) if (places[i] && *places[i] >= old_end) *places[i] = *places[i] - old.length + new.length;
+	if (view->find_bar) find_bar_note_change(view->find_bar);
+	if (view->spelling) text_spelling_note_edit(view->spelling, view->storage, old, new);
 	view_set_needs_layout(&view->content);
 	view_set_needs_display(&view->base);
 }
@@ -214,8 +236,8 @@ static const TextTableCell *get_cell(const TextView *view, size_t offset) {
 	return text_layout_manager_get_fragment_for(view->manager, offset).cell;
 }
 
-// offset 所在的整个表格，或者只有一格。
-static StringRange get_table_range(const TextView *view, size_t offset, bool only_cell) {
+// offset 前后连续的几段，都在 table 中。table 为 NULL 时都在同一格中，不包括里面的表格。
+static StringRange get_table_range(const TextView *view, size_t offset, const TextTable *table) {
 	const TextLayoutFragment fragment = text_layout_manager_get_fragment_for(view->manager, offset);
 	const int count = text_layout_manager_get_fragment_count(view->manager);
 	size_t bounds[2] = {fragment.range.start, fragment.range.start + fragment.range.length + 1};
@@ -223,18 +245,33 @@ static StringRange get_table_range(const TextView *view, size_t offset, bool onl
 		const int step = side ? 1 : -1;
 		for (int i = fragment.index + step; i >= 0 && i < count; i += step) {
 			const TextLayoutFragment other = text_layout_manager_get_fragment(view->manager, i);
-			if (!other.cell || (only_cell ? other.cell != fragment.cell : other.cell->table != fragment.cell->table)) break;
+			if (table ? !text_table_cell_get_ancestor(other.cell, table) : other.cell != fragment.cell) break;
 			bounds[side] = other.range.start + (side ? other.range.length + 1 : 0);
 		}
 	}
 	return (StringRange){bounds[0], SDL_min(bounds[1], get_length(view)) - bounds[0]};
 }
 
-// range 超过 offset 所在的整个表格，或者选中了全部内容，这时连表格一起删除。
-static bool covers_table(const TextView *view, StringRange range, size_t offset) {
-	const StringRange table = get_table_range(view, offset, false);
+// range 超过 offset 所在的整个 table，或者选中了全部内容，这时连表格一起删除。
+static bool covers_table(const TextView *view, StringRange range, size_t offset, const TextTable *table) {
+	const StringRange whole = get_table_range(view, offset, table);
 	const size_t end = range.start + range.length;
-	return range.start <= table.start && end >= table.start + table.length && (range.length > table.length || range.length == get_length(view));
+	return range.start <= whole.start && end >= whole.start + whole.length && (range.length > whole.length || range.length == get_length(view));
+}
+
+// 两段在不同的格子里时，隔开它们的表格，有几层时为最外面的。
+static const TextTable *find_separator(const TextTableCell *cell, const TextTableCell *next) {
+	const TextTable *table = NULL;
+	for (const TextTableCell *at = cell; at; at = text_table_get_container(at->table)) if (!text_table_cell_contains(at, next)) table = at->table;
+	if (table) return table;
+	for (; next && next != cell; next = text_table_get_container(next->table)) table = next->table;
+	return table;
+}
+
+// 同时包含两处的格子，没有时返回 NULL。
+static const TextTableCell *find_common_cell(const TextTableCell *cell, const TextTableCell *other) {
+	while (cell && !text_table_cell_contains(cell, other)) cell = text_table_get_container(cell->table);
+	return cell;
 }
 
 // 删除 range 时需要留下的换行符：每一格最后一个，以及文字与表格之间的一个。这样只清空格子，不会破坏表格，与 NSTextView 相同。
@@ -252,12 +289,13 @@ static size_t *find_kept_breaks(const TextView *view, StringRange range, bool in
 		const size_t newline = fragment.range.start + fragment.range.length;
 		if (newline >= end) break;
 		if (fragment.cell == next.cell) continue;
-		const TextLayoutFragment *inside = fragment.cell ? &fragment : &next;
-		if (inside->cell->table != table) {
-			table = inside->cell->table;
-			removes_table = covers_table(view, range, inside->range.start);
+		const TextTable *separator = find_separator(fragment.cell, next.cell);
+		const bool outside = !text_table_cell_get_ancestor(fragment.cell, separator);
+		if (separator != table) {
+			table = separator;
+			removes_table = covers_table(view, range, outside ? next.range.start : fragment.range.start, table);
 		}
-		if (removes_table || (!inserts && !fragment.cell && fragment.range.start >= range.start)) continue;
+		if (removes_table || (!inserts && outside && fragment.range.start >= range.start)) continue;
 		size_t *grown = SDL_realloc(kept, (size_t)(*count + 1) * sizeof *grown);
 		if (!grown) break;
 		kept = grown;
@@ -301,13 +339,18 @@ static bool edit_range(TextView *view, StringRange range, AttributedText *insert
 	return ok;
 }
 
-// 准备放进 offset 处的富文本。放进格子里时去掉自己的表格，表格放在一段的中间时先换行。
+// 准备放进 offset 处的富文本。放进格子里时，其中的表格成为嵌套的表格，与 NSTextView 相同。表格放在一段的中间时先换行。
 static AttributedText *create_rich_piece(const TextView *view, const AttributedText *rich, size_t offset, const ParagraphStyle *paragraph) {
 	AttributedText *piece = attributed_text_copy(rich, STRING_RANGE_ALL);
-	if (!piece) return NULL;
-	if (paragraph->cell) {
-		attributed_text_set_cell(piece, paragraph->cell);
-	} else if (attributed_text_get_paragraph(piece, 0).cell && !text_content_storage_is_paragraph_start(view->storage, offset)) {
+	const size_t length = piece ? attributed_text_get_length(piece) : 0;
+	if (!length || !attributed_text_move_tables(piece, NULL, paragraph->cell)) {
+		attributed_text_destroy(piece);
+		return NULL;
+	}
+	const bool starts_table = attributed_text_get_paragraph(piece, 0).cell != paragraph->cell;
+	// 只有最后一格的一部分时补上换行，后面的文字才不会并进格子。
+	if (attributed_text_get_paragraph(piece, length - 1).cell != paragraph->cell && attributed_text_get_string(piece)[length - 1] != '\n') attributed_text_append(piece, "\n", (TextStyle){0});
+	if (starts_table && !text_content_storage_is_paragraph_start(view->storage, offset)) {
 		AttributedText *newline = create_piece("\n", 1, (TextStyle){0}, *paragraph);
 		if (newline) attributed_text_replace(piece, (StringRange){0}, newline);
 		attributed_text_destroy(newline);
@@ -338,7 +381,7 @@ static bool replace_ranges(TextView *view, const StringRange *ranges, int count,
 		ok = range.start + range.length <= get_length(view); // 询问时应用可能改变了内容
 		if (!ok) break;
 		ParagraphStyle paragraph = text_content_storage_get_paragraph_style(view->storage, text_content_storage_is_paragraph_start(view->storage, range.start) ? range.start : range.start - 1);
-		if (paragraph.cell && range.length && covers_table(view, range, range.start)) paragraph.cell = NULL;
+		while (paragraph.cell && range.length && covers_table(view, range, range.start, paragraph.cell->table)) paragraph.cell = text_table_get_container(paragraph.cell->table);
 		AttributedText *piece = !length ? NULL : rich ? create_rich_piece(view, rich, range.start, &paragraph) : create_piece(clean, length, style, paragraph);
 		const size_t added = piece ? attributed_text_get_length(piece) : 0;
 		if (length && !piece) break;
@@ -547,14 +590,15 @@ static bool is_at_item_start(const TextView *view, TextElement *element) {
 static AttributedText *copied;  // 最近一次拷贝的富文本，剪贴板中的文字没有改变时，粘贴它
 static AttributedText *killed;  // Ctrl-K 删除的内容，由 Ctrl-Y 放回，所有输入框共用
 
-// 选中的全部内容，几处之间换行。不包括视图附件。
-static AttributedText *copy_selections(const TextView *view) {
+// 选中的全部内容，几处之间换行。keeps_views 为假时不包括视图附件。
+static AttributedText *copy_selections(const TextView *view, bool keeps_views) {
 	AttributedText *result = attributed_text_create(NULL);
 	for (int i = 0; result && i < view->selection_count; i++) {
 		const StringRange range = text_selection_get_range(&view->selections[i]);
 		AttributedText *piece = range.length ? text_content_storage_copy(view->storage, range) : NULL;
 		if (!piece) continue;
-		if (get_cell(view, range.start) == get_cell(view, range.start + range.length)) attributed_text_set_cell(piece, NULL); // 只是一格中的一部分
+		// 只是一格中的一部分时，不包括这一格，里面的表格仍然是表格。
+		if (text_layout_manager_has_tables(view->manager)) attributed_text_move_tables(piece, find_common_cell(get_cell(view, range.start), get_cell(view, range.start + range.length)), NULL);
 		if (attributed_text_get_length(result)) attributed_text_append(result, "\n", (TextStyle){0});
 		attributed_text_replace(result, (StringRange){attributed_text_get_length(result), 0}, piece);
 		attributed_text_destroy(piece);
@@ -562,7 +606,7 @@ static AttributedText *copy_selections(const TextView *view) {
 	int count;
 	const TextStyleRun *runs = result ? attributed_text_get_runs(result, &count) : NULL;
 	for (int i = 0; runs && i < count; i++) {
-		if (!runs[i].attachment.view) continue;
+		if (keeps_views || !runs[i].attachment.view) continue;
 		attributed_text_remove(result, (StringRange){runs[i].start, 1});
 		runs = attributed_text_get_runs(result, &count);
 		i = -1;
@@ -582,7 +626,7 @@ static bool is_plain(const AttributedText *text) {
 
 // 有样式时同时放进 RTF 和 HTML，其他应用也可以粘贴。
 static bool copy(const TextView *view) {
-	AttributedText *text = copy_selections(view);
+	AttributedText *text = copy_selections(view, false);
 	if (!text) return false;
 	const bool plain = is_plain(text);
 	char *html = plain ? NULL : attributed_text_copy_html(text, NULL), *rtf = plain ? NULL : attributed_text_copy_rtf(text, NULL);
@@ -599,19 +643,23 @@ static bool copy(const TextView *view) {
 }
 
 // 其他应用拷贝的富文本，与 NSTextView 相同，先使用 RTF。没有时返回 NULL。
-static AttributedText *read_rich_text(void) {
-	size_t length = 0;
-	char *data = system_clipboard_copy_rtf(&length);
-	AttributedText *text = data ? attributed_text_create_rtf(data, length) : NULL;
-	SDL_free(data);
+static AttributedText *parse_rich_text(const char *rtf, const char *html) {
+	AttributedText *text = rtf ? attributed_text_create_rtf(rtf, SDL_strlen(rtf)) : NULL;
 	if (text && attributed_text_get_length(text)) return text;
 	attributed_text_destroy(text);
-	data = system_clipboard_copy_html(&length);
-	text = data ? attributed_text_create_html(data, length) : NULL;
-	SDL_free(data);
+	text = html ? attributed_text_create_html(html, SDL_strlen(html)) : NULL;
 	if (text && attributed_text_get_length(text)) return text;
 	attributed_text_destroy(text);
 	return NULL;
+}
+
+static AttributedText *read_rich_text(void) {
+	size_t length = 0;
+	char *rtf = system_clipboard_copy_rtf(&length), *html = system_clipboard_copy_html(&length);
+	AttributedText *text = parse_rich_text(rtf, html);
+	SDL_free(rtf);
+	SDL_free(html);
+	return text;
 }
 
 // 图片比一行宽时缩小。
@@ -636,7 +684,7 @@ static bool paste(TextView *view, bool matches_style) {
 	if (view->allows_editing_attributes && !matches_style) {
 		const bool ours = text && *text && copied && SDL_strcmp(text, attributed_text_get_string(copied)) == 0;
 		rich = ours ? attributed_text_copy(copied, STRING_RANGE_ALL) : read_rich_text();
-		if (rich && attributed_text_separate_tables(rich)) fit_images(view, rich);
+		if (rich) fit_images(view, rich);
 	}
 	const bool ok = (rich || (text && *text)) && replace_selections(view, text, rich, TEXT_EDIT_OTHER, true);
 	attributed_text_destroy(rich);
@@ -645,9 +693,37 @@ static bool paste(TextView *view, bool matches_style) {
 }
 
 // 与 NSTextView 的 validateUserInterfaceItem: 相同。
+// 第一处选中的开头，足够判断和显示，很长时不需要全部复制。用完后 SDL_free。
+static char *create_selected_start(const TextView *view) {
+	enum { LIMIT = 1024 };
+	for (int i = 0; i < view->selection_count; i++) {
+		const StringRange range = text_selection_get_range(&view->selections[i]);
+		if (!range.length) continue;
+		const TextSlice slice = text_content_storage_get_slice(view->storage, range.start);
+		const char *text = slice.string + range.start - slice.origin;
+		size_t length = SDL_strnlen(text, SDL_min(range.length, LIMIT));
+		while (length && ((unsigned char)text[length] & 0xC0) == 0x80) length--; // 不在一个字的中间截断
+		return SDL_strndup(text, length);
+	}
+	return NULL;
+}
+
+static void perform_service(TextView *view, Command command) {
+	AttributedText *selected = has_selection(view) ? copy_selections(view, false) : text_content_storage_copy(view->storage, (StringRange){0, get_length(view)});
+	const TextStyle style = text_content_storage_get_style(view->storage, text_selection_get_start(get_primary(view)), NULL);
+	const float size = style.attributes & TEXT_SIZE ? style.size : TTF_GetFontSize(text_layout_manager_get_font(view->manager));
+	if (selected) text_service_perform(&view->base, command, attributed_text_get_string(selected), size);
+	attributed_text_destroy(selected);
+}
+
 static CommandState SDLCALL validate_command(View *base, Command command, MenuItem *item) {
-	(void)item;
 	const TextView *view = to_text(base);
+	if (text_service_has_command(command)) {
+		char *selected = view->selectable ? create_selected_start(view) : NULL;
+		const CommandState state = text_service_validate(command, selected, view->selectable && get_length(view), item);
+		SDL_free(selected);
+		return state;
+	}
 	bool valid = false;
 	switch (command) {
 		case COMMAND_UNDO: valid = view->editable && view->history->undo.count; break;
@@ -661,13 +737,18 @@ static CommandState SDLCALL validate_command(View *base, Command command, MenuIt
 		case COMMAND_BOLD:
 		case COMMAND_ITALIC:
 		case COMMAND_UNDERLINE: valid = view->editable && view->allows_editing_attributes; break;
-		default: return COMMAND_UNHANDLED;
+		default: return view->find_bar ? find_bar_validate_command(view->find_bar, command) : COMMAND_UNHANDLED;
 	}
 	return valid && view->selectable ? COMMAND_ENABLED : COMMAND_DISABLED;
 }
 
 static void SDLCALL perform_command(View *base, Command command) {
 	TextView *view = to_text(base);
+	if (view->find_bar && find_bar_validate_command(view->find_bar, command) != COMMAND_UNHANDLED) {
+		finish_composition(view);
+		find_bar_perform_command(view->find_bar, command);
+		return;
+	}
 	ViewGuard guard = {view, guards};
 	guards = &guard;
 	finish_composition(view);
@@ -699,6 +780,10 @@ static void SDLCALL perform_command(View *base, Command command) {
 		case COMMAND_BOLD: toggle_style(view, (TextStyle){TEXT_WEIGHT, .weight = FONT_WEIGHT_BOLD}); break;
 		case COMMAND_ITALIC: toggle_style(view, (TextStyle){TEXT_ITALIC, .italic = true}); break;
 		case COMMAND_UNDERLINE: toggle_style(view, (TextStyle){TEXT_UNDERLINE, .underline = TEXT_LINE_SINGLE}); break;
+		case COMMAND_LOOK_UP:
+		case COMMAND_TRANSLATE:
+		case COMMAND_SEARCH_WEB:
+		case COMMAND_SHARE: perform_service(view, command); break;
 		default: break;
 	}
 	guards = guard.outer;
@@ -928,7 +1013,7 @@ static void press_tab(TextView *view, bool backward) {
 	TextElement item;
 	const size_t caret = get_primary(view)->caret;
 	if (get_cell(view, caret)) { // 到下一格的开头或上一格的末尾，与 NSTextView 相同
-		const StringRange cell = get_table_range(view, caret, true);
+		const StringRange cell = get_table_range(view, caret, NULL);
 		if (backward && !cell.start) return;
 		place_caret(view, backward ? cell.start - 1 : cell.start + cell.length);
 		return;
@@ -952,6 +1037,11 @@ static bool SDLCALL press_began(View *base, const KeyPress *press) {
 	if (press->key == SDLK_TAB) {
 		if (mod & SDL_KMOD_CTRL) return view_focus_next(get_root(base), mod & SDL_KMOD_SHIFT);
 		if (!view->editable || !view->inserts_tabs || mod & SDL_KMOD_GUI) return false;
+	}
+	const Command finding = view->find_bar ? find_bar_get_command(press) : COMMAND_NONE;
+	if (finding) {
+		if (validate_command(base, finding, NULL) == COMMAND_ENABLED) perform_command(base, finding);
+		return true;
 	}
 	ViewGuard guard = {view, guards};
 	guards = &guard;
@@ -1083,6 +1173,179 @@ static void select_to_pointer(TextView *view) {
 	SDL_free(columns);
 }
 
+// MARK: ---拖动文字---
+// 拖动时的预览图，只有选中的文字，没有底色。
+typedef struct DragPreview {
+	View base;
+	const TextView *text;
+} DragPreview;
+
+static bool SDLCALL draw_preview(const View *base, ViewDrawContext *ctx) {
+	const TextView *view = ((const DragPreview *)(const void *)base)->text;
+	for (int i = 0; i < view->selection_count; i++) {
+		const StringRange range = text_selection_get_range(&view->selections[i]);
+		if (range.length && !text_layout_manager_draw_range(view->manager, range, (SDL_FPoint){view->content.x, view->content.y}, view->text_color, view->link_color, ctx)) return false;
+	}
+	return true;
+}
+
+static bool SDLCALL join_segment(void *context, StringRange range, SDL_FRect rect, float baseline) {
+	(void)range, (void)baseline;
+	SDL_FRect *bounds = context;
+	if (rect.w <= 0) return true;
+	if (bounds->w <= 0) *bounds = rect;
+	else SDL_GetRectUnionFloat(bounds, &rect, bounds);
+	return true;
+}
+
+// 看得见的选中文字占据的范围，相对于容器。
+static SDL_FRect get_selected_bounds(const TextView *view) {
+	StringRange visible = text_layout_manager_get_viewport_range(view->manager);
+	if (!visible.length) visible = (StringRange){0, get_length(view)}; // 还没有显示过
+	SDL_FRect bounds = {0};
+	for (int i = 0; i < view->selection_count; i++) {
+		const size_t start = SDL_max(text_selection_get_start(&view->selections[i]), visible.start), end = SDL_min(text_selection_get_end(&view->selections[i]), visible.start + visible.length);
+		if (start < end) text_layout_manager_enumerate_segments(view->manager, (StringRange){start, end - start}, TEXT_SEGMENT_STANDARD, join_segment, &bounds);
+	}
+	return bounds;
+}
+
+// 拖到其他地方时为复制，在自己里面为移动，按住 Option 时为复制。移动在放下时完成，见 perform_drop。
+static bool begin_dragging_text(TextView *view) {
+	static const ViewClass preview_class = {.draw_content = draw_preview};
+	static const DraggingSource source = {.within_application = DRAG_OPERATION_COPY | DRAG_OPERATION_GENERIC, .outside_application = DRAG_OPERATION_COPY};
+	AttributedText *text = copy_selections(view, false);
+	const View *content = &view->content;
+	SDL_FRect bounds = get_selected_bounds(view);
+	if (!text || bounds.w <= 0) {
+		attributed_text_destroy(text);
+		return false;
+	}
+	bounds.x += content->x;
+	bounds.y += content->y;
+	DragPreview preview = {.text = view};
+	view_init(&preview.base);
+	preview.base.view_class = &preview_class;
+	preview.base.sizing_rule_horizontal = preview.base.sizing_rule_vertical = SIZING_RULE_FIXED;
+	preview.base.width = bounds.w;
+	preview.base.height = bounds.h;
+	preview.base.x = bounds.x;
+	preview.base.y = bounds.y;
+	const bool plain = is_plain(text);
+	char *html = plain ? NULL : attributed_text_copy_html(text, NULL), *rtf = plain ? NULL : attributed_text_copy_rtf(text, NULL);
+	const SDL_FPoint origin = view_convert_from_root(&view->base, view_convert_to_root(content, (SDL_FPoint){bounds.x, bounds.y}));
+	DraggingItem item = {
+		.text = attributed_text_get_string(text), .html = html, .rtf = rtf, .image = view_create_dragging_image(&preview.base), .frame = {origin.x, origin.y, bounds.w, bounds.h}
+	};
+	const bool began = view_begin_dragging_session(&view->base, &item, 1, &source);
+	SDL_DestroySurface(item.image);
+	SDL_free(html);
+	SDL_free(rtf);
+	attributed_text_destroy(text);
+	view_destroy(&preview.base);
+	return began;
+}
+
+// 在选中的文字上，这里按下时可能是拖动。
+static bool is_on_selection(const TextView *view, SDL_FPoint point) {
+	const Sint64 offset = find_character(view, point);
+	for (int i = 0; offset >= 0 && i < view->selection_count; i++) {
+		if ((size_t)offset >= text_selection_get_start(&view->selections[i]) && (size_t)offset < text_selection_get_end(&view->selections[i])) return true;
+	}
+	return false;
+}
+
+// MARK: ---拖动列宽---
+// point 在哪一条可以拖动的边界上，没有时返回 false。有几层表格时先找最里面的。
+static bool find_column_edge(const TextView *view, SDL_FPoint point, ColumnResize *resize) {
+	if (!view->editable || !view->selectable || !text_layout_manager_has_tables(view->manager)) return false;
+	TextCellBox boxes[TEXT_TABLE_DEPTH_LIMIT];
+	const TextLineFragment line = text_layout_manager_get_line_at(view->manager, point);
+	for (int i = text_layout_manager_get_cells(view->manager, line.fragment, boxes) - 1; i >= 0; i--) {
+		const SDL_FRect *frame = &boxes[i].frame;
+		const TextTableCell *cell = boxes[i].cell;
+		const bool right = SDL_fabsf(point.x - frame->x - frame->w) <= RESIZE_DISTANCE, left = SDL_fabsf(point.x - frame->x) <= RESIZE_DISTANCE && cell->column;
+		if ((!right && !left) || point.y < frame->y || point.y >= frame->y + frame->h) continue;
+		*resize = (ColumnResize){.table = cell->table, .offset = line.start, .edge = right ? cell->column + cell->column_span : cell->column, .start = point.x};
+		return text_layout_manager_get_column_edges(view->manager, line.fragment, cell->table, resize->edges);
+	}
+	return false;
+}
+
+// 正在拖动的表格现在的范围，已经不在时长度为 0。
+static StringRange get_resized_range(const TextView *view) {
+	const ColumnResize *resize = view->resize;
+	const size_t offset = SDL_min(resize->offset, get_length(view));
+	return text_table_cell_get_ancestor(get_cell(view, offset), resize->table) ? get_table_range(view, offset, resize->table) : (StringRange){0};
+}
+
+static void update_columns(TextView *view) {
+	const StringRange range = get_resized_range(view);
+	if (range.length) text_layout_manager_invalidate_layout(view->manager, (StringRange){range.start, range.length - 1});
+	view_set_needs_layout(&view->content);
+	view_set_needs_display(&view->base);
+}
+
+// 先询问应用，里面可能销毁 view。
+static void begin_resizing(TextView *view, const ColumnResize *found) {
+	view->resize = SDL_malloc(sizeof *view->resize);
+	if (!view->resize) return;
+	*view->resize = *found;
+	text_table_retain(found->table);
+	for (int i = 0; i < text_table_get_column_count(found->table); i++) view->resize->widths[i] = text_table_get_column_width(found->table, i, &view->resize->is_fraction[i]);
+	finish_composition(view);
+	const StringRange range = get_resized_range(view);
+	AttributedText *text = range.length ? text_content_storage_copy(view->storage, range) : NULL;
+	ViewGuard guard = {view, guards};
+	guards = &guard;
+	const bool allowed = text && should_change(view, range, attributed_text_get_string(text));
+	guards = guard.outer;
+	attributed_text_destroy(text);
+	if (!guard.view || allowed) return;
+	text_table_release(view->resize->table);
+	SDL_free(view->resize);
+	view->resize = NULL;
+}
+
+// 离前后的边界至少 1，其他列不变。
+static void resize_column(TextView *view, float x) {
+	ColumnResize *resize = view->resize;
+	const int count = text_table_get_column_count(resize->table), edge = resize->edge;
+	float edges[TEXT_TABLE_COLUMN_LIMIT + 1];
+	SDL_memcpy(edges, resize->edges, sizeof edges);
+	edges[edge] += x - resize->start;
+	if (edge < count) edges[edge] = SDL_min(edges[edge], edges[edge + 1] - 1);
+	edges[edge] = SDL_max(edges[edge], edges[edge - 1] + 1);
+	if (!resize->changed && edges[edge] == resize->edges[edge]) return;
+	resize->changed = true;
+	for (int i = 0; i < count; i++) text_table_set_column_width(resize->table, i, edges[i + 1] - edges[i], false);
+	update_columns(view);
+}
+
+static void end_resizing(TextView *view, bool commits) {
+	ColumnResize *resize = view->resize;
+	const StringRange range = get_resized_range(view);
+	float widths[TEXT_TABLE_COLUMN_LIMIT];
+	for (int i = 0; i < text_table_get_column_count(resize->table); i++) {
+		widths[i] = text_table_get_column_width(resize->table, i, NULL);
+		text_table_set_column_width(resize->table, i, resize->widths[i], resize->is_fraction[i]);
+	}
+	if (resize->changed) update_columns(view);
+	AttributedText *text = commits && resize->changed && range.length ? text_content_storage_copy(view->storage, range) : NULL;
+	AttributedText *table = text ? text_table_create_resized(text, resize->table, widths) : NULL;
+	attributed_text_destroy(text);
+	if (table) {
+		text_history_end_step(view->history);
+		edit_range(view, range, table, TEXT_EDIT_OTHER);
+		text_history_end_step(view->history);
+		view->reveals_caret = false;
+	}
+	text_table_release(resize->table);
+	SDL_free(resize);
+	view->resize = NULL;
+}
+
+// MARK: ---点击和拖动---
 static void begin_selecting(TextView *view, const Touch *touch) {
 	static const TextGranularity granularities[] = {TEXT_GRANULARITY_CHARACTER, TEXT_GRANULARITY_WORD, TEXT_GRANULARITY_PARAGRAPH};
 	View *base = &view->base;
@@ -1127,6 +1390,21 @@ static bool SDLCALL touch_began(View *base, Touch *touch) {
 		view->pending = view->selectable; // 手指可能只是滚动，点击在离开时才算
 		return true;
 	}
+	view->press_point = get_container_point(view, view->pointer);
+	if (view->find_bar) find_bar_end_searching(view->find_bar, false); // 之后按点击的位置选择
+	ColumnResize edge;
+	if (find_column_edge(view, view->press_point, &edge)) {
+		begin_resizing(view, &edge);
+		return true;
+	}
+	const bool plain_click = touch->tap_count <= 1 && !(touch->modifiers & (SDL_KMOD_SHIFT | COMMAND_MOD));
+	if (plain_click && is_on_selection(view, view->press_point)) { // 松开时才算点击
+		view->may_drag = true;
+		view->press_time = SDL_GetTicksNS();
+		view_become_first_responder(base);
+		view_set_needs_display(base); // 到时间之后改变指针
+		return true;
+	}
 	begin_selecting(view, touch);
 	finish_event(view);
 	return true;
@@ -1139,7 +1417,16 @@ static void SDLCALL touch_moved(View *base, Touch *touch) {
 		return;
 	}
 	const SDL_FPoint point = touch_get_location(touch, base), start = get_container_point(view, point);
+	if (view->resize) {
+		resize_column(view, start.x);
+		return;
+	}
 	view->moved |= SDL_fabsf(start.x - view->press_point.x) > CLICK_DISTANCE || SDL_fabsf(start.y - view->press_point.y) > CLICK_DISTANCE;
+	if (view->may_drag && view->moved) {
+		view->may_drag = false;
+		if (SDL_GetTicksNS() - view->press_time >= DRAG_DELAY && begin_dragging_text(view)) return; // 里面可能已经改变
+		begin_selecting(view, touch);
+	}
 	if (view->pending && SDL_fabsf(point.x - view->pointer.x) >= SELECT_DISTANCE) begin_selecting(view, touch);
 	if (!view->selecting) return;
 	view->pointer = point;
@@ -1151,7 +1438,8 @@ static void SDLCALL touch_moved(View *base, Touch *touch) {
 static void SDLCALL touch_cancelled(View *base, Touch *touch) {
 	TextView *view = to_text(base);
 	if (view->scrolls_bar) scroll_view_responder.touch_cancelled(base, touch);
-	view->pending = view->selecting = view->scrolls_bar = false;
+	if (view->resize) end_resizing(view, false);
+	view->pending = view->selecting = view->scrolls_bar = view->may_drag = false;
 	view->kept_count = 0;
 }
 
@@ -1182,7 +1470,12 @@ static void SDLCALL touch_ended(View *base, Touch *touch) {
 		view->scrolls_bar = false;
 		return;
 	}
-	const bool tapped = view->pending && touch->tap_count, clicked = !view->moved && touch->tap_count == 1 && !(touch->modifiers & (SDL_KMOD_SHIFT | COMMAND_MOD | SDL_KMOD_ALT));
+	if (view->resize) {
+		end_resizing(view, true);
+		finish_event(view);
+		return;
+	}
+	const bool tapped = (view->pending && touch->tap_count) || view->may_drag, clicked = !view->moved && touch->tap_count == 1 && !(touch->modifiers & (SDL_KMOD_SHIFT | COMMAND_MOD | SDL_KMOD_ALT));
 	if (tapped) begin_selecting(view, touch);
 	touch_cancelled(base, touch);
 	if (clicked && !open_at(view, view->press_point)) return;
@@ -1198,8 +1491,120 @@ static bool SDLCALL can_cancel_tracking(View *base, const Touch *touch, bool ver
 static SDL_SystemCursor SDLCALL cursor_for_location(View *base, SDL_FPoint location) {
 	const TextView *view = to_text(base);
 	if (scroll_view_responder.accepts_first_mouse(base, location)) return base->cursor;
+	if (view->may_drag && SDL_GetTicksNS() - view->press_time >= DRAG_DELAY) return SDL_SYSTEM_CURSOR_DEFAULT; // 可以拖动了
+	if (view->resize || (!view->selecting && find_column_edge(view, get_container_point(view, location), &(ColumnResize){0}))) return SDL_SYSTEM_CURSOR_EW_RESIZE;
 	if (find_link(view, get_container_point(view, location))) return SDL_SYSTEM_CURSOR_POINTER;
 	return view->selectable ? SDL_SYSTEM_CURSOR_TEXT : base->cursor;
+}
+
+// MARK: ---拼写---
+#define SPELLING_PERIOD 4.0f // 每隔 4 一个直径为 3 的圆点，从 drawSpellingUnderlineForGlyphRange: 中读取
+#define SPELLING_SIZE 3.0f
+
+// 正在显示的拼写菜单，所有输入框共用。
+static struct {
+	Menu *menu;
+	TextView *view; // 销毁时清空
+	StringRange range;
+} spelling_menu;
+
+static char *copy_word(const TextView *view, StringRange range) {
+	AttributedText *text = text_content_storage_copy(view->storage, range);
+	char *word = text ? SDL_strdup(attributed_text_get_string(text)) : NULL;
+	attributed_text_destroy(text);
+	return word;
+}
+
+static void SDLCALL choose_guess(MenuItem *item) {
+	if (spelling_menu.view) text_view_replace_ranges(spelling_menu.view, &spelling_menu.range, 1, menu_item_get_title(item));
+}
+
+static void dismiss_word(bool learns) {
+	TextView *view = spelling_menu.view;
+	char *word = view && view->spelling ? copy_word(view, spelling_menu.range) : NULL;
+	if (!word) return;
+	if (learns) text_spelling_learn(view->spelling, word);
+	else text_spelling_ignore(view->spelling, word);
+	SDL_free(word);
+	view_set_needs_display(&view->base);
+}
+
+static void SDLCALL ignore_spelling(MenuItem *item) {
+	(void)item;
+	dismiss_word(false);
+}
+
+static void SDLCALL learn_spelling(MenuItem *item) {
+	(void)item;
+	dismiss_word(true);
+}
+
+// 依次为建议、忽略和学习，再接上平时的菜单。顺序与 NSTextView 相同。
+static Menu *create_spelling_menu(TextView *view, StringRange range) {
+	const bool chinese = prefers_chinese();
+	char *word = copy_word(view, range);
+	const TextStyle style = text_content_storage_get_style(view->storage, range.start, NULL);
+	int count = 0;
+	char **guesses = word ? text_spelling_copy_guesses(view->spelling, word, style.attributes & TEXT_LANGUAGE ? style.language : NULL, &count) : NULL;
+	if (!spelling_menu.menu) spelling_menu.menu = menu_create();
+	Menu *menu = spelling_menu.menu;
+	spelling_menu.view = view;
+	spelling_menu.range = range;
+	if (menu) menu_remove_all_items(menu);
+	for (int i = 0; i < count; i++) {
+		if (menu && guesses[i]) menu_add_item(menu, guesses[i], choose_guess, 0);
+		SDL_free(guesses[i]);
+	}
+	SDL_free(guesses);
+	SDL_free(word);
+	if (!menu) return NULL;
+	MenuItem *none = count ? NULL : menu_add_item(menu, chinese ? "未找到猜测的内容" : "No Guesses Found", NULL, 0);
+	if (none) none->enabled = false;
+	menu_add_separator(menu);
+	menu_add_item(menu, chinese ? "忽略拼写" : "Ignore Spelling", ignore_spelling, 0);
+	menu_add_item(menu, chinese ? "学习拼写" : "Learn Spelling", learn_spelling, 0);
+	menu_add_separator(menu);
+	text_add_edit_items(menu);
+	return menu;
+}
+
+typedef struct SpellingDraw {
+	const TextView *view;
+	ViewDrawContext *ctx;
+	SDL_Color color;
+	bool failed;
+} SpellingDraw;
+
+// 点在行的底部，下面放不下时紧挨着基线。宽度取 4 的整数倍。
+static bool SDLCALL draw_dots(void *context, StringRange range, SDL_FRect rect, float baseline) {
+	(void)range;
+	SpellingDraw *draw = context;
+	const View *content = &draw->view->content;
+	const float left = SDL_ceilf(content->x + rect.x), length = SDL_floorf(content->x + rect.x + rect.w) - left, top = SDL_ceilf(content->y + baseline);
+	const float space = SDL_floorf(content->y + rect.y + rect.h) - top, y = top + SDL_max(space - SPELLING_SIZE, 0);
+	for (float x = 0; x < length && !draw->failed; x += SPELLING_PERIOD) draw->failed = !control_draw_shape((SDL_FRect){left + x, y, SPELLING_SIZE, SPELLING_SIZE}, SPELLING_SIZE / 2, draw->color, draw->ctx);
+	return !draw->failed;
+}
+
+static bool draw_spelling(const TextView *view, ViewDrawContext *ctx) {
+	const StringRange visible = text_layout_manager_get_viewport_range(view->manager);
+	SpellingDraw draw = {.view = view, .ctx = ctx, .color = ctx->dark ? (SDL_Color){255, 140, 140, 216} : (SDL_Color){255, 59, 48, 191}}; // textSpellingIndicatorColor
+	int count;
+	const StringRange *words = text_spelling_get_words(view->spelling, &count);
+	for (int i = SDL_max(text_search_get_index(words, count, visible.start) - 1, 0); i < count && words[i].start <= visible.start + visible.length && !draw.failed; i++) {
+		text_layout_manager_enumerate_segments(view->manager, words[i], TEXT_SEGMENT_STANDARD, draw_dots, &draw);
+	}
+	return !draw.failed;
+}
+
+void text_view_set_checks_spelling(TextView *view, bool checks_spelling) {
+	view->checks_spelling = checks_spelling;
+	if (checks_spelling && !view->spelling) view->spelling = text_spelling_create();
+	if (!checks_spelling) {
+		text_spelling_destroy(view->spelling);
+		view->spelling = NULL;
+	}
+	view_set_needs_display(&view->base);
 }
 
 // 与系统相同：点在选中的文字上时保留选择，否则选中点击处的词，再弹出菜单。
@@ -1221,7 +1626,111 @@ static Menu *SDLCALL menu_for_location(View *base, SDL_FPoint location) {
 	guards = &guard;
 	finish_event(view);
 	guards = guard.outer;
-	return !guard.view ? NULL : base->menu ? base->menu : text_get_edit_menu();
+	if (!guard.view) return NULL;
+	if (base->menu) return base->menu;
+	const StringRange word = view->spelling && view->editable ? text_spelling_get_word_at(view->spelling, offset) : (StringRange){0};
+	return word.length ? create_spelling_menu(view, word) : text_get_edit_menu();
+}
+
+// MARK: ---接收拖放---
+// 放在 offset 时怎样处理。不能放进正在拖动的文字里面，移动时也不能放在它的两边。
+static DragOperation get_drop_operation(const TextView *view, const DraggingInfo *info, size_t offset) {
+	const bool own = info->source == &view->base, moves = own && info->source_operations & DRAG_OPERATION_GENERIC;
+	if (!view->editable) return DRAG_OPERATION_NONE;
+	for (int i = 0; own && i < view->selection_count; i++) {
+		const size_t start = text_selection_get_start(&view->selections[i]), end = text_selection_get_end(&view->selections[i]);
+		if (moves ? offset >= start && offset <= end : offset > start && offset < end) return DRAG_OPERATION_NONE;
+	}
+	if (moves) return DRAG_OPERATION_GENERIC;
+	return info->source_operations & DRAG_OPERATION_COPY ? DRAG_OPERATION_COPY : info->source_operations & DRAG_OPERATION_GENERIC;
+}
+
+static DragOperation SDLCALL update_drop(View *base, const DraggingInfo *info) {
+	TextView *view = to_text(base);
+	const SDL_FPoint point = get_container_point(view, dragging_info_get_location(info, base));
+	const TextSelection place = text_selection_at_point(view->manager, point, TEXT_GRANULARITY_CHARACTER);
+	const DragOperation operation = get_drop_operation(view, info, place.caret);
+	if (operation != DRAG_OPERATION_NONE != view->shows_drop || place.caret != view->drop_place.caret) view_set_needs_display(base);
+	view->shows_drop = operation != DRAG_OPERATION_NONE;
+	view->drop_place = place;
+	return operation;
+}
+
+static void SDLCALL end_drop(View *base, const DraggingInfo *info) {
+	(void)info;
+	to_text(base)->shows_drop = false;
+	view_set_needs_display(base);
+}
+
+// 放下的内容，可以有样式时返回富文本，否则为文字。
+static AttributedText *create_dropped(const TextView *view, const DraggingInfo *info) {
+	AttributedText *result = attributed_text_create(NULL);
+	for (int i = 0; result && i < info->item_count; i++) {
+		const DraggingItem *item = &info->items[i];
+		AttributedText *piece = view->allows_editing_attributes ? parse_rich_text(item->rtf, item->html) : NULL;
+		const char *text = item->text ? item->text : item->url ? item->url : item->file;
+		if (!piece && text) piece = create_piece(text, SDL_strlen(text), view->allows_editing_attributes ? get_style_at(view, view->drop_place.caret) : (TextStyle){0}, (ParagraphStyle){0});
+		if (!piece) continue;
+		if (attributed_text_get_length(result)) attributed_text_append(result, "\n", (TextStyle){0});
+		attributed_text_replace(result, (StringRange){attributed_text_get_length(result), 0}, piece);
+		attributed_text_destroy(piece);
+	}
+	if (result && attributed_text_get_length(result)) return result;
+	attributed_text_destroy(result);
+	return NULL;
+}
+
+// 放下之后选中它。移动时先放到新的位置，再去掉原来的，只需要撤销一次。
+static bool drop_text(TextView *view, const DraggingInfo *info, size_t offset, bool moves) {
+	const int count = view->selection_count;
+	const bool rich = moves || view->allows_editing_attributes;
+	AttributedText *text = info->source == &view->base ? copy_selections(view, moves) : create_dropped(view, info);
+	StringRange *old = moves ? SDL_malloc((size_t)count * sizeof *old) : NULL;
+	if (!text || (moves && !old)) {
+		attributed_text_destroy(text);
+		SDL_free(old);
+		return false;
+	}
+	for (int i = 0; old && i < count; i++) old[i] = text_selection_get_range(&view->selections[i]);
+	const size_t before = get_length(view);
+	text_history_end_step(view->history);
+	text_history_begin_group(view->history);
+	bool ok = replace_ranges(view, &(StringRange){offset, 0}, 1, rich ? NULL : attributed_text_get_string(text), rich ? text : NULL, TEXT_EDIT_OTHER, true);
+	size_t added = ok ? get_length(view) - before : 0, start = offset;
+	if (ok && moves) {
+		size_t removed = 0;
+		for (int i = 0; i < count; i++) {
+			if (old[i].start >= offset) old[i].start += added;
+			else removed += old[i].length;
+		}
+		const size_t length = get_length(view);
+		ok = replace_ranges(view, old, count, "", NULL, TEXT_EDIT_OTHER, true);
+		if (ok) {
+			start = offset - SDL_min(removed, offset);
+			if (length - get_length(view) < removed) start = offset - SDL_min(length - get_length(view), offset); // 表格的换行符留下了
+		}
+	}
+	if (view->history) text_history_end_group(view->history);
+	if (ok) move_selection(view, (TextSelection){.anchor = start, .caret = start + added});
+	attributed_text_destroy(text);
+	SDL_free(old);
+	return ok;
+}
+
+static bool SDLCALL perform_drop(View *base, const DraggingInfo *info) {
+	TextView *view = to_text(base);
+	const DragOperation operation = update_drop(base, info);
+	view->shows_drop = false;
+	if (!operation) return false;
+	finish_composition(view);
+	ViewGuard guard = {view, guards};
+	guards = &guard;
+	const bool ok = drop_text(view, info, view->drop_place.caret, operation == DRAG_OPERATION_GENERIC && info->source == base);
+	guards = guard.outer;
+	if (!guard.view) return ok;
+	if (ok) view_become_first_responder(base);
+	finish_event(view);
+	return ok;
 }
 
 // 选中的第一行，没有选中时为光标。
@@ -1376,6 +1885,22 @@ static void reveal_caret(TextView *view) {
 }
 
 // 排版看得见的部分。高度改变时，已经看得见的文字不动。
+// 已经能完整看见时不滚动，否则放到正中间，与 scrollRangeToVisible: 相同。
+static void reveal_range(TextView *view) {
+	const size_t start = SDL_min(view->revealed_range.start, get_length(view));
+	const TextLineFragment line = text_layout_manager_get_line_for(view->manager, start, false);
+	const SDL_FPoint offset = scroll_view_get_offset(&view->scroll);
+	const float top = view->content.y + line.y - view->base.y, viewport = view->scroll.y.viewport;
+	float x = offset.x, y = offset.y;
+	if (top < y || top + line.height > y + viewport) y = SDL_max(top + line.height / 2 - viewport / 2, 0);
+	if (!view->wraps_lines) {
+		const float left = view->content.x - view->base.x + text_layout_manager_get_x(view->manager, &line, start);
+		const float right = view->content.x - view->base.x + text_layout_manager_get_x(view->manager, &line, SDL_clamp(start + view->revealed_range.length, start, line.end));
+		x = reveal(x, view->scroll.x.viewport, left <= view->scroll.x.viewport - PADDING ? 0 : left - PADDING, right + PADDING);
+	}
+	if (x != offset.x || y != offset.y) scroll_view_scroll_to(&view->scroll, x, y);
+}
+
 static void SDLCALL prepare_draw(View *base) {
 	TextView *view = to_text(base);
 	TextLayoutManager *manager = view->manager;
@@ -1387,6 +1912,7 @@ static void SDLCALL prepare_draw(View *base) {
 	}
 	for (int pass = 0; pass < 4; pass++) {
 		if (view->reveals_caret) reveal_caret(view);
+		if (view->reveals_range) reveal_range(view);
 		get_visible_range(view, &top, &bottom);
 		const float height = view->content.height;
 		const bool changed = text_layout_manager_layout_viewport(manager, top, bottom, &shift);
@@ -1394,7 +1920,7 @@ static void SDLCALL prepare_draw(View *base) {
 		if (shift != 0) scroll_view_shift(&view->scroll, shift);
 		update_content_size(view);
 	}
-	view->reveals_caret = false;
+	view->reveals_caret = view->reveals_range = false;
 	get_visible_range(view, &top, &bottom);
 	const TextLineFragment line = text_layout_manager_get_line_at(manager, (SDL_FPoint){0, (float)SDL_max(top, 0)});
 	view->top_offset = line.start;
@@ -1442,6 +1968,12 @@ static bool SDLCALL update(View *base, Uint64 now, Uint64 *next) {
 	} else {
 		view->scroll_time = 0;
 	}
+	if (view->find_bar) changed |= find_bar_update(view->find_bar, now, next);
+	if (view->spelling && view->editable && !view->mark_length) {
+		const bool typing = base->is_first_responder && text_selection_is_empty(get_primary(view));
+		changed |= text_spelling_update(view->spelling, view->storage, text_layout_manager_get_viewport_range(view->manager), typing ? get_primary(view)->caret : SIZE_MAX, now, next);
+	}
+	if (view->may_drag && now < view->press_time + DRAG_DELAY) view_request_update(next, view->press_time + DRAG_DELAY);
 	if (!base->is_first_responder || !view->editable || !text_window_is_active(view->window)) return changed;
 	bool shows_caret = false;
 	for (int i = 0; i < view->selection_count; i++) shows_caret |= text_selection_is_empty(&view->selections[i]);
@@ -1543,7 +2075,13 @@ static bool SDLCALL draw_content(const View *content, ViewDrawContext *ctx) {
 		if (!draw_selections(view, text_layout_manager_get_viewport_range(manager), color, ctx)) return false;
 	}
 	if (!draw_placeholder(view, ctx) || !text_layout_manager_draw_text(manager, origin, view->text_color, view->link_color, ctx)) return false;
+	if (on_screen && view->spelling && !draw_spelling(view, ctx)) return false;
 	if (view->mark_length && !draw_mark(view, ctx)) return false;
+	if (on_screen && view->find_bar && !find_bar_draw(view->find_bar, ctx)) return false;
+	if (on_screen && view->shows_drop) { // 放下的位置，不闪烁
+		const SDL_Color color = view->caret_color.a ? view->caret_color : focus_get_preferences(ctx->dark).caret_color;
+		if (!control_draw_shape(get_caret_rect(view, &view->drop_place), CARET_WIDTH / 2, color, ctx)) return false;
+	}
 	if (!active || !view->editable) return true;
 	const SDL_FRect caret = get_caret_rect(view, get_primary(view));
 	SDL_FRect area = caret;
@@ -1608,6 +2146,57 @@ bool text_view_insert_attributed_text(TextView *view, const AttributedText *text
 	return insert(view, NULL, text);
 }
 
+#define SEPARATE_LIMIT 100 // 更多时合成一次修改，与 NSTextFinder 相同，否则每一处都要移动后面的全部文字
+
+static AttributedText *create_like(const TextView *view, size_t offset, const char *text, size_t length) {
+	const TextElement element = text_content_storage_get_paragraph(view->storage, offset);
+	return create_piece(text, length, text_content_storage_get_style(view->storage, offset, NULL), text_content_storage_get_paragraph_style(view->storage, element.range.start));
+}
+
+// 从第一处到最后一处换好之后的内容，中间的不变。
+static AttributedText *create_replaced(const TextView *view, const StringRange *ranges, int count, const char *text, size_t length) {
+	AttributedText *result = attributed_text_create(NULL);
+	size_t at = ranges[0].start;
+	for (int i = 0; result && i < count; i++) {
+		AttributedText *pieces[] = {
+			ranges[i].start > at ? text_content_storage_copy(view->storage, (StringRange){at, ranges[i].start - at}) : NULL,
+			length ? create_like(view, ranges[i].start, text, length) : NULL
+		};
+		for (int k = 0; k < 2; k++) {
+			if (pieces[k]) attributed_text_replace(result, (StringRange){attributed_text_get_length(result), 0}, pieces[k]);
+			attributed_text_destroy(pieces[k]);
+		}
+		at = ranges[i].start + ranges[i].length;
+	}
+	return result;
+}
+
+bool text_view_replace_ranges(TextView *view, const StringRange *ranges, int count, const char *text) {
+	size_t length;
+	char *clean = view->editable && count > 0 ? create_clean(text, &length) : NULL;
+	if (!clean) return false;
+	const size_t end = ranges[count - 1].start + ranges[count - 1].length;
+	ViewGuard guard = {view, guards};
+	guards = &guard;
+	finish_composition(view);
+	bool ok = true;
+	for (int i = 0; ok && i < count; i++) ok = should_change(view, ranges[i], clean);
+	ok = ok && guard.view && end <= get_length(view); // 询问时应用可能改变了内容
+	guards = guard.outer;
+	if (ok) {
+		text_history_end_step(view->history);
+		text_history_begin_group(view->history);
+		if (count > SEPARATE_LIMIT) edit_range(view, (StringRange){ranges[0].start, end - ranges[0].start}, create_replaced(view, ranges, count, clean, length), TEXT_EDIT_OTHER);
+		else for (int i = count - 1; i >= 0; i--) edit_range(view, ranges[i], length ? create_like(view, ranges[i].start, clean, length) : NULL, TEXT_EDIT_OTHER);
+		text_history_end_group(view->history);
+		view->reveals_caret = false;
+		view->selection_changed = true;
+	}
+	SDL_free(clean);
+	if (ok) finish_event(view);
+	return ok;
+}
+
 // MARK: ---表格---
 const TextTableCell *text_view_get_cell(const TextView *view) {
 	return get_cell(view, get_primary(view)->caret);
@@ -1615,7 +2204,7 @@ const TextTableCell *text_view_get_cell(const TextView *view) {
 
 bool text_view_insert_table(TextView *view, int row_count, int column_count) {
 	const size_t start = text_selection_get_start(get_primary(view));
-	if (row_count <= 0 || column_count <= 0 || get_cell(view, start)) return SDL_SetError("Can't insert a table here");
+	if (row_count <= 0 || column_count <= 0 || text_table_cell_get_depth(get_cell(view, start)) >= TEXT_TABLE_DEPTH_LIMIT) return SDL_SetError("Can't insert a table here");
 	AttributedText *table = text_table_create_blank(row_count, column_count);
 	finish_composition(view);
 	const bool first = text_content_storage_is_paragraph_start(view->storage, start);
@@ -1626,23 +2215,35 @@ bool text_view_insert_table(TextView *view, int row_count, int column_count) {
 	return ok;
 }
 
-// 选中的第一格和最后一格，需要在同一个表格中。
+// 选中的第一格和最后一格，在同一个表格中。有几层时为同时包含两处的最里面一层。
 static bool get_selected_cells(const TextView *view, const TextTableCell **first, const TextTableCell **last) {
 	const TextSelection *selection = get_primary(view);
 	const size_t start = text_selection_get_start(selection), end = text_selection_get_end(selection);
 	*first = get_cell(view, start);
 	*last = get_cell(view, end > start ? text_layout_manager_step(view->manager, end, true) : end);
-	if (*first && (!*last || (*last)->table != (*first)->table)) *last = *first;
+	for (const TextTableCell *cell = *first; cell; cell = text_table_get_container(cell->table)) {
+		const TextTableCell *other = text_table_cell_get_ancestor(*last, cell->table);
+		if (!other) continue;
+		*first = cell;
+		*last = other;
+		return true;
+	}
+	*last = *first;
 	return *first != NULL;
 }
 
-// 整个表格换成 table，持有它。
-static bool replace_table(TextView *view, StringRange range, AttributedText *table, size_t focus) {
+// 整个表格换成 table，持有它。container 为表格外面的一格，没有时为 NULL。
+static bool replace_table(TextView *view, StringRange range, AttributedText *table, const TextTableCell *container, size_t focus) {
 	if (!table) return false;
-	const size_t length = attributed_text_get_length(table);
-	if (!length) attributed_text_destroy(table);
+	if (!attributed_text_get_length(table)) {
+		attributed_text_destroy(table);
+		table = NULL;
+		// 外面的一格没有其他段落接在后面时，留下一段空的，否则会与下一格连在一起。
+		const size_t end = range.start + range.length;
+		if (container && (end >= get_length(view) || !text_table_cell_contains(container, get_cell(view, end)))) table = create_piece("\n", 1, (TextStyle){0}, (ParagraphStyle){.cell = container});
+	}
 	text_history_end_step(view->history);
-	const bool ok = edit_range(view, range, length ? table : NULL, TEXT_EDIT_OTHER);
+	const bool ok = edit_range(view, range, table, TEXT_EDIT_OTHER);
 	if (ok) place_caret(view, range.start + focus);
 	view->changed = view->selection_changed = false;
 	return ok;
@@ -1652,12 +2253,12 @@ bool text_view_edit_table(TextView *view, TextTableEdit edit) {
 	const TextTableCell *first, *last;
 	finish_composition(view);
 	if (!get_selected_cells(view, &first, &last)) return false;
-	const StringRange range = get_table_range(view, text_selection_get_start(get_primary(view)), false);
+	const StringRange range = get_table_range(view, text_selection_get_start(get_primary(view)), first->table);
 	AttributedText *text = text_content_storage_copy(view->storage, range);
 	size_t focus = 0;
 	AttributedText *table = text ? text_table_create_edited(text, edit, first, last, &focus) : NULL;
 	attributed_text_destroy(text);
-	return replace_table(view, range, table, focus);
+	return replace_table(view, range, table, text_table_get_container(first->table), focus);
 }
 
 bool text_view_set_cell_style(TextView *view, TextTableCellStyle style) {
@@ -1665,11 +2266,11 @@ bool text_view_set_cell_style(TextView *view, TextTableCellStyle style) {
 	finish_composition(view);
 	if (!get_selected_cells(view, &first, &last)) return false;
 	const size_t start = text_selection_get_start(get_primary(view));
-	const StringRange range = get_table_range(view, start, false);
+	const StringRange range = get_table_range(view, start, first->table);
 	AttributedText *text = text_content_storage_copy(view->storage, range);
 	AttributedText *table = text ? text_table_create_restyled(text, style, first, last) : NULL;
 	attributed_text_destroy(text);
-	return replace_table(view, range, table, start - range.start);
+	return replace_table(view, range, table, NULL, start - range.start);
 }
 
 // MARK: ---选择---
@@ -1695,6 +2296,13 @@ const TextSelection *text_view_get_selections(const TextView *view, int *count) 
 void text_view_get_selection(const TextView *view, size_t *start, size_t *end) {
 	if (start) *start = text_selection_get_start(get_primary(view));
 	if (end) *end = text_selection_get_end(get_primary(view));
+}
+
+void text_view_scroll_range_to_visible(TextView *view, StringRange range) {
+	view->revealed_range = range;
+	view->reveals_range = true;
+	view->reveals_caret = false;
+	view_set_needs_display(&view->base);
 }
 
 void text_view_scroll_to_selection(TextView *view) {
@@ -1768,6 +2376,13 @@ bool text_view_set_placeholder(TextView *view, const char *text) {
 static void SDLCALL deinit_view(View *base) {
 	TextView *view = to_text(base);
 	text_close_edit_menu(base);
+	if (spelling_menu.view == view) {
+		if (spelling_menu.menu->is_open) menu_cancel_tracking();
+		spelling_menu.view = NULL;
+	}
+	text_spelling_destroy(view->spelling);
+	view->spelling = NULL;
+	if (view->find_bar) find_bar_detach(view->find_bar);
 	for (ViewGuard *guard = guards; guard; guard = guard->outer) {
 		if (guard->view == view) guard->view = NULL;
 	}
@@ -1780,6 +2395,8 @@ static void SDLCALL deinit_view(View *base) {
 	text_layout_destroy(view->placeholder_layout);
 	SDL_free(view->placeholder_storage);
 	SDL_free(view->selections);
+	if (view->resize) text_table_release(view->resize->table);
+	SDL_free(view->resize);
 	SDL_free(view->kept);
 	SDL_free(view->attachments);
 	view->history = NULL;
@@ -1789,6 +2406,7 @@ static void SDLCALL deinit_view(View *base) {
 	view->placeholder_layout = NULL;
 	view->placeholder_storage = NULL;
 	view->selections = view->kept = NULL;
+	view->resize = NULL;
 	view->attachments = NULL;
 	view->attachment_count = view->selection_count = 0;
 }
@@ -1818,6 +2436,9 @@ static const ViewClass *get_class(void) {
 }
 
 static const ViewResponder *get_responder(void) {
+	static const DraggingDestination destination = {
+		.types = DRAG_TYPE_TEXT | DRAG_TYPE_URL | DRAG_TYPE_FILE, .entered = update_drop, .updated = update_drop, .exited = end_drop, .ended = end_drop, .perform = perform_drop
+	};
 	static ViewResponder responder;
 	if (responder.touch_began) return &responder;
 	responder = scroll_view_responder;
@@ -1835,6 +2456,7 @@ static const ViewResponder *get_responder(void) {
 	responder.first_responder_changed = first_responder_changed;
 	responder.menu_for_location = menu_for_location;
 	responder.selection_anchor_rect = selection_anchor_rect;
+	responder.dragging_destination = &destination;
 	responder.validate_command = validate_command;
 	responder.perform_command = perform_command;
 	return &responder;

@@ -61,6 +61,9 @@ static void free_items(DraggingItem *items, int count) {
 		SDL_free((char *)items[i].text);
 		SDL_free((char *)items[i].url);
 		SDL_free((char *)items[i].file);
+		SDL_free((char *)items[i].html);
+		SDL_free((char *)items[i].rtf);
+		SDL_free((SDL_Color *)items[i].color);
 		SDL_DestroySurface(items[i].image);
 	}
 	SDL_free(items);
@@ -75,7 +78,12 @@ static bool add_item(const DraggingItem *item) {
 	if (!items) return false;
 	drag.items = items;
 	DraggingItem *copy = &items[drag.item_count++];
-	*copy = (DraggingItem){.text = copy_string(item->text), .url = copy_string(item->url), .file = copy_string(item->file), .image = item->image, .frame = item->frame};
+	*copy = (DraggingItem){.text = copy_string(item->text), .url = copy_string(item->url), .file = copy_string(item->file), .html = copy_string(item->html), .rtf = copy_string(item->rtf), .image = item->image, .frame = item->frame};
+	if (item->color) {
+		SDL_Color *color = SDL_malloc(sizeof *color);
+		if (color) *color = *item->color;
+		copy->color = color;
+	}
 	if (copy->image) copy->image->refcount++;
 	return true;
 }
@@ -83,9 +91,10 @@ static bool add_item(const DraggingItem *item) {
 static DragTypes get_types(const DraggingItem *items, int count) {
 	DragTypes types = 0;
 	for (int i = 0; i < count; i++) {
-		if (items[i].text) types |= DRAG_TYPE_TEXT;
+		if (items[i].text || items[i].html || items[i].rtf) types |= DRAG_TYPE_TEXT;
 		if (items[i].url) types |= DRAG_TYPE_URL;
 		if (items[i].file) types |= DRAG_TYPE_FILE;
+		if (items[i].color) types |= DRAG_TYPE_COLOR;
 	}
 	return types ? types : DRAG_TYPE_PRIVATE;
 }

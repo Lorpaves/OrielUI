@@ -11,6 +11,7 @@ typedef struct FragmentDraw {
 	SDL_Color color;
 	ViewDrawContext *ctx;
 	TextStyle style;
+	const StringRange *limit; // 只画其中的字，在全文中的位置。为 NULL 时不限制
 	bool failed;
 } FragmentDraw;
 
@@ -117,6 +118,11 @@ static bool draw_block(TextLayout *layout, const TextLine *lines, int count, SDL
 	};
 	if (text_layout_manager_has_rendering(draw->manager)) block.get_color = get_color;
 	if (text_layout_manager_get_delegate(draw->manager)->style_link) block.style_link = style_link;
+	if (draw->limit) {
+		const size_t start = SDL_max(draw->limit->start, draw->start), end = SDL_max(draw->limit->start + draw->limit->length, start);
+		block.limits_range = true;
+		block.shown_range = (StringRange){start - draw->start, end - start};
+	}
 	return text_block_draw(&block, &box, draw->ctx);
 }
 
@@ -149,14 +155,12 @@ static bool draw_marker(FragmentDraw *draw, int index, TextLayout *text, const T
 }
 
 // MARK: ---表格---
-static bool draw_cell(TextLayoutManager *manager, int index, SDL_FPoint origin, ViewDrawContext *ctx) {
-	bool draws_right, draws_bottom;
-	if (!text_layout_manager_get_cell_borders(manager, index, &draws_right, &draws_bottom)) return true;
-	const TextLayoutFragment fragment = text_layout_manager_get_fragment(manager, index);
-	const TextTableCellStyle *style = &fragment.cell->style;
-	const bool collapses = text_table_collapses_borders(fragment.cell->table);
-	const float border = SDL_max(style->border_width, 0), extra = collapses ? border : 0, x = origin.x + fragment.cell_frame.x, y = origin.y + fragment.cell_frame.y;
-	const float width = fragment.cell_frame.w + (draws_right ? extra : 0), height = fragment.cell_frame.h + (draws_bottom ? extra : 0);
+static bool draw_cell(const TextCellBox *box, SDL_FPoint origin, ViewDrawContext *ctx) {
+	const bool draws_right = box->draws_right, draws_bottom = box->draws_bottom;
+	const TextTableCellStyle *style = &box->cell->style;
+	const bool collapses = text_table_collapses_borders(box->cell->table);
+	const float border = SDL_max(style->border_width, 0), extra = collapses ? border : 0, x = origin.x + box->frame.x, y = origin.y + box->frame.y;
+	const float width = box->frame.w + (draws_right ? extra : 0), height = box->frame.h + (draws_bottom ? extra : 0);
 	if (style->background.a && !draw_rect((SDL_FRect){x, y, width, height}, style->background, ctx)) return false;
 	if (border <= 0 || !style->border_color.a) return true;
 	// 右边和下边与旁边的一格共用时，由旁边的画。
@@ -171,7 +175,7 @@ static bool draw_visible(TextLayoutManager *manager, SDL_FPoint origin, ViewDraw
 	const int count = text_layout_manager_get_fragment_count(manager);
 	for (int i = text_layout_manager_get_fragment_at(manager, top).index; i < count; i++) {
 		const TextLayoutFragment fragment = text_layout_manager_get_fragment(manager, i);
-		const SDL_FRect *frame = fragment.cell ? &fragment.cell_frame : &fragment.frame;
+		const SDL_FRect *frame = fragment.cell ? &fragment.outer_cell_frame : &fragment.frame;
 		if (frame->y >= bottom && text_layout_manager_is_row_start(manager, i)) break;
 		if (fragment.cell && (frame->y >= bottom || frame->y + frame->h < top)) continue;
 		if (!body(context, i)) return false;
@@ -186,18 +190,22 @@ typedef struct VisibleDraw {
 	ViewDrawContext *ctx;
 } VisibleDraw;
 
-static bool draw_visible_cell(void *context, int index) {
+// 外面的格子先画，里面的在它上面。
+static bool draw_visible_cells(void *context, int index) {
 	const VisibleDraw *draw = context;
-	return draw_cell(draw->manager, index, draw->origin, draw->ctx);
+	TextCellBox boxes[TEXT_TABLE_DEPTH_LIMIT];
+	const int count = text_layout_manager_get_cells(draw->manager, index, boxes);
+	for (int i = 0; i < count; i++) if (boxes[i].is_first && !draw_cell(&boxes[i], draw->origin, draw->ctx)) return false;
+	return true;
 }
 
 bool text_layout_manager_draw_tables(TextLayoutManager *manager, SDL_FPoint origin, ViewDrawContext *ctx) {
 	VisibleDraw draw = {.manager = manager, .origin = origin, .ctx = ctx};
-	return !text_layout_manager_has_tables(manager) || draw_visible(manager, origin, ctx, draw_visible_cell, &draw);
+	return !text_layout_manager_has_tables(manager) || draw_visible(manager, origin, ctx, draw_visible_cells, &draw);
 }
 
 // MARK: ---段落---
-bool text_layout_manager_draw_fragment(TextLayoutManager *manager, int index, SDL_FPoint origin, SDL_Color color, SDL_Color link_color, ViewDrawContext *ctx) {
+static bool draw_fragment(TextLayoutManager *manager, int index, SDL_FPoint origin, SDL_Color color, SDL_Color link_color, const StringRange *limit, ViewDrawContext *ctx) {
 	const TextLayoutManagerDelegate *delegate = text_layout_manager_get_delegate(manager);
 	const TextLine *lines;
 	int count, first = 0, last;
@@ -205,11 +213,11 @@ bool text_layout_manager_draw_fragment(TextLayoutManager *manager, int index, SD
 	text_layout_manager_validate_rendering(manager, index);
 	const TextLayoutFragment fragment = text_layout_manager_get_fragment(manager, index);
 	if (!fragment.state) return true;
-	FragmentDraw draw = {.manager = manager, .start = fragment.range.start, .origin = origin, .color = color, .ctx = ctx};
-	const bool renders = text_layout_manager_has_rendering(manager) && layout;
-	if (delegate->draw_fragment && !delegate->draw_fragment(manager, &fragment, origin, true, ctx)) return false;
+	FragmentDraw draw = {.manager = manager, .start = fragment.range.start, .origin = origin, .color = color, .limit = limit, .ctx = ctx};
+	const bool renders = text_layout_manager_has_rendering(manager) && layout && !limit;
+	if (!limit && delegate->draw_fragment && !delegate->draw_fragment(manager, &fragment, origin, true, ctx)) return false;
 	if (renders && !draw_rendering(&draw, fragment.range, TEXT_BACKGROUND, draw_background)) return false;
-	if (!draw_marker(&draw, index, layout, lines)) return false;
+	if (!limit && !draw_marker(&draw, index, layout, lines)) return false;
 	if (layout) {
 		// 只画看得见的行。裁剪只看整块的高度，所以从段落的开头算起。
 		const TextLineFragment line = text_layout_manager_get_line(manager, index, 0);
@@ -222,7 +230,20 @@ bool text_layout_manager_draw_fragment(TextLayoutManager *manager, int index, SD
 		if (!draw_block(layout, lines + first, last - first, (SDL_FRect){origin.x + (fragment.cell ? fragment.frame.x : container.line_fragment_padding), y, width, height}, text_layout_manager_get_font(manager), alignment, color, &draw, link_color)) return false;
 	}
 	if (renders && !draw_rendering(&draw, fragment.range, TEXT_UNDERLINE | TEXT_STRIKETHROUGH, draw_lines)) return false;
-	return !delegate->draw_fragment || delegate->draw_fragment(manager, &fragment, origin, false, ctx);
+	return limit || !delegate->draw_fragment || delegate->draw_fragment(manager, &fragment, origin, false, ctx);
+}
+
+bool text_layout_manager_draw_fragment(TextLayoutManager *manager, int index, SDL_FPoint origin, SDL_Color color, SDL_Color link_color, ViewDrawContext *ctx) {
+	return draw_fragment(manager, index, origin, color, link_color, NULL, ctx);
+}
+
+bool text_layout_manager_draw_range(TextLayoutManager *manager, StringRange range, SDL_FPoint origin, SDL_Color color, SDL_Color link_color, ViewDrawContext *ctx) {
+	const int count = text_layout_manager_get_fragment_count(manager);
+	for (int i = text_layout_manager_get_fragment_for(manager, range.start).index; i < count; i++) {
+		if (text_layout_manager_get_fragment(manager, i).range.start >= range.start + range.length) break;
+		if (!draw_fragment(manager, i, origin, color, link_color, &range, ctx)) return false;
+	}
+	return true;
 }
 
 static bool draw_visible_fragment(void *context, int index) {

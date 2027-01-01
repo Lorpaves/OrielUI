@@ -772,7 +772,7 @@ static void test_table_editing(void) {
 	// 插入表格，增加和删除行列，合并和拆分。
 	text_view_set_text(view, "ab");
 	text_view_select(view, 1, 1);
-	assert(text_view_insert_table(view, 2, 2) && table_text_is(view, "a|||||b", 2) && !text_view_insert_table(view, 1, 1));
+	assert(text_view_insert_table(view, 2, 2) && table_text_is(view, "a|||||b", 2));
 	static const char letters[] = "1234";
 	for (int i = 0; i < 4; i++) {
 		type_text(&root, (char[]){letters[i], 0});
@@ -852,8 +852,13 @@ static void test_table_random(void) {
 				const TextLayoutFragment fragment = text_layout_manager_get_fragment(fresh, k);
 				if (!fragment.cell) continue;
 				assert(fragment.frame.y >= fragment.cell_frame.y && fragment.frame.y + fragment.frame.h <= fragment.cell_frame.y + fragment.cell_frame.h + 0.1f);
-				const TextLineFragment hit = text_layout_manager_get_line_at(fresh, (SDL_FPoint){fragment.cell_frame.x + fragment.cell_frame.w / 2, fragment.cell_frame.y + fragment.cell_frame.h / 2});
-				assert(text_layout_manager_get_fragment(fresh, hit.fragment).cell == fragment.cell);
+				const SDL_FPoint center = {fragment.cell_frame.x + fragment.cell_frame.w / 2, fragment.cell_frame.y + fragment.cell_frame.h / 2};
+				const TextLineFragment hit = text_layout_manager_get_line_at(fresh, center);
+				TextCellBox boxes[TEXT_TABLE_DEPTH_LIMIT];
+				bool fits = true; // 太窄时里面的表格可能伸到旁边的格子上
+				for (int m = text_layout_manager_get_cells(fresh, k, boxes) - 1; m >= 0; m--) fits &= center.x < boxes[m].frame.x + boxes[m].frame.w;
+				assert(!fits || text_table_cell_contains(fragment.cell, text_layout_manager_get_fragment(fresh, hit.fragment).cell)); // 可能在里面的表格中
+				assert(fragment.cell_frame.y >= fragment.outer_cell_frame.y && fragment.cell_frame.y + fragment.cell_frame.h <= fragment.outer_cell_frame.y + fragment.outer_cell_frame.h + 0.1f);
 			}
 			text_layout_manager_release(fresh);
 		}

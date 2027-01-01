@@ -13,15 +13,20 @@
 #define MIN_SEGMENT_WIDTH 20.0f    // 环绕时，更窄的地方不放文字
 
 // 表格中的一段在哪里。几行由跨行的格子连在一起时为一组，同一组的段落 y 相同，所以 y 总是依次增大。
+// 格子里还有表格时，外面的每一层也各有一份，一组以最外面的表格为准。
 typedef struct CellPlace {
 	const TextTableCell *cell; // 由内容持有
-	int lead;       // 在同一组中是第几段
+	struct CellPlace *outer;   // 外面一层，没有时为 NULL
+	int depth;      // 最外面为 1
 	bool first;     // 这一格的第一段
 	bool draws_right, draws_bottom; // 相邻两格共用边框时，只由最右和最下的画
+	SDL_FRect rect; // 整格，相对于容器的左边距和 y
+	float content;  // 一格中的内容有多高，只有第一段有
+	// 以下只有最里面一层有。
+	int lead;       // 在同一组中是第几段
 	float x, width; // 文字的范围，从容器的左边距算起
 	float offset;   // 从 y 到这一段顶部的距离
 	float extent;   // 一组一共多高，只有最后一段有，其他为 0
-	SDL_FRect rect; // 整格，相对于容器的左边距和 y
 } CellPlace;
 
 typedef struct Paragraph {
@@ -77,8 +82,41 @@ static size_t get_length(const TextLayoutManager *manager) {
 	return text_content_storage_get_length(manager->storage);
 }
 
-static const TextTable *get_table(const Paragraph *paragraph) {
-	return paragraph->place ? paragraph->place->cell->table : NULL;
+// 第 depth 层的格子，没有那么深时返回 NULL。
+static CellPlace *get_level(const Paragraph *paragraph, int depth) {
+	CellPlace *place = paragraph->place;
+	while (place && place->depth > depth) place = place->outer;
+	return place && place->depth == depth ? place : NULL;
+}
+
+static const TextTable *get_table(const Paragraph *paragraph, int depth) {
+	const CellPlace *place = get_level(paragraph, depth);
+	return place ? place->cell->table : NULL;
+}
+
+static void free_place(CellPlace *place) {
+	while (place) {
+		CellPlace *outer = place->outer;
+		SDL_free(place);
+		place = outer;
+	}
+}
+
+static CellPlace *create_place(const TextTableCell *cell) {
+	CellPlace *first = NULL, **next = &first;
+	for (int depth = text_table_cell_get_depth(cell); cell; cell = text_table_get_container(cell->table), depth--) {
+		CellPlace *place = SDL_calloc(1, sizeof *place);
+		if (!place) {
+			free_place(first);
+			return NULL;
+		}
+		place->cell = cell;
+		place->depth = depth;
+		place->width = MIN_COLUMN_WIDTH;
+		*next = place;
+		next = &place->outer;
+	}
+	return first;
 }
 
 static float get_offset(const Paragraph *paragraph) {
@@ -131,9 +169,8 @@ static float get_trailing_inset(const TextTableCell *cell) {
 }
 
 // 每一列的左边，最后还有右边缘。没有指定宽度的平分剩下的。
-static void get_column_edges(const TextLayoutManager *manager, const TextTable *table, float *edges) {
+static void get_column_edges(const TextTable *table, float available, float *edges) {
 	const int count = text_table_get_column_count(table);
-	const float available = manager->container.width > 0 ? get_layout_width(manager) : (float)count * UNLIMITED_COLUMN_WIDTH;
 	float used = 0;
 	int automatic = 0;
 	edges[0] = 0;
@@ -151,16 +188,25 @@ static void get_column_edges(const TextLayoutManager *manager, const TextTable *
 	for (int i = 1; i <= count; i++) edges[i] = SDL_roundf(edges[i]); // 边框才清晰
 }
 
-// 排列从 first 开始的一组，返回下一组的第一段。只使用每一段现在的高度，可能是估计的。
-static int place_group(TextLayoutManager *manager, int first) {
+// 里面的内容整个移动，depth 为外面的格子在第几层。
+static void shift_places(Paragraph *paragraphs, int first, int end, int depth, float distance) {
+	for (int i = first; i < end; i++) {
+		paragraphs[i].place->offset += distance;
+		for (CellPlace *place = paragraphs[i].place; place && place->depth > depth; place = place->outer) place->rect.y += distance;
+	}
+}
+
+// 排列从 first 开始的几行，由跨行的格子连在一起，不超过 limit。depth 为在第几层表格，left 和 available 为可以使用的宽度，从 y 为 0 的地方开始。
+// 返回下一组的第一段，height 为一共多高。只使用每一段现在的高度，可能是估计的。
+static int place_rows(TextLayoutManager *manager, int first, int limit, int depth, float left, float available, float *height) {
 	Paragraph *paragraphs = manager->paragraphs;
-	const TextTable *table = get_table(&paragraphs[first]);
-	const int top = paragraphs[first].place->cell->row;
+	const TextTable *table = get_table(&paragraphs[first], depth);
+	const int top = get_level(&paragraphs[first], depth)->cell->row;
 	int end = first, bottom = top + 1;
 	float edges[TEXT_TABLE_COLUMN_LIMIT + 1], fixed[16], *rows = fixed;
-	get_column_edges(manager, table, edges);
-	for (; end < manager->count && get_table(&paragraphs[end]) == table; end++) { // 行数不对时各自成为一组
-		const TextTableCell *cell = paragraphs[end].place->cell;
+	get_column_edges(table, available, edges);
+	for (; end < limit && get_table(&paragraphs[end], depth) == table; end++) { // 行数不对时各自成为一组
+		const TextTableCell *cell = get_level(&paragraphs[end], depth)->cell;
 		if (cell->row < top || cell->row >= bottom) break;
 		bottom = SDL_max(bottom, cell->row + cell->row_span);
 	}
@@ -169,55 +215,88 @@ static int place_group(TextLayoutManager *manager, int first) {
 	if (!rows) rows = fixed;
 	const int known = rows == fixed ? SDL_min(row_count, (int)SDL_arraysize(fixed)) : row_count;
 	for (int i = 0; i < known; i++) rows[i] = 0;
-	for (int i = first; i < end; i++) {
-		CellPlace *place = paragraphs[i].place;
-		const TextTableCell *cell = place->cell;
-		const float left = SDL_max(cell->style.padding, 0) + get_border(cell), width = edges[cell->column + cell->column_span] - edges[cell->column];
-		place->x = edges[cell->column] + left;
-		place->width = SDL_max(width - left - get_trailing_inset(cell), 1);
-		place->first = i == first || paragraphs[i - 1].place->cell != cell;
-		place->lead = i - first;
-		place->extent = 0;
-		place->rect = (SDL_FRect){edges[cell->column], 0, width, 0};
-		if (!paragraphs[i].measured && !paragraphs[i].layout) paragraphs[i].height = estimate_height(manager, &paragraphs[i]);
+	// 先排列每一格里面的。
+	for (int i = first, next; i < end; i = next) {
+		const TextTableCell *cell = get_level(&paragraphs[i], depth)->cell;
+		const float inset = SDL_max(cell->style.padding, 0) + get_border(cell), width = edges[cell->column + cell->column_span] - edges[cell->column];
+		const float x = left + edges[cell->column], inner = SDL_max(width - inset - get_trailing_inset(cell), 1);
+		float content = 0;
+		for (next = i; next < end && get_level(&paragraphs[next], depth)->cell == cell;) {
+			Paragraph *paragraph = &paragraphs[next];
+			if (paragraph->place->depth > depth) { // 里面的表格
+				const int start = next;
+				float extent;
+				next = place_rows(manager, start, end, depth + 1, x + inset, inner, &extent);
+				shift_places(paragraphs, start, next, depth, content);
+				content += extent;
+				continue;
+			}
+			paragraph->place->x = x + inset;
+			paragraph->place->width = inner;
+			paragraph->place->offset = content;
+			if (!paragraph->measured && !paragraph->layout) paragraph->height = estimate_height(manager, paragraph);
+			content += paragraph->height;
+			next++;
+		}
+		for (int k = i; k < next; k++) {
+			CellPlace *place = get_level(&paragraphs[k], depth);
+			place->first = k == i;
+			place->rect = (SDL_FRect){x, 0, width, 0};
+			place->content = content;
+		}
 	}
 	// 先处理只占一行的，跨行的不够高时加在最后一行。
 	for (int spans = 0; spans < 2; spans++) {
-		for (int i = first, next; i < end; i = next) {
-			const TextTableCell *cell = paragraphs[i].place->cell;
-			float needed = SDL_max(cell->style.padding, 0) + get_border(cell) + get_trailing_inset(cell);
-			for (next = i; next < end && paragraphs[next].place->cell == cell; next++) needed += paragraphs[next].height;
+		for (int i = first; i < end; i++) {
+			const CellPlace *place = get_level(&paragraphs[i], depth);
+			const TextTableCell *cell = place->cell;
+			if (!place->first || (cell->row_span > 1) != spans) continue;
+			float needed = SDL_max(cell->style.padding, 0) + get_border(cell) + get_trailing_inset(cell) + place->content;
 			const int row = SDL_min(cell->row - top, known - 1), last = SDL_min(row + cell->row_span, known) - 1;
-			if ((cell->row_span > 1) != spans) continue;
 			for (int k = row; k < last; k++) needed -= rows[k];
 			rows[last] = SDL_max(rows[last], needed);
 		}
 	}
-	const bool ends_table = end == manager->count || get_table(&paragraphs[end]) != table;
+	const bool ends_table = end == limit || get_table(&paragraphs[end], depth) != table;
 	float total = 0;
 	for (int i = 0; i < known; i++) total += rows[i];
 	for (int i = first, next; i < end; i = next) {
-		const TextTableCell *cell = paragraphs[i].place->cell;
+		const CellPlace *start = get_level(&paragraphs[i], depth);
+		const TextTableCell *cell = start->cell;
 		const int row = SDL_min(cell->row - top, known - 1), last = SDL_min(row + cell->row_span, known);
-		float y = 0, height = 0, content = 0;
+		float y = 0, tall = 0;
 		for (int k = 0; k < row; k++) y += rows[k];
-		for (int k = row; k < last; k++) height += rows[k];
-		for (next = i; next < end && paragraphs[next].place->cell == cell; next++) content += paragraphs[next].height;
-		const float inset = SDL_max(cell->style.padding, 0) + get_border(cell), space = SDL_max(height - inset - get_trailing_inset(cell) - content, 0);
-		float offset = y + inset + (cell->style.alignment == TEXT_VERTICAL_TOP ? 0 : cell->style.alignment == TEXT_VERTICAL_MIDDLE ? SDL_floorf(space / 2) : space);
-		for (int k = i; k < next; k++) {
-			CellPlace *place = paragraphs[k].place;
-			place->offset = offset;
+		for (int k = row; k < last; k++) tall += rows[k];
+		const float inset = SDL_max(cell->style.padding, 0) + get_border(cell), space = SDL_max(tall - inset - get_trailing_inset(cell) - start->content, 0);
+		const float offset = y + inset + (cell->style.alignment == TEXT_VERTICAL_TOP ? 0 : cell->style.alignment == TEXT_VERTICAL_MIDDLE ? SDL_floorf(space / 2) : space);
+		for (next = i; next < end && get_level(&paragraphs[next], depth)->cell == cell; next++) {
+			CellPlace *place = get_level(&paragraphs[next], depth);
 			place->rect.y = y;
-			place->rect.h = height;
+			place->rect.h = tall;
 			place->draws_right = cell->column + cell->column_span == text_table_get_column_count(table);
 			place->draws_bottom = ends_table && last == known;
-			offset += paragraphs[k].height;
 		}
+		shift_places(paragraphs, i, next, depth, offset);
 	}
-	const TextTableCell *last = paragraphs[end - 1].place->cell;
-	paragraphs[end - 1].place->extent = total + (ends_table && text_table_collapses_borders(table) ? get_border(last) : 0);
+	*height = total + (ends_table && text_table_collapses_borders(table) ? get_border(get_level(&paragraphs[end - 1], depth)->cell) : 0);
 	if (rows != fixed) SDL_free(rows);
+	return end;
+}
+
+// 最外面的表格可以使用的宽度。
+static float get_table_width(const TextLayoutManager *manager, const TextTable *table) {
+	return manager->container.width > 0 ? get_layout_width(manager) : (float)text_table_get_column_count(table) * UNLIMITED_COLUMN_WIDTH;
+}
+
+// 排列从 first 开始的一组，返回下一组的第一段。
+static int place_group(TextLayoutManager *manager, int first) {
+	float height;
+	const int end = place_rows(manager, first, manager->count, 1, 0, get_table_width(manager, get_table(&manager->paragraphs[first], 1)), &height);
+	for (int i = first; i < end; i++) {
+		CellPlace *place = manager->paragraphs[i].place;
+		place->lead = i - first;
+		place->extent = i + 1 == end ? height : 0;
+	}
 	return end;
 }
 
@@ -297,8 +376,9 @@ static int find_paragraph_at(TextLayoutManager *manager, double y) {
 	return SDL_max(below, 0);
 }
 
+// 还没有排列的段落不知道在哪一组，返回它自己。
 static int get_group_start(const TextLayoutManager *manager, int index) {
-	const CellPlace *place = manager->paragraphs[index].place;
+	const CellPlace *place = index < manager->placed ? manager->paragraphs[index].place : NULL;
 	return place ? index - place->lead : index;
 }
 
@@ -349,14 +429,9 @@ static bool is_folded(const TextLayoutManager *manager, const Paragraph *paragra
 
 static void set_cell(TextLayoutManager *manager, Paragraph *paragraph, const TextTableCell *cell) {
 	const bool had = paragraph->place;
-	if (!cell) {
-		SDL_free(paragraph->place);
-		paragraph->place = NULL;
-	} else if (!had) {
-		paragraph->place = SDL_malloc(sizeof *paragraph->place);
-	}
+	free_place(paragraph->place);
+	paragraph->place = create_place(cell);
 	manager->cell_count += (paragraph->place != NULL) - had;
-	if (paragraph->place) *paragraph->place = (CellPlace){.cell = cell, .width = MIN_COLUMN_WIDTH};
 }
 
 // 渲染属性只需要长度相同，自定义来源的文字用空格代替。
@@ -781,7 +856,8 @@ SDL_FPoint text_layout_manager_get_usage_size(TextLayoutManager *manager) {
 	for (int i = 0; i < manager->count; i++) { // 不换行时取最长的一行，没有排版过的按长度估计
 		const Paragraph *paragraph = &manager->paragraphs[i];
 		if (paragraph->hidden) continue;
-		if (paragraph->place) width = SDL_max(width, paragraph->place->rect.x + paragraph->place->rect.w);
+		const CellPlace *cell = get_level(paragraph, 1);
+		if (cell) width = SDL_max(width, cell->rect.x + cell->rect.w);
 		else width = SDL_max(width, paragraph->layout ? text_layout_get_natural_width(paragraph->layout) : (float)paragraph->length * TTF_GetFontSize(manager->font) * 0.5f);
 	}
 	return (SDL_FPoint){width + padding, height};
@@ -813,6 +889,11 @@ void text_layout_manager_invalidate_layout(TextLayoutManager *manager, StringRan
 	invalidate(manager, find_paragraph(manager, start), find_paragraph(manager, end), true);
 }
 
+static SDL_FRect get_cell_frame(const TextLayoutManager *manager, const Paragraph *paragraph, const CellPlace *place) {
+	if (!place) return (SDL_FRect){0};
+	return (SDL_FRect){manager->container.line_fragment_padding + place->rect.x, (float)paragraph->y + place->rect.y, place->rect.w, place->rect.h};
+}
+
 static TextLayoutFragment get_fragment(const TextLayoutManager *manager, int index) {
 	const Paragraph *paragraph = &manager->paragraphs[index];
 	const ParagraphStyle style = text_layout_manager_get_paragraph_style(manager, index);
@@ -823,7 +904,7 @@ static TextLayoutFragment get_fragment(const TextLayoutManager *manager, int ind
 		.state = paragraph->hidden ? TEXT_FRAGMENT_NONE : !paragraph->measured ? TEXT_FRAGMENT_ESTIMATED
 			: paragraph->layout || !paragraph->length ? TEXT_FRAGMENT_AVAILABLE : TEXT_FRAGMENT_CALCULATED,
 		.frame = {place ? padding + place->x : 0, (float)paragraph->y + get_offset(paragraph), place ? place->width : manager->container.width, paragraph->height},
-		.cell = place ? place->cell : NULL, .cell_frame = place ? (SDL_FRect){padding + place->rect.x, (float)paragraph->y + place->rect.y, place->rect.w, place->rect.h} : (SDL_FRect){0},
+		.cell = place ? place->cell : NULL, .cell_frame = get_cell_frame(manager, paragraph, place), .outer_cell_frame = get_cell_frame(manager, paragraph, get_level(paragraph, 1)),
 		.top_margin = paragraph->top, .bottom_margin = paragraph->bottom, .leading_padding = get_list_indent(&style)
 	};
 }
@@ -905,12 +986,26 @@ bool text_layout_manager_is_row_start(const TextLayoutManager *manager, int inde
 	return !place || !place->lead;
 }
 
-bool text_layout_manager_get_cell_borders(const TextLayoutManager *manager, int index, bool *draws_right, bool *draws_bottom) {
+bool text_layout_manager_get_column_edges(TextLayoutManager *manager, int index, const TextTable *table, float *edges) {
+	place_until(manager, index + 1);
 	const CellPlace *place = manager->paragraphs[index].place;
-	if (!place || !place->first) return false;
-	*draws_right = place->draws_right;
-	*draws_bottom = place->draws_bottom;
+	while (place && place->cell->table != table) place = place->outer;
+	if (!place) return false;
+	const CellPlace *outer = place->outer;
+	const TextTableCell *cell = outer ? outer->cell : NULL;
+	get_column_edges(table, cell ? SDL_max(outer->rect.w - SDL_max(cell->style.padding, 0) - get_border(cell) - get_trailing_inset(cell), 1) : get_table_width(manager, table), edges);
+	const float left = manager->container.line_fragment_padding + place->rect.x - edges[place->cell->column];
+	for (int i = text_table_get_column_count(table); i >= 0; i--) edges[i] += left;
 	return true;
+}
+
+int text_layout_manager_get_cells(const TextLayoutManager *manager, int index, TextCellBox *boxes) {
+	const Paragraph *paragraph = &manager->paragraphs[index];
+	const int depth = paragraph->place ? paragraph->place->depth : 0;
+	for (const CellPlace *place = paragraph->place; place; place = place->outer) {
+		boxes[place->depth - 1] = (TextCellBox){place->cell, get_cell_frame(manager, paragraph, place), place->first, place->draws_right, place->draws_bottom};
+	}
+	return depth;
 }
 
 void text_layout_manager_enumerate_fragments(TextLayoutManager *manager, size_t offset, Uint32 options,
@@ -978,21 +1073,37 @@ static float get_distance(float value, float start, float length) {
 	return value < start ? start - value : SDL_max(value - start - length, 0);
 }
 
-// 一组表格中离 point 最近的一段，先找到所在的格子。
+// 一组表格中离 point 最近的一段。先找到所在的格子，再找其中的一段，遇到里面的表格时继续往里找。
 static int find_paragraph_in_group(const TextLayoutManager *manager, int last, SDL_FPoint point) {
 	const Paragraph *paragraphs = manager->paragraphs;
 	const float x = point.x - manager->container.line_fragment_padding, y = (float)((double)point.y - paragraphs[last].y);
-	int best = last;
-	float distance = FLT_MAX, inside = FLT_MAX;
-	for (int i = get_group_start(manager, last); i <= last; i++) {
-		const CellPlace *place = paragraphs[i].place;
-		const float away = get_distance(x, place->rect.x, place->rect.w) + get_distance(y, place->rect.y, place->rect.h), own = get_distance(y, place->offset, paragraphs[i].height);
-		if (paragraphs[i].hidden || away > distance || (away == distance && own >= inside)) continue;
-		best = i;
-		distance = away;
-		inside = own;
+	int first = get_group_start(manager, last), end = last + 1;
+	for (int depth = 1;; depth++) {
+		const TextTableCell *cell = NULL;
+		float distance = FLT_MAX;
+		for (int i = first; i < end; i++) {
+			const CellPlace *place = get_level(&paragraphs[i], depth);
+			const float away = get_distance(x, place->rect.x, place->rect.w) + get_distance(y, place->rect.y, place->rect.h);
+			if (paragraphs[i].hidden || away >= distance) continue;
+			cell = place->cell;
+			distance = away;
+		}
+		int best = last;
+		distance = FLT_MAX;
+		for (int i = first; i < end; i++) {
+			if (paragraphs[i].hidden || get_level(&paragraphs[i], depth)->cell != cell) continue;
+			const CellPlace *inner = get_level(&paragraphs[i], depth + 1);
+			const float away = inner ? get_distance(y, inner->rect.y, inner->rect.h) : get_distance(y, paragraphs[i].place->offset, paragraphs[i].height);
+			if (away >= distance) continue;
+			best = i;
+			distance = away;
+		}
+		const TextTable *table = get_table(&paragraphs[best], depth + 1);
+		if (!table) return best;
+		const int lower = first, upper = end;
+		for (first = best; first > lower && get_table(&paragraphs[first - 1], depth + 1) == table;) first--;
+		for (end = best + 1; end < upper && get_table(&paragraphs[end], depth + 1) == table;) end++;
 	}
-	return best;
 }
 
 TextLineFragment text_layout_manager_get_line_at(TextLayoutManager *manager, SDL_FPoint point) {
@@ -1035,22 +1146,32 @@ bool text_layout_manager_get_vertical_line(TextLayoutManager *manager, const Tex
 		other = manager->paragraphs[next.fragment].place;
 		if ((own ? own->cell : NULL) != (other ? other->cell : NULL)) break;
 	} while (next.y == line->y);
-	if (own && other && own->cell == other->cell) {
+	const TextTableCell *cell = own ? own->cell : NULL, *next_cell = other ? other->cell : NULL;
+	if (cell && cell == next_cell) {
 		*result = next;
 		return true;
 	}
-	if (!own && !other) {
+	if (!cell && !next_cell) {
 		const TextLineFragment nearest = text_layout_manager_get_line_at(manager, (SDL_FPoint){x, next.y + 0.5f});
 		*result = nearest.y == next.y ? nearest : next;
 		return true;
 	}
-	// 离开这一格时，到它上面或下面的一格，没有时到表格外面。从外面进入时，到最近的一行格子。
-	const SDL_FRect rect = own ? own->rect : other->rect;
-	const float top = (float)manager->paragraphs[own ? line->fragment : next.fragment].y + rect.y, y = backward == (own != NULL) ? top - 1 : top + rect.h + 1;
-	const float target = own ? y : backward ? top + rect.h - 1 : top + 1;
-	if (own && (target < 0 || target >= get_total_height(manager))) return false;
-	*result = text_layout_manager_get_line_at(manager, (SDL_FPoint){x, target});
-	return true;
+	// 从外面进入表格时，到最近的一行格子。
+	if (!cell || text_table_cell_contains(cell, next_cell)) {
+		const SDL_FRect rect = get_level(&manager->paragraphs[next.fragment], own ? own->depth + 1 : 1)->rect;
+		const float top = (float)manager->paragraphs[next.fragment].y + rect.y;
+		*result = text_layout_manager_get_line_at(manager, (SDL_FPoint){x, backward ? top + rect.h - 1 : top + 1});
+		return true;
+	}
+	// 离开这一格时，到它上面或下面的一格，没有时到表格外面。
+	for (; own; own = own->outer) {
+		const float top = (float)manager->paragraphs[line->fragment].y + own->rect.y, target = backward ? top - 1 : top + own->rect.h + 1;
+		if (target < 0 || target >= get_total_height(manager)) return false;
+		*result = text_layout_manager_get_line_at(manager, (SDL_FPoint){x, target});
+		const CellPlace *reached = manager->paragraphs[result->fragment].place;
+		if (!text_table_cell_contains(own->cell, reached ? reached->cell : NULL)) return true;
+	}
+	return false;
 }
 
 // MARK: ---位置---
@@ -1125,8 +1246,10 @@ bool text_layout_manager_get_attachment_rect(TextLayoutManager *manager, size_t 
 	text_layout_manager_get_layout(manager, line.fragment, &lines, &count);
 	const TextRun *runs = layout && count ? text_layout_get_runs(layout, &lines[line.index], &run_count) : NULL;
 	const size_t inside = offset - manager->paragraphs[line.fragment].start;
+	const TextLine *shown = count ? &lines[line.index] : NULL;
+	const TextExpansion expansion = shown ? text_line_get_expansion(shown, shown->width - shown->natural_width, shown->gap_size) : (TextExpansion){0};
 	float x = line.x;
-	for (int i = 0; runs && i < run_count; x += (float)runs[i++].width) {
+	for (int i = 0; runs && i < run_count; x += (float)runs[i].width + text_expansion_get_distance(expansion, runs[i].gaps), i++) {
 		const TextRunStyle *style = runs[i].style;
 		if (!runs[i].is_attachment || style->run.start != inside) continue;
 		*rect = (SDL_FRect){x, line.y + line.ascent - style->raise - style->ascent, style->width, style->height};
@@ -1350,7 +1473,7 @@ void text_layout_manager_release(TextLayoutManager *manager) {
 	text_layout_job_destroy(manager->finished);
 	for (int i = 0; i < manager->count; i++) {
 		release_layout(manager, &manager->paragraphs[i]);
-		SDL_free(manager->paragraphs[i].place);
+		free_place(manager->paragraphs[i].place);
 	}
 	text_content_storage_release(manager->storage);
 	callback_context_replace(&manager->context, NULL, NULL);

@@ -9,6 +9,7 @@ struct TextTable {
 	TextTableColumn columns[TEXT_TABLE_COLUMN_LIMIT];
 	int column_count;
 	bool collapses_borders;
+	const TextTableCell *container;
 	int references;
 };
 
@@ -28,7 +29,46 @@ TextTable *text_table_retain(TextTable *table) {
 }
 
 void text_table_release(TextTable *table) {
-	if (table && --table->references == 0) SDL_free(table);
+	if (!table || --table->references > 0) return;
+	text_table_cell_release(table->container);
+	SDL_free(table);
+}
+
+bool text_table_set_container(TextTable *table, const TextTableCell *container) {
+	if (text_table_cell_get_depth(container) >= TEXT_TABLE_DEPTH_LIMIT) return SDL_SetError("Tables are nested too deeply");
+	text_table_cell_retain(container);
+	text_table_cell_release(table->container);
+	table->container = container;
+	return true;
+}
+
+TextTable *text_table_create_copy(const TextTable *table, const TextTableCell *container) {
+	TextTable *copy = text_table_create(table->column_count);
+	if (!copy) return NULL;
+	SDL_memcpy(copy->columns, table->columns, sizeof copy->columns);
+	copy->collapses_borders = table->collapses_borders;
+	if (text_table_set_container(copy, container)) return copy;
+	text_table_release(copy);
+	return NULL;
+}
+
+const TextTableCell *text_table_get_container(const TextTable *table) {
+	return table->container;
+}
+
+int text_table_cell_get_depth(const TextTableCell *cell) {
+	int depth = 0;
+	for (; cell; cell = cell->table->container) depth++;
+	return depth;
+}
+
+const TextTableCell *text_table_cell_get_ancestor(const TextTableCell *cell, const TextTable *table) {
+	while (cell && cell->table != table) cell = cell->table->container;
+	return cell;
+}
+
+bool text_table_cell_contains(const TextTableCell *cell, const TextTableCell *other) {
+	return cell && text_table_cell_get_ancestor(other, cell->table) == cell;
 }
 
 int text_table_get_column_count(const TextTable *table) {
@@ -84,17 +124,22 @@ void text_table_cell_release(const TextTableCell *cell) {
 	SDL_free(changed);
 }
 
+static bool has_content_in(const AttributedText *text, const TextTableCell *cell) {
+	int count;
+	const TextStyleRun *runs = attributed_text_get_runs(text, &count);
+	for (int i = 0; i < count; i++) if (text_table_cell_contains(cell, runs[i].paragraph.cell)) return true;
+	return false;
+}
+
 bool attributed_text_append_cell(AttributedText *text, const TextTableCell *cell, const AttributedText *content) {
 	const size_t length = attributed_text_get_length(text);
 	if (length && attributed_text_get_string(text)[length - 1] != '\n' && !attributed_text_append(text, "\n", (TextStyle){0}).length) return false;
 	AttributedText *piece = content ? attributed_text_copy(content, STRING_RANGE_ALL) : attributed_text_create(NULL);
 	TextStyle style = piece ? attributed_text_get_style(piece, SIZE_MAX, NULL) : (TextStyle){0};
 	style.attributes &= TEXT_SIZE | TEXT_WEIGHT | TEXT_MONOSPACED; // 换行符只影响行高
-	bool ok = piece && attributed_text_append(piece, "\n", style).length;
-	if (ok) {
-		attributed_text_set_cell(piece, cell);
-		ok = attributed_text_replace(text, (StringRange){attributed_text_get_length(text), 0}, piece);
-	}
+	// 最后是表格时，加上的是它后面的一段，可以放光标。
+	const bool ok = piece && attributed_text_append(piece, "\n", style).length &&
+		attributed_text_move_tables(piece, has_content_in(piece, cell) ? cell : NULL, cell) && attributed_text_replace(text, (StringRange){attributed_text_get_length(text), 0}, piece);
 	attributed_text_destroy(piece);
 	return ok;
 }
@@ -111,14 +156,15 @@ typedef struct TableCell {
 typedef struct TableParts {
 	TableCell *cells;
 	int count, capacity;
+	TextTable *table; // 原来的
 	TextTableColumn columns[TEXT_TABLE_COLUMN_LIMIT];
 	int row_count, column_count;
-	bool collapses_borders;
 } TableParts;
 
 static void free_parts(TableParts *parts) {
 	for (int i = 0; i < parts->count; i++) attributed_text_destroy(parts->cells[i].content);
 	SDL_free(parts->cells);
+	text_table_release(parts->table);
 }
 
 static TableCell *add_part(TableParts *parts, TableCell cell) {
@@ -136,23 +182,27 @@ static TableCell *add_part(TableParts *parts, TableCell cell) {
 	return &parts->cells[parts->count++];
 }
 
-static bool split_table(const AttributedText *text, const TextTableCell *focused, TableParts *parts) {
+// 每一格的内容移到表格外面，里面的表格仍然是表格。focused 可以为 NULL。
+static bool split_table(const AttributedText *text, const TextTable *table, const TextTableCell *focused, TableParts *parts) {
 	const size_t length = attributed_text_get_length(text);
 	const char *string = attributed_text_get_string(text);
-	const TextTableCell *cell = attributed_text_get_paragraph(text, 0).cell;
-	if (!cell || !length) return false;
-	SDL_memcpy(parts->columns, cell->table->columns, sizeof parts->columns);
-	parts->column_count = cell->table->column_count;
-	parts->collapses_borders = cell->table->collapses_borders;
+	if (!length) return false;
+	parts->table = text_table_retain((TextTable *)table);
+	SDL_memcpy(parts->columns, table->columns, sizeof parts->columns);
+	parts->column_count = table->column_count;
 	for (size_t start = 0; start < length;) {
 		size_t end = start;
-		cell = attributed_text_get_paragraph(text, start).cell;
-		while (end < length && attributed_text_get_paragraph(text, end).cell == cell) { // 一格可能有几段
+		const TextTableCell *cell = text_table_cell_get_ancestor(attributed_text_get_paragraph(text, start).cell, table);
+		while (end < length && text_table_cell_get_ancestor(attributed_text_get_paragraph(text, end).cell, table) == cell) { // 一格可能有几段
 			while (end < length && string[end] != '\n') end++;
 			end += end < length;
 		}
 		if (!cell || end == start) return false;
 		AttributedText *content = attributed_text_copy(text, (StringRange){start, end - start - 1});
+		if (content && !attributed_text_move_tables(content, cell, NULL)) {
+			attributed_text_destroy(content);
+			return false;
+		}
 		if (!content || !add_part(parts, (TableCell){content, cell->row, cell->column, cell->row_span, cell->column_span, cell->style, .focused = cell == focused})) return false;
 		parts->row_count = SDL_max(parts->row_count, cell->row + cell->row_span);
 		start = end;
@@ -167,11 +217,11 @@ static int SDLCALL compare_cells(const void *a, const void *b) {
 
 static AttributedText *join_table(TableParts *parts, size_t *focus) {
 	AttributedText *text = attributed_text_create(NULL);
-	TextTable *table = text_table_create(SDL_max(parts->column_count, 1));
+	TextTable *table = text_table_create_copy(parts->table, parts->table->container);
 	bool ok = text && table, found = false;
 	if (table) {
 		SDL_memcpy(table->columns, parts->columns, sizeof table->columns);
-		table->collapses_borders = parts->collapses_borders;
+		table->column_count = SDL_max(parts->column_count, 1);
 	}
 	if (parts->count) SDL_qsort(parts->cells, (size_t)parts->count, sizeof *parts->cells, compare_cells);
 	if (focus) *focus = 0;
@@ -325,7 +375,7 @@ AttributedText *text_table_create_edited(const AttributedText *text, TextTableEd
 	TableParts parts = {0};
 	AttributedText *result = NULL;
 	const CellArea area = get_area(first, last);
-	bool ok = split_table(text, first, &parts);
+	bool ok = split_table(text, first->table, first, &parts);
 	*focus = 0;
 	if (ok) switch (edit) {
 		case TEXT_TABLE_INSERT_ROW_ABOVE: ok = insert_line(&parts, true, area.top, area.top); break;
@@ -352,10 +402,19 @@ AttributedText *text_table_create_edited(const AttributedText *text, TextTableEd
 AttributedText *text_table_create_restyled(const AttributedText *text, TextTableCellStyle style, const TextTableCell *first, const TextTableCell *last) {
 	TableParts parts = {0};
 	const CellArea area = get_area(first, last);
-	const bool ok = split_table(text, first, &parts);
+	const bool ok = split_table(text, first->table, first, &parts);
 	for (int i = 0; ok && i < parts.count; i++) {
 		if (is_in_area(&parts.cells[i], &area)) parts.cells[i].style = style;
 	}
+	AttributedText *result = ok ? join_table(&parts, NULL) : NULL;
+	free_parts(&parts);
+	return result;
+}
+
+AttributedText *text_table_create_resized(const AttributedText *text, const TextTable *table, const float *widths) {
+	TableParts parts = {0};
+	const bool ok = split_table(text, table, NULL, &parts);
+	for (int i = 0; ok && i < parts.column_count; i++) parts.columns[i] = (TextTableColumn){SDL_max(widths[i], 1), false};
 	AttributedText *result = ok ? join_table(&parts, NULL) : NULL;
 	free_parts(&parts);
 	return result;

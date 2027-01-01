@@ -1,5 +1,6 @@
 #include "ColorWell.h"
 #include "Button.h"
+#include "ColorDrag.h"
 #include "ColorGrid.h"
 #include "ColorPanel.h"
 #include "ControlDraw.h"
@@ -12,6 +13,7 @@
 #define PART_GAP 1.0f
 #define POPOVER_MARGIN 14.0f
 #define DISABLED_OPACITY 0.5f
+#define DRAG_DISTANCE 3.0f
 
 enum { PART_COLOR, PART_PANEL };
 
@@ -217,10 +219,40 @@ static void perform_part(ColorWell *well, int part) {
 // MARK: ---响应---
 static bool SDLCALL touch_began(View *view, Touch *touch) {
 	ColorWell *well = TO_VIEW(view, ColorWell);
-	if (well->enabled) well->pressed_part = find_part(well, touch_get_location(touch, view));
+	well->press_point = touch_get_location(touch, view);
+	if (well->enabled) well->pressed_part = find_part(well, well->press_point);
 	view_set_needs_display(view);
 	return true; // 关闭后仍然挡住后面的视图
 }
+
+// 用鼠标拖动颜色，手指留给外面的列表滚动。
+static void SDLCALL touch_moved(View *view, Touch *touch) {
+	static const DraggingSource source = {.within_application = DRAG_OPERATION_COPY | DRAG_OPERATION_GENERIC, .outside_application = DRAG_OPERATION_COPY};
+	ColorWell *well = TO_VIEW(view, ColorWell);
+	const SDL_FPoint point = touch_get_location(touch, view);
+	if (well->pressed_part != PART_COLOR || touch->type == TOUCH_DIRECT || !well->color.a) return;
+	if (SDL_fabsf(point.x - well->press_point.x) > DRAG_DISTANCE || SDL_fabsf(point.y - well->press_point.y) > DRAG_DISTANCE) color_drag_begin(view, well->color, point, &source);
+}
+
+static bool SDLCALL accepts_drop(const View *view, const DraggingInfo *info) {
+	return info->types & DRAG_TYPE_COLOR && TO_VIEW(view, ColorWell)->enabled && info->source != view;
+}
+
+static DragOperation SDLCALL drop_entered(View *view, const DraggingInfo *info) {
+	(void)view;
+	return color_drag_get_operation(info);
+}
+
+static bool SDLCALL perform_drop(View *view, const DraggingInfo *info) {
+	ColorWell *well = TO_VIEW(view, ColorWell);
+	SDL_Color color;
+	if (!color_drag_read(info, &color)) return false;
+	if (well->active) color_panel_set_color(color);
+	change_color(well, color); // 之后不能再使用 well
+	return true;
+}
+
+static const DraggingDestination destination = {.accepts = accepts_drop, .entered = drop_entered, .perform = perform_drop};
 
 static void SDLCALL touch_cancelled(View *view, Touch *touch) {
 	(void)touch;
@@ -247,7 +279,7 @@ static bool SDLCALL can_become_first_responder(const View *view) {
 }
 
 static const ViewResponder responder = {
-	.touch_began = touch_began, .touch_ended = touch_ended, .touch_cancelled = touch_cancelled, .accepts_first_mouse = view_always_accepts_first_mouse,
+	.dragging_destination = &destination, .touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_cancelled, .accepts_first_mouse = view_always_accepts_first_mouse,
 	.press_began = press_began, .can_become_first_responder = can_become_first_responder
 };
 

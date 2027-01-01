@@ -496,8 +496,9 @@ static void SDLCALL first_responder_changed(View *view) {
 	if (picker->typed_count) picker->commit_time = 1; // 正在切换第一响应者，下一次更新时再确定
 }
 
+// 窗口没有激活时，第一次点击只激活窗口，不改变日期，与 NSDatePicker 相同，里面的步进器也一样。
 static const ViewResponder responder = {
-	.touch_began = touch_began, .accepts_first_mouse = view_always_accepts_first_mouse, .press_began = press_began,
+	.touch_began = touch_began, .press_began = press_began,
 	.can_become_first_responder = can_become_first_responder, .first_responder_changed = first_responder_changed
 };
 
@@ -615,7 +616,11 @@ void date_picker_init(DatePicker *picker, DatePickerElements elements) {
 	field->padding = (EdgeInset){.left = FIELD_PADDING, .right = FIELD_PADDING};
 	field->background = background_color(color_create_dynamic((SDL_Color){255, 255, 255, 217}, (SDL_Color){22, 22, 22, 217})); // 与输入框相同
 	view_add_subview(base, field);
+	static ViewResponder stepper_responder;
 	stepper_init(&picker->stepper);
+	stepper_responder = *picker->stepper.base.responder;
+	stepper_responder.accepts_first_mouse = NULL;
+	picker->stepper.base.responder = &stepper_responder;
 	picker->stepper.base.focus_rule = FOCUS_NONE;
 	stepper_set_min_value(&picker->stepper, -1e9);
 	stepper_set_max_value(&picker->stepper, 1e9);

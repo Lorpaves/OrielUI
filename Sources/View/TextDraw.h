@@ -22,6 +22,8 @@ typedef struct TextBlock {
 	// 修改链接的样子，只有颜色、背景和线有效。可以为 NULL。
 	void (*style_link)(void *context, size_t offset, TextStyle *style);
 	void *context;
+	bool limits_range;       // 只画 shown_range 中的字，其他的留空，用于拖动文字的预览图
+	StringRange shown_range; // 在 layout 的文字中的位置
 } TextBlock;
 
 // 动画改变字号的途中，文字缩放的比例。

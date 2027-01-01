@@ -1,4 +1,5 @@
 #include "Window.h"
+#include "Platform/SystemPanel.h"
 #include "Platform/SystemPopup.h"
 #include "ViewInternal.h"
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 
 static Window *windows; // 从新到旧，包括已经关闭、等待销毁的
 static bool any_closed;
+static bool is_active, deactivated; // 应用是否激活，以及是否切换到了别的应用。从来没有激活过时两个都为假
 
 Window *window_find(SDL_Window *window) {
 	return window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY, NULL) : NULL;
@@ -140,11 +142,13 @@ static Window *attach(SDL_Window *handle, Window *parent) {
 Window *window_create(const char *title, float width, float height, WindowStyle style) {
 	SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 	if (style & WINDOW_STYLE_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
-	if (style & WINDOW_STYLE_UTILITY) flags |= SDL_WINDOW_UTILITY;
+	if (style & WINDOW_STYLE_UTILITY) flags |= SDL_WINDOW_UTILITY | SDL_WINDOW_ALWAYS_ON_TOP;
 	if (!(style & (WINDOW_STYLE_TITLED | WINDOW_STYLE_UTILITY))) flags |= SDL_WINDOW_BORDERLESS;
 	Window *window = attach(SDL_CreateWindow(title, SDL_max(1, (int)width), SDL_max(1, (int)height), flags), NULL);
 	if (!window) return NULL;
 	window->content_view->background = background_color(COLOR_WINDOW_BACKGROUND);
+	window->is_panel = style & WINDOW_STYLE_UTILITY;
+	if (window->is_panel) system_panel_attach(window->handle);
 	window_set_content_size(window, width, height); // Windows 和 X11 的窗口大小以物理像素为单位
 	view_fit_window(window->content_view, window->handle);
 	const Window *reference = find_reference(window);
@@ -189,6 +193,7 @@ void window_close(Window *window) {
 	if (window->delegate.will_close) window->delegate.will_close(window);
 	window->closing = false;
 	window->closed = window->released_when_closed;
+	window->waits = false;
 	SDL_HideWindow(window->handle);
 	if (!window->parent) any_closed = true;
 }
@@ -199,6 +204,7 @@ void window_close_all(void) {
 		window_close(window);
 	}
 	window_release_closed();
+	is_active = deactivated = false;
 }
 
 bool window_take_closed(void) {
@@ -217,14 +223,17 @@ void window_release_closed(void) {
 }
 
 // MARK: ---显示---
+
 static void show(Window *window, bool activates) {
 	if (window->closed) return;
+	window->waits = window->is_panel && deactivated && !activates;
+	if (window->waits) return;
 	bool hidden = SDL_GetWindowFlags(window->handle) & SDL_WINDOW_HIDDEN;
-	if (activates && !hidden) {
-		SDL_RaiseWindow(window->handle);
+	if (!hidden) {
+		if (activates) SDL_RaiseWindow(window->handle);
+		else if (!window->parent) system_panel_order_front(window->handle);
 		return;
 	}
-	if (!hidden) return;
 	// 先准备好内容，出现时就是完整的。
 	view_fit_window(window->content_view, window->handle);
 	view_layout_if_needed(window->content_view);
@@ -232,6 +241,7 @@ static void show(Window *window, bool activates) {
 	SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, activates ? "1" : "0");
 	SDL_ShowWindow(window->handle);
 	SDL_ResetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN);
+	if (!activates && !window->parent) system_panel_order_front(window->handle);
 	window_display(window);
 }
 
@@ -243,8 +253,49 @@ void window_order_front(Window *window) {
 	show(window, false);
 }
 
+static bool needs_key(SDL_Window *handle, SDL_FPoint location) {
+	const Window *window = window_find(handle);
+	for (const View *view = window ? view_hit_test(window->content_view, location) : NULL; view; view = view->parent) {
+		const ViewResponder *responder = view->responder;
+		if (responder && responder->insert_text) return !responder->can_become_first_responder || responder->can_become_first_responder(view);
+		if (responder && responder->touch_began) return false;
+	}
+	return false;
+}
+
+void window_set_becomes_key_only_if_needed(Window *window, bool only_if_needed) {
+	system_panel_set_needs_key_handler(window->handle, only_if_needed ? needs_key : NULL);
+}
+
 void window_order_out(Window *window) {
+	window->waits = false;
 	SDL_HideWindow(window->handle);
+}
+
+// 其他系统上，工具面板不在任务栏中，全部隐藏之后就回不来了。
+static bool can_hide_panels(void) {
+#ifdef SDL_PLATFORM_MACOS
+	return true;
+#else
+	const Window *window = window_get_first();
+	while (window && (window->is_panel || !window_is_visible(window))) window = window_get_next(window);
+	return window != NULL;
+#endif
+}
+
+// 与 NSPanel 的 hidesOnDeactivate 相同，不会挡住别的应用。只在改变时处理，还没有激活过的应用照常显示。
+void window_set_application_active(bool active) {
+	if (active == is_active) return;
+	is_active = active;
+	deactivated = !active;
+	const bool hides = !active && can_hide_panels();
+	for (Window *window = window_get_first(); window; window = window_get_next(window)) {
+		if (!window->is_panel) continue;
+		if (active && window->waits) window_order_front(window);
+		if (!hides || !window_is_visible(window)) continue;
+		SDL_HideWindow(window->handle);
+		window->waits = true;
+	}
 }
 
 bool window_is_visible(const Window *window) {

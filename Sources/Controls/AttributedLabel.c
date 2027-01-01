@@ -147,6 +147,7 @@ static void place_attachments(AttributedLabel *label) {
 		const TextLine *line = &label->lines[i];
 		int count;
 		const TextRun *runs = text_layout_get_runs(label->layout, line, &count);
+		const TextExpansion expansion = text_line_get_expansion(line, line->width - line->natural_width, line->gap_size);
 		float alignment = text_line_get_alignment(line, view->alignment_x);
 		float x = left + line->indent + (size.width - line->indent - line->tail_indent - line->width) * alignment;
 		for (int j = 0; runs && j < count; j++) {
@@ -160,7 +161,7 @@ static void place_attachments(AttributedLabel *label) {
 				find_placement(label, item)->alignment = alignment;
 				item->shift = (SDL_FPoint){0};
 			}
-			x += (float)runs[j].width;
+			x += (float)runs[j].width + text_expansion_get_distance(expansion, runs[j].gaps);
 		}
 	}
 }

@@ -33,6 +33,15 @@ typedef struct CssRule {
 	size_t length;
 } CssRule;
 
+// 一层表格读到哪里了。
+typedef struct HtmlTable {
+	int row, column, column_count;
+	int covered[TEXT_TABLE_COLUMN_LIMIT]; // 上面的格子还占据几行
+	float widths[TEXT_TABLE_COLUMN_LIMIT];
+	bool has_border;
+	float padding;
+} HtmlTable;
+
 typedef struct HtmlReader {
 	TextImporter importer;
 	HtmlElement stack[DEPTH_LIMIT];
@@ -43,12 +52,8 @@ typedef struct HtmlReader {
 	bool pending_space;
 	TextStyle space_style; // 合并之后的空格使用第一个空白的样式
 	float previous_margin; // 上一段下面的边距，与这一段上面的合并
-	// 表格，里面的表格只保留文字
-	int table_depth, row, column, column_count;
-	int covered[TEXT_TABLE_COLUMN_LIMIT]; // 上面的格子还占据几行
-	float widths[TEXT_TABLE_COLUMN_LIMIT];
-	bool has_border;
-	float padding;
+	HtmlTable tables[TEXT_TABLE_DEPTH_LIMIT];
+	int table_depth; // 超过 TEXT_TABLE_DEPTH_LIMIT 的表格只保留文字
 	char **strings; // 链接的地址，结束时释放
 	int string_count;
 } HtmlReader;
@@ -234,6 +239,7 @@ static void set_lines(TextStyle *style, const char *value) {
 static TextAlignment parse_alignment(const char *value, TextAlignment fallback) {
 	if (SDL_strcasecmp(value, "center") == 0) return TEXT_ALIGN_CENTER;
 	if (SDL_strcasecmp(value, "right") == 0 || SDL_strcasecmp(value, "end") == 0) return TEXT_ALIGN_RIGHT;
+	if (SDL_strcasecmp(value, "justify") == 0) return TEXT_ALIGN_JUSTIFIED;
 	if (SDL_strcasecmp(value, "left") == 0 || SDL_strcasecmp(value, "start") == 0) return TEXT_ALIGN_NATURAL;
 	return fallback;
 }
@@ -449,11 +455,6 @@ static HtmlElement *get_top(HtmlReader *reader) {
 	return &reader->stack[reader->depth];
 }
 
-static const HtmlElement *find_element(const HtmlReader *reader, const char *name) {
-	for (int i = reader->depth; i > 0; i--) if (SDL_strcmp(reader->stack[i].name, name) == 0) return &reader->stack[i];
-	return NULL;
-}
-
 // 段落的样式由最里面的元素决定，列表的级别为外面有几层。
 static void update_paragraph(HtmlReader *reader) {
 	const HtmlStyle *style = &get_top(reader)->style;
@@ -516,12 +517,27 @@ static TextStyle get_text_style(HtmlReader *reader) {
 	return style;
 }
 
+// 正在读取的一层表格，不在表格中或者太深时返回 NULL。
+static HtmlTable *get_table(HtmlReader *reader) {
+	return reader->table_depth && reader->table_depth <= TEXT_TABLE_DEPTH_LIMIT ? &reader->tables[reader->table_depth - 1] : NULL;
+}
+
+// 在表格的标签之间，不在格子里。
+static bool is_between_cells(const HtmlReader *reader) {
+	for (int i = reader->depth; i > 0; i--) {
+		const char *name = reader->stack[i].name;
+		if (SDL_strcmp(name, "td") == 0 || SDL_strcmp(name, "th") == 0 || SDL_strcmp(name, "caption") == 0) return false;
+		if (SDL_strcmp(name, "table") == 0) return true;
+	}
+	return false;
+}
+
 static void add_text(HtmlReader *reader, const char *string, size_t length) {
 	HtmlElement *top = get_top(reader);
 	if (top->style.hidden) return;
 	char *text = decode(string, length);
 	if (!text) return;
-	if (reader->table_depth && !find_element(reader, "td") && !find_element(reader, "th") && !find_element(reader, "caption")) { // 表格的标签之间只有空白
+	if (is_between_cells(reader)) { // 只有空白
 		SDL_free(text);
 		return;
 	}
@@ -622,64 +638,67 @@ static int read_number(const char *p, const char *end, const char *name, int fal
 }
 
 static void begin_table(HtmlReader *reader, const char *p, const char *end) {
-	if (reader->table_depth++) return;
-	char *border = copy_attribute(p, end, "border"), *padding = copy_attribute(p, end, "cellpadding");
 	finish_block(reader);
-	reader->row = -1;
-	reader->column_count = 0;
-	reader->has_border = (border && SDL_atoi(border) > 0) || get_top(reader)->style.has_border;
-	reader->padding = padding ? SDL_clamp((float)SDL_atof(padding), 0, 40) : 4;
-	SDL_zeroa(reader->covered);
-	SDL_zeroa(reader->widths);
+	if (++reader->table_depth > TEXT_TABLE_DEPTH_LIMIT) return;
+	char *border = copy_attribute(p, end, "border"), *padding = copy_attribute(p, end, "cellpadding");
+	text_importer_begin_table(&reader->importer);
+	*get_table(reader) = (HtmlTable){
+		.row = -1, .has_border = (border && SDL_atoi(border) > 0) || get_top(reader)->style.has_border, .padding = padding ? SDL_clamp((float)SDL_atof(padding), 0, 40) : 4
+	};
 	SDL_free(border);
 	SDL_free(padding);
 }
 
 static void begin_row(HtmlReader *reader) {
-	if (reader->table_depth != 1) return;
+	HtmlTable *table = get_table(reader);
+	if (!table) return;
 	text_importer_end_cell(&reader->importer);
-	if (reader->row >= 0) for (int i = 0; i < TEXT_TABLE_COLUMN_LIMIT; i++) reader->covered[i] -= reader->covered[i] > 0;
-	reader->row++;
-	reader->column = 0;
+	if (table->row >= 0) for (int i = 0; i < TEXT_TABLE_COLUMN_LIMIT; i++) table->covered[i] -= table->covered[i] > 0;
+	table->row++;
+	table->column = 0;
 }
 
 static void begin_cell(HtmlReader *reader, const char *p, const char *end) {
-	if (reader->table_depth != 1) return;
-	if (reader->row < 0) begin_row(reader);
+	HtmlTable *table = get_table(reader);
+	if (!table) return;
+	if (table->row < 0) begin_row(reader);
 	text_importer_end_cell(&reader->importer);
-	while (reader->column < TEXT_TABLE_COLUMN_LIMIT && reader->covered[reader->column]) reader->column++;
-	if (reader->column >= TEXT_TABLE_COLUMN_LIMIT) return;
-	const int column_span = read_number(p, end, "colspan", 1, TEXT_TABLE_COLUMN_LIMIT - reader->column), row_span = read_number(p, end, "rowspan", 1, TEXT_TABLE_SPAN_LIMIT);
+	while (table->column < TEXT_TABLE_COLUMN_LIMIT && table->covered[table->column]) table->column++;
+	if (table->column >= TEXT_TABLE_COLUMN_LIMIT) return;
+	const int column_span = read_number(p, end, "colspan", 1, TEXT_TABLE_COLUMN_LIMIT - table->column), row_span = read_number(p, end, "rowspan", 1, TEXT_TABLE_SPAN_LIMIT);
 	HtmlStyle *style = &get_top(reader)->style;
-	const bool has_border = style->has_border || reader->has_border;
+	const bool has_border = style->has_border || table->has_border;
 	const TextTableCellStyle plain = text_table_default_style();
 	const TextTableCellStyle cell = {
-		.background = style->block_background, .border_color = style->border_color.a ? style->border_color : plain.border_color, .padding = reader->padding > 0 ? reader->padding : 4,
+		.background = style->block_background, .border_color = style->border_color.a ? style->border_color : plain.border_color, .padding = table->padding > 0 ? table->padding : 4,
 		.border_width = has_border ? (style->border_width > 0 ? style->border_width : 1) : 0, .alignment = style->vertical
 	};
 	style->text.attributes &= ~(Uint32)TEXT_BACKGROUND; // 由格子显示
-	if (!reader->row && column_span == 1) reader->widths[reader->column] = style->width;
-	text_importer_begin_cell(&reader->importer, reader->row, reader->column, row_span, column_span, cell);
-	for (int i = 0; i < column_span; i++) reader->covered[reader->column + i] = row_span;
-	reader->column += column_span;
-	reader->column_count = SDL_max(reader->column_count, reader->column);
+	if (!table->row && column_span == 1) table->widths[table->column] = style->width;
+	text_importer_begin_cell(&reader->importer, table->row, table->column, row_span, column_span, cell);
+	for (int i = 0; i < column_span; i++) table->covered[table->column + i] = row_span;
+	table->column += column_span;
+	table->column_count = SDL_max(table->column_count, table->column);
 	reader->previous_margin = 0;
 	reader->pending_space = false;
 }
 
 static void end_table(HtmlReader *reader) {
-	if (!reader->table_depth || --reader->table_depth) return;
+	HtmlTable *table = get_table(reader);
+	if (reader->table_depth) reader->table_depth--;
+	if (!table) return;
 	float total = 0;
-	bool known = reader->column_count > 0;
-	for (int i = 0; i < reader->column_count; i++) total += reader->widths[i], known &= reader->widths[i] > 0;
-	for (int i = 0; known && i < reader->column_count; i++) reader->widths[i] /= total;
+	bool known = table->column_count > 0;
+	for (int i = 0; i < table->column_count; i++) total += table->widths[i], known &= table->widths[i] > 0;
+	for (int i = 0; known && i < table->column_count; i++) table->widths[i] /= total;
 	reader->pending_space = false;
-	text_importer_end_table(&reader->importer, known ? reader->widths : NULL, reader->column_count);
+	text_importer_end_table(&reader->importer, known ? table->widths : NULL, table->column_count);
 	reader->previous_margin = 0;
 }
 
-static bool is_in_cell(const HtmlReader *reader) {
-	return reader->importer.target != reader->importer.text;
+// 可以有段落的地方，不在表格的标签之间。
+static bool accepts_blocks(HtmlReader *reader) {
+	return !get_table(reader) || text_importer_has_open_cell(&reader->importer);
 }
 
 static const char *keep_string(HtmlReader *reader, const char *string) {
@@ -750,12 +769,13 @@ static void end_element(HtmlReader *reader, const char *name) {
 	}
 	if (!index) return;
 	const bool is_cell = SDL_strcmp(name, "td") == 0 || SDL_strcmp(name, "th") == 0;
-	if (is_any(name, block_names) && !(reader->table_depth == 1 && (SDL_strcmp(name, "table") == 0 || SDL_strcmp(name, "tr") == 0))) finish_block(reader);
-	else if (is_cell && reader->table_depth > 1) add_text(reader, " ", 1);
-	if (is_cell && reader->table_depth == 1) text_importer_end_cell(&reader->importer);
+	const bool in_table = get_table(reader);
+	if (is_any(name, block_names) && !(in_table && (SDL_strcmp(name, "table") == 0 || SDL_strcmp(name, "tr") == 0))) finish_block(reader);
+	else if (is_cell && reader->table_depth && !in_table) add_text(reader, " ", 1);
+	if (is_cell && in_table) text_importer_end_cell(&reader->importer);
 	if (SDL_strcmp(name, "table") == 0) end_table(reader);
 	reader->depth = index - 1;
-	if (is_cell && reader->table_depth == 1) reader->pending_space = false;
+	if (is_cell && in_table) reader->pending_space = false;
 }
 
 static void begin_element(HtmlReader *reader, const char *name, const char *p, const char *end) {
@@ -777,8 +797,7 @@ static void begin_element(HtmlReader *reader, const char *name, const char *p, c
 		}
 		if (SDL_strcmp(name, "tr") == 0 && SDL_strcmp(get_top(reader)->name, "tr") == 0) end_element(reader, "tr");
 	}
-	if (is_any(name, block_names) && reader->table_depth != 1) finish_block(reader);
-	else if (is_any(name, block_names) && is_in_cell(reader)) finish_block(reader);
+	if (is_any(name, block_names) && accepts_blocks(reader)) finish_block(reader);
 	if (SDL_strcmp(name, "br") == 0) {
 		char *class = copy_attribute(p, end, "class");
 		const bool ignored = class && SDL_strcmp(class, "Apple-interchange-newline") == 0; // Chrome 加在最后，不是内容
@@ -1022,19 +1041,9 @@ static void set_lists(HtmlWriter *writer, TextListMarker marker, int level, int 
 	}
 }
 
-static void set_cell(HtmlWriter *writer, const TextTableCell *cell) {
+static void open_cell(HtmlWriter *writer, const TextTableCell *cell) {
 	static const char *const alignments[] = {"top", "middle", "bottom"};
 	TextBuffer *buffer = &writer->buffer;
-	const TextTableCell *previous = writer->cell;
-	if (cell == previous) return;
-	const bool same_table = cell && previous && cell->table == previous->table;
-	if (previous) text_buffer_print(buffer, "</td>");
-	if (previous && (!same_table || cell->row != previous->row)) text_buffer_print(buffer, "</tr>");
-	if (previous && !same_table) text_buffer_print(buffer, "</table>");
-	writer->cell = cell;
-	if (!cell) return;
-	if (!same_table) text_buffer_print(buffer, "<table cellspacing=\"0\" style=\"border-collapse:%s;width:100%%\">", text_table_collapses_borders(cell->table) ? "collapse" : "separate");
-	if (!same_table || cell->row != previous->row) text_buffer_print(buffer, "<tr>");
 	text_buffer_print(buffer, "<td");
 	if (cell->row_span > 1) text_buffer_print(buffer, " rowspan=\"%d\"", cell->row_span);
 	if (cell->column_span > 1) text_buffer_print(buffer, " colspan=\"%d\"", cell->column_span);
@@ -1047,10 +1056,34 @@ static void set_cell(HtmlWriter *writer, const TextTableCell *cell) {
 	if (width > 0 && cell->column_span == 1) text_buffer_print(buffer, is_fraction ? "width:%g%%;" : "width:%gpx;", (double)(is_fraction ? width * 100 : width));
 	if (cell->style.background.a) print_color(buffer, "background-color", cell->style.background);
 	text_buffer_print(buffer, "\">");
+	writer->cell = cell;
+}
+
+// 结束不再需要的格子和表格，打开 cell 所在的每一层。
+static void set_cell(HtmlWriter *writer, const TextTableCell *cell) {
+	TextBuffer *buffer = &writer->buffer;
+	while (writer->cell && !text_table_cell_contains(writer->cell, cell)) {
+		const TextTableCell *previous = writer->cell, *next = text_table_cell_get_ancestor(cell, previous->table);
+		text_buffer_print(buffer, "</td>");
+		if (!next || next->row != previous->row) text_buffer_print(buffer, "</tr>");
+		if (next) {
+			if (next->row != previous->row) text_buffer_print(buffer, "<tr>");
+			open_cell(writer, next);
+			continue;
+		}
+		text_buffer_print(buffer, "</table>");
+		writer->cell = text_table_get_container(previous->table);
+	}
+	while (writer->cell != cell) {
+		const TextTableCell *next = cell;
+		while (text_table_get_container(next->table) != writer->cell) next = text_table_get_container(next->table);
+		text_buffer_print(buffer, "<table cellspacing=\"0\" style=\"border-collapse:%s;width:100%%\"><tr>", text_table_collapses_borders(next->table) ? "collapse" : "separate");
+		open_cell(writer, next);
+	}
 }
 
 char *attributed_text_copy_html(const AttributedText *text, size_t *length) {
-	static const char *const alignments[] = {[TEXT_ALIGN_NATURAL] = NULL, [TEXT_ALIGN_LEFT] = "left", [TEXT_ALIGN_CENTER] = "center", [TEXT_ALIGN_RIGHT] = "right"};
+	static const char *const alignments[] = {[TEXT_ALIGN_NATURAL] = NULL, [TEXT_ALIGN_LEFT] = "left", [TEXT_ALIGN_CENTER] = "center", [TEXT_ALIGN_RIGHT] = "right", [TEXT_ALIGN_JUSTIFIED] = "justify"};
 	HtmlWriter writer = {.text = text};
 	TextExporter exporter = {.text = text};
 	ExportedParagraph paragraph;

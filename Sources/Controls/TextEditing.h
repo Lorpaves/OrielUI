@@ -24,8 +24,10 @@ bool text_window_is_active(SDL_WindowID window);
 // MARK: ---命令---
 // 没有“编辑”菜单时，快捷键由输入框自己处理。不是快捷键时返回 COMMAND_NONE。
 Command text_get_command(const KeyPress *press);
-// 默认的右键菜单，所有输入框共用：剪切、拷贝、粘贴和全选。
+// 默认的右键菜单，所有输入框共用，内容和顺序与 NSTextView 相同，另外有全选。查询、翻译、搜索和共享见 TextService.h。
 Menu *text_get_edit_menu(void);
+Menu *text_get_secure_edit_menu(void); // 密码框的，与 NSSecureTextField 相同
+void text_add_edit_items(Menu *menu);
 void text_close_edit_menu(const View *view); // view 将要销毁，正在为它显示菜单时关闭
 bool text_copy_to_clipboard(const char *text, size_t length);
 // 前 count 个字符的字节数。

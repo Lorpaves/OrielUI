@@ -49,7 +49,9 @@ typedef struct LinePlacement {
 	const TextGradient *gradient; // 不为 NULL 时代替 color 的颜色
 	const TextBlock *block;
 	const ViewDrawContext *ctx;
-	size_t text_start; // 这段文字从哪里开始，用于 get_color
+	size_t text_start; // 这段文字从哪里开始，用于 get_color 和 gap
+	TextExpansion expansion; // 两端对齐时拉开多少
+	const TextRun *run;
 	SDL_Rect clip;
 	Uint32 mask;
 } LinePlacement;
@@ -81,6 +83,15 @@ static float fit_glyph(float x, float glyph_width, float width, float natural_wi
 	if (width == natural_width || natural_width <= 0) return x;
 	x = SDL_roundf(x * width / natural_width);
 	return width < natural_width ? SDL_min(x, width - SDL_ceilf(glyph_width)) : x;
+}
+
+// 两端对齐时，这个字形移动多少。从右向左的文字，靠前的字在右边。
+static float get_gap_shift(const LinePlacement *line, size_t offset) {
+	if (line->expansion.space == 0 && line->expansion.letter == 0) return 0;
+	const TextLayout *layout = line->block->layout;
+	const TextGaps before = text_layout_get_gaps(layout, line->text_start), here = text_layout_get_gaps(layout, line->text_start + offset);
+	const float own = text_expansion_get_distance(line->expansion, (TextGaps){here.spaces - before.spaces, here.letters - before.letters});
+	return SDL_roundf(line->run->level % 2 ? text_expansion_get_distance(line->expansion, line->run->gaps) - own : own);
 }
 
 // 粗细变化的途中，第 index 个字形左边缘的位置。不同粗细的同一个字中心对齐。
@@ -172,6 +183,10 @@ static bool apply_gradient(RenderList *list, Uint32 first, const TextGradient *g
 	return ok;
 }
 
+static bool is_shown(const TextBlock *block, size_t offset) {
+	return !block->limits_range || (offset >= block->shown_range.start && offset - block->shown_range.start < block->shown_range.length);
+}
+
 // 将 SDL_ttf 索引展开成三角形顶点。xy 的 Y 轴向上，View 的 Y 轴向下。
 static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 		const TTF_TextData *data, int *cursor, const LinePlacement *line) {
@@ -187,6 +202,7 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 	TextVertex *vertices = render_list_add_vertices(list, count);
 	if (!vertices) return false;
 	int quad = -1;
+	bool shown = true;
 	float k = line->glyph_scale;
 	SDL_FPoint origin = {0}, corner = {0}; // 字形左上角在原排版和窗口中的位置
 	for (Uint32 i = 0; i < count; i++) {
@@ -200,9 +216,11 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 			float glyph_x = SDL_roundf((float)x * k), glyph_width = (float)glyph->dst.w * k;
 			float new_x = line->line ? get_blended_x(line, data, *cursor - 1, glyph_x, glyph_width)
 				: fit_glyph(line->offset + glyph_x, glyph_width, line->width, line->natural_width);
+			new_x += get_gap_shift(line, (size_t)glyph->text_offset);
 			if (line->blend) {
 				color.a = line->color.a * (glyph->glyph_font == line->blend->base ? line->blend->base_share : line->blend->fallback_share);
 			}
+			shown = is_shown(line->block, line->text_start + (size_t)glyph->text_offset);
 			SDL_Color own;
 			if (line->block->get_color && seq->image_type == TTF_IMAGE_ALPHA) {
 				const bool colored = line->block->get_color(line->block->context, line->text_start + (size_t)glyph->text_offset, &own);
@@ -224,7 +242,7 @@ static bool append_glyphs(RenderList *list, const TTF_GPUAtlasDrawSequence *seq,
 				seq->uv[quad * 4].x + (seq->xy[j].x - origin.x) / TEXT_ATLAS_SIZE,
 				seq->uv[quad * 4].y + (-seq->xy[j].y - origin.y) / TEXT_ATLAS_SIZE
 			},
-			.color = color
+			.color = {color.r, color.g, color.b, shown ? color.a : 0}
 		};
 	}
 	SDL_FRect bounds = {(float)line->clip.x, (float)line->clip.y, (float)line->clip.w, (float)line->clip.h};
@@ -507,21 +525,28 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 
 	// 高分屏下字距取整可能让整行多出几像素，收紧字距以免截掉最后一个字。
 	float available = SDL_floorf(area.width * scale);
-	bool tighten = !changing && line->width <= area.width && pixel_width > available;
+	// 两端对齐时，按实际的宽度重新分配，右边缘才正好对齐。
+	const bool expanded = text_line_is_expanded(line);
+	const TextExpansion expansion = expanded ? text_line_get_expansion(line, line->width * scale - pixel_width, line->gap_size * scale) : (TextExpansion){0};
+	if (expanded) available = SDL_floorf(line->width * scale);
+	bool tighten = !changing && (line->width <= area.width || expanded) && pixel_width > available;
 	float alignment = text_line_get_alignment(line, view->alignment_x), correction = 0;
 	float line_width = changing ? place_blended_line(&blend, line, &area, scale, alignment, &correction) : tighten ? available : pixel_width;
 	// 视图的位置在布局时已经确定，这时每一段文字都放到测量时的位置，不会与它们错开。
 	bool anchored = false;
 	for (int i = 0; i < run_count; i++) anchored |= runs[i].is_attachment && runs[i].style->run.attachment.view;
-	if (anchored) line_width = line->width * scale;
+	if (anchored && !expanded) line_width = line->width * scale;
+	if (expanded) anchored = false; // 视图的位置同样按拉开之后的计算
 	float measured = 0;
 	float left = area.left * scale + (area.width * scale - line_width) * alignment;
 	if (!anchored) left += correction;
 	LinePlacement placement = {
 		.left = changing ? left : SDL_roundf(left),
 		.width = line_width, .natural_width = pixel_width, .scale = scale, .clip = inner.clip, .mask = ctx->mask,
-		.line = changing ? &blend : NULL, .block = block, .ctx = ctx
+		.line = changing ? &blend : NULL, .block = block, .ctx = ctx, .expansion = expansion
 	};
+	const float first_left = placement.left;
+	float opened = 0; // 前面的几段一共拉开多少
 	for (int i = 0; i < run_count; i++) {
 		TextRunStyle linked;
 		const size_t offset = (size_t)(runs[i].text - text_layout_get_text(block->layout));
@@ -531,6 +556,7 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 			runs[i].style = &linked;
 		}
 		placement.text_start = offset;
+		placement.run = &runs[i];
 		const TextRunStyle *run_style = runs[i].style;
 		const TextStyle *style = &run_style->run.style;
 		const TextAttachment *attachment = &run_style->run.attachment;
@@ -550,11 +576,13 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 		// 调整字距后每一段的实际位置。
 		float ratio = placement.natural_width > 0 ? placement.width / placement.natural_width : 1;
 		int x = (int)SDL_lroundf(placement.left + placement.offset * ratio);
-		int width = (int)SDL_lroundf(placement.left + (placement.offset + runs[i].pixel_width) * ratio) - x;
+		const float extra = text_expansion_get_distance(expansion, runs[i].gaps);
+		int width = (int)SDL_lroundf(placement.left + (placement.offset + runs[i].pixel_width) * ratio + extra) - x;
 		int baseline = area.baseline - (int)SDL_lroundf(run_style->raise * scale);
 		int top = baseline - (int)SDL_lroundf((float)TTF_GetFontAscent(run_style->font) * scale);
 		int height = (int)SDL_lroundf((float)(TTF_GetFontAscent(run_style->font) - TTF_GetFontDescent(run_style->font)) * scale);
-		if (style->attributes & TEXT_BACKGROUND && !draw_box(&inner, (SDL_Rect){x, top, width, height}, style->background)) return false;
+		const bool decorated = is_shown(block, offset) && (!runs[i].length || is_shown(block, offset + runs[i].length - 1)); // 只有一部分时不画背景和线
+		if (decorated && style->attributes & TEXT_BACKGROUND && !draw_box(&inner, (SDL_Rect){x, top, width, height}, style->background)) return false;
 		if (block->on_run) {
 			float run_top = is_attachment ? (float)baseline / scale - run_style->ascent : (float)top / scale;
 			block->on_run(block->context, &runs[i], (SDL_FRect){
@@ -562,11 +590,11 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 				(float)width / scale, is_attachment ? run_style->height : (float)height / scale
 			});
 		}
-		if (!draw_run_line(&inner, block, &runs[i], x, width, baseline, false)) return false;
+		if (decorated && !draw_run_line(&inner, block, &runs[i], x, width, baseline, false)) return false;
 		if (is_attachment) {
 			// 视图作为子视图绘制。
 			SDL_FRect rect = {(float)x / scale, (float)baseline / scale - run_style->ascent, run_style->width, run_style->height};
-			if (!attachment->view && !image_draw_surface(&inner, attachment->image, rect, (SDL_FRect){0, 0, 1, 1})) return false;
+			if (decorated && !attachment->view && !image_draw_surface(&inner, attachment->image, rect, (SDL_FRect){0, 0, 1, 1})) return false;
 		} else if (!runs[i].is_tab) {
 			placement.color = view_resolve_color(ctx, get_text_color(block, style));
 			placement.color.a *= ctx->opacity;
@@ -579,8 +607,10 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 			if (runs[i].text_count > 1 ? !draw_blended(&inner, texts, &runs[i], placement, block->shown_weight)
 				: !draw_glyphs(list, *texts, &runs[i], &placement)) return false;
 		}
-		if (!draw_run_line(&inner, block, &runs[i], x, width, baseline, true)) return false;
+		if (decorated && !draw_run_line(&inner, block, &runs[i], x, width, baseline, true)) return false;
 		placement.offset += runs[i].pixel_width;
+		opened += extra;
+		if (expanded) placement.left = first_left + SDL_roundf(opened); // 字形与像素对齐
 		for (int k = 0; k < 2; k++) blend.offsets[k] += runs[i].end_widths[k];
 	}
 	return true;

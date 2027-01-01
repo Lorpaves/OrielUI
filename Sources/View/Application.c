@@ -1,5 +1,6 @@
 #include "Application.h"
 #include "Platform/SystemApplication.h"
+#include "Platform/SystemPanel.h"
 #include "Text/Font.h"
 #include "ViewInternal.h"
 
@@ -90,6 +91,7 @@ bool application_send_event(const SDL_Event *event) {
 
 void application_update_windows(Uint64 now, Uint64 *next) {
 	take_requests(true);
+	window_set_application_active(system_panel_application_is_active());
 	window_release_closed();
 	for (Window *window = window_get_first(); window; window = window_get_next(window)) window_update(window, now, next);
 	for (Window *window = window_get_first(); window; window = window_get_next(window)) {

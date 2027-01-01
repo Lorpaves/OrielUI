@@ -327,9 +327,10 @@ static void SDLCALL first_responder_changed(View *view) {
 	view_set_needs_display(view);
 }
 
+// 窗口没有激活时，第一次点击只激活窗口，与 NSDatePicker 相同。
 static const ViewResponder responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_cancelled, .can_cancel_tracking = can_cancel_tracking,
-	.accepts_first_mouse = view_always_accepts_first_mouse, .press_began = press_began, .can_become_first_responder = can_become_first_responder,
+	.press_began = press_began, .can_become_first_responder = can_become_first_responder,
 	.first_responder_changed = first_responder_changed
 };
 

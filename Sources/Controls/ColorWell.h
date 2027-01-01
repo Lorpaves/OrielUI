@@ -19,6 +19,7 @@ typedef enum ColorWellStyle {
 //	color_well_set_color(well, brush);
 //	well->on_change = change_brush;
 //
+// 可以把颜色拖到另一个颜色井、颜色面板的收藏和其他应用中，也可以拖进来。
 // 颜色面板整个应用共用一个，点另一个颜色井时改为由它使用。为第一响应者时按空格打开，默认只在系统打开“键盘导航”后才能用 Tab 切换到。
 struct ColorWell {
 	View base;
@@ -32,6 +33,7 @@ struct ColorWell {
 
 	// 以下由 ColorWell 管理。
 	int pressed_part; // 正在按住的部分，没有时为 -1
+	SDL_FPoint press_point;
 	Gradient halves;  // 半透明的颜色下面的黑白两半
 	struct Popover *popover;
 };

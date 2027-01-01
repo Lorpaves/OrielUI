@@ -21,7 +21,8 @@ enum {
 	DRAG_TYPE_TEXT = 1,
 	DRAG_TYPE_URL = 2,  // 网址
 	DRAG_TYPE_FILE = 4, // 文件和文件夹
-	DRAG_TYPE_PRIVATE = 8 // 没有提供以上内容，只能放到同一个应用中，由 DraggingInfo 的 source 判断
+	DRAG_TYPE_PRIVATE = 8, // 没有提供以上内容，只能放到同一个应用中，由 DraggingInfo 的 source 判断
+	DRAG_TYPE_COLOR = 16
 };
 
 // 拖动的一项，与 NSDraggingItem 相同。同一项可以同时提供几种内容，由接收的一方选择，不提供的为 NULL。
@@ -29,6 +30,8 @@ typedef struct DraggingItem {
 	const char *text;
 	const char *url;
 	const char *file;   // 完整的路径
+	const char *html, *rtf; // 同样的文字带样式的写法，见 Text/TextFormats.h，属于 DRAG_TYPE_TEXT
+	const SDL_Color *color; // sRGB，与 NSPasteboardTypeColor 相同
 	SDL_Surface *image; // 预览图
 	SDL_FRect frame;    // 预览图的位置
 } DraggingItem;

@@ -289,61 +289,62 @@ StringRange attributed_text_find(const AttributedText *text, const char *string)
 }
 
 // MARK: ---Table---
-void attributed_text_set_cell(AttributedText *text, const TextTableCell *cell) {
-	for (int i = 0; i < text->run_count; i++) {
-		ParagraphStyle style = text->runs[i].paragraph;
-		style.cell = cell;
-		set_run_paragraph(&text->runs[i], style);
+// 正在移动的表格。每一层记下最近一格换成了哪一格，同一格的文字中间隔着表格时仍然是同一格。
+typedef struct TableMove {
+	const TextTableCell *from, *to;
+	const TextTableCell *old[TEXT_TABLE_DEPTH_LIMIT]; // 原来的可能随着替换释放，多持有一份
+	TextTableCell *new[TEXT_TABLE_DEPTH_LIMIT];
+	bool failed;
+} TableMove;
+
+static void forget_cells(TableMove *move, int level) {
+	for (; level < TEXT_TABLE_DEPTH_LIMIT; level++) {
+		text_table_cell_release(move->old[level]);
+		text_table_cell_release(move->new[level]);
+		move->old[level] = move->new[level] = NULL;
 	}
-	if (text->has_last) {
-		ParagraphStyle style = text->last;
-		style.cell = cell;
-		set_last(text, &style);
-	}
-	join_range(text, 1, text->run_count - 1);
-	mark_changed(text);
 }
 
-bool attributed_text_separate_tables(AttributedText *text) {
-	const TextTable *table = NULL;
-	const TextTableCell *cell = NULL; // 原来的，正在替换的几段还持有它
-	TextTable *new_table = NULL;
-	TextTableCell *new_cell = NULL;
-	bool ok = true;
-	for (int i = 0; ok && i < text->run_count; i++) {
-		TextStyleRun *run = &text->runs[i];
-		if (!run->paragraph.cell) continue;
-		if (run->paragraph.cell->table != table) {
-			text_table_release(new_table);
-			text_table_release((TextTable *)table);
-			table = text_table_retain(run->paragraph.cell->table);
-			new_table = text_table_create(text_table_get_column_count(table));
-			ok = new_table != NULL;
-			for (int k = 0; ok && k < text_table_get_column_count(table); k++) {
-				bool is_fraction;
-				const float width = text_table_get_column_width(table, k, &is_fraction);
-				text_table_set_column_width(new_table, k, width, is_fraction);
-			}
-			if (ok) text_table_set_collapses_borders(new_table, text_table_collapses_borders(table));
+static const TextTableCell *move_cell(TableMove *move, const TextTableCell *cell) {
+	const TextTableCell *path[TEXT_TABLE_DEPTH_LIMIT], *result = move->to;
+	int count = 0;
+	for (; cell && cell != move->from; cell = text_table_get_container(cell->table)) path[count++] = cell;
+	if (cell != move->from) return move->to; // 原来在 from 外面
+	for (int level = 0; level < count && !move->failed && text_table_cell_get_depth(result) < TEXT_TABLE_DEPTH_LIMIT; level++) {
+		const TextTableCell *old = path[count - 1 - level], *last = move->old[level];
+		if (old != last) {
+			TextTable *table = last && last->table == old->table ? text_table_retain(move->new[level]->table) : text_table_create_copy(old->table, result);
+			TextTableCell *created = table ? text_table_cell_create(table, old->row, old->column, old->row_span, old->column_span, old->style) : NULL;
+			text_table_release(table);
+			text_table_cell_retain(old);
+			forget_cells(move, level);
+			move->old[level] = old;
+			move->new[level] = created;
+			move->failed = !created;
 		}
-		if (ok && run->paragraph.cell != cell) {
-			text_table_cell_release(new_cell);
-			text_table_cell_release(cell);
-			cell = text_table_cell_retain(run->paragraph.cell);
-			new_cell = text_table_cell_create(new_table, cell->row, cell->column, cell->row_span, cell->column_span, cell->style);
-			ok = new_cell != NULL;
-		}
-		if (!ok) break;
-		ParagraphStyle style = run->paragraph;
-		style.cell = new_cell;
-		set_run_paragraph(run, style);
+		result = move->new[level];
 	}
-	text_table_cell_release(new_cell);
-	text_table_cell_release(cell);
-	text_table_release(new_table);
-	text_table_release((TextTable *)table);
+	return result;
+}
+
+bool attributed_text_move_tables(AttributedText *text, const TextTableCell *from, const TextTableCell *to) {
+	TableMove move = {.from = from, .to = to};
+	text_table_cell_retain(from);
+	for (int i = 0; !move.failed && i < text->run_count; i++) {
+		ParagraphStyle style = text->runs[i].paragraph;
+		style.cell = move_cell(&move, style.cell);
+		if (!move.failed) set_run_paragraph(&text->runs[i], style);
+	}
+	if (!move.failed && text->has_last) {
+		ParagraphStyle style = text->last;
+		style.cell = move_cell(&move, style.cell);
+		if (!move.failed) set_last(text, &style);
+	}
+	forget_cells(&move, 0);
+	text_table_cell_release(from);
+	if (text->run_count > 1) join_range(text, 1, text->run_count - 1);
 	mark_changed(text);
-	return ok;
+	return !move.failed;
 }
 
 // MARK: ---Attachment---

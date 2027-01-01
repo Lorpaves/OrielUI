@@ -50,6 +50,15 @@ typedef struct ScrollMagnification {
 	struct { float value; SDL_FPoint origin; } from, to; // 倍数，以及左上角显示的位置
 } ScrollMagnification;
 
+// 用键盘滚动的状态。
+typedef struct ScrollKeyboard {
+	bool active, vertical;
+	SDL_Keycode key;  // 正在按住的键，松开之后为 0
+	float direction, speed, velocity; // speed 为最快的速度
+	double position;  // 可能超出边缘
+	double minimum, target; // 轻按一次到达的位置，以及松开后停下的位置
+} ScrollKeyboard;
+
 enum { SCROLL_SAMPLE_COUNT = 8 };
 
 // 子视图直接添加到 base，布局方式与普通 View 相同，超出的部分通过滚动查看。
@@ -81,7 +90,13 @@ struct ScrollView {
 	float min_magnification, max_magnification; // 默认 0.25 和 4。手指可以稍微超过，松手后弹回
 	void (SDLCALL *magnification_changed)(ScrollView *scroll); // 倍数改变时调用，包括动画的每一帧。相当于观察 magnification
 
+	// 自己或者里面的视图是第一响应者，并且没有处理这个键时，用方向键、PageUp、PageDown、Home 和 End 滚动，按住 Option 为一页，Command 为到头。
+	// 与 UIScrollView 的同名属性相同，默认开启。里面没有可以取得焦点的控件时（如文章），把 base.focus_rule 设为 FOCUS_ALWAYS，
+	// 再关闭 shows_focus_ring，点击之后就可以用键盘滚动。TableView、GridView 和 TextView 有自己的规则。
+	bool allows_keyboard_scrolling;
+
 	ScrollMagnification magnification;
+	ScrollKeyboard keyboard;
 	ScrollAxis x, y;
 	bool tracking;          // 正在响应当前手势，直到下一次手势开始
 	bool tracking_vertical; // 一次手势只沿一个方向滚动

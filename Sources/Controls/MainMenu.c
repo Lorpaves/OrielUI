@@ -171,7 +171,7 @@ static void SDLCALL update_windows_menu(Menu *menu) {
 	for (MenuItem *item = menu->first_item; item; item = item->next) {
 		if (item->action == window_perform_close || item->action == window_toggle_full_screen) item->hidden = has_action(main_menu, menu, item->action);
 		if (item->action == window_perform_close || item->action == application_arrange_in_front) item->enabled = window;
-		if (item->action == window_perform_miniaturize) item->enabled = window && !full;
+		if (item->action == window_perform_miniaturize) item->enabled = window && !full && !(flags & SDL_WINDOW_UTILITY); // 工具面板不能最小化
 		if (item->action == window_perform_zoom) item->enabled = window && resizable && !full;
 		if (item->action != window_toggle_full_screen) continue;
 		item->enabled = window && (resizable || full);

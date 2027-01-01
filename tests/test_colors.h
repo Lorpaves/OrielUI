@@ -79,10 +79,10 @@ static void test_color_picker(void) {
 	const float height = picker->base.height;
 	// 色轮：右边为红色，逆时针依次为黄、绿、青、蓝、紫，中心为白色，外面不响应。
 	const View *wheel = &picker->wheel;
-	const float x = wheel->x + 90, y = wheel->y + 90;
+	const float radius = wheel->width / 2, x = wheel->x + radius, y = wheel->y + radius;
 	const struct { float degrees, distance; Uint32 rgb; } points[] = {{120, 1, 0x00FF00}, {240, 1, 0x0000FF}, {0, 0.5f, 0xFF8080}, {180, 1, 0x00FFFF}, {0, 0, 0xFFFFFF}};
 	for (size_t i = 0; i < SDL_arraysize(points); i++) {
-		const float angle = points[i].degrees * SDL_PI_F / 180, distance = points[i].distance * 89.9f;
+		const float angle = points[i].degrees * SDL_PI_F / 180, distance = points[i].distance * (radius - 0.1f);
 		click_toggle(&root, x + SDL_cosf(angle) * distance, y - SDL_sinf(angle) * distance);
 		const SDL_Color color = picker->color;
 		assert(SDL_abs(color.r - (int)(points[i].rgb >> 16)) <= 2 && SDL_abs(color.g - (int)(points[i].rgb >> 8 & 255)) <= 2 && SDL_abs(color.b - (int)(points[i].rgb & 255)) <= 2);
@@ -105,7 +105,7 @@ static void test_color_picker(void) {
 	color_picker_set_color(picker, (SDL_Color){51, 128, 230, 179});
 	view_layout(&root);
 	const float taller = picker->base.height;
-	click_toggle(&root, picker->modes.base.x + picker->modes.base.width - 10, picker->modes.base.y + 10);
+	click_toggle(&root, picker->modes.base.x + picker->modes.base.width * 0.3f, picker->modes.base.y + 10); // 五段中的第二段
 	view_layout(&root);
 	assert(taller > height && picker->base.height == taller && picker->wheel_page.hidden && !picker->slider_page.hidden);
 	const View *red = &picker->tracks[1].base;
@@ -190,6 +190,8 @@ static void test_color_panel(void) {
 	view_release(&first->base);
 	view_release(&second->base);
 	SDL_zero(color_calls);
+	assert(color_panel_get_picker());
+	SDL_SetWindowOpacity(window_get_first()->handle, 0); // 不在屏幕上闪一下
 	color_well_set_active(first, true);
 	assert(first->active && color_panel_is_shown());
 	color_well_set_active(second, true);

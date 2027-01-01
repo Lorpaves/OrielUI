@@ -27,6 +27,8 @@ struct SearchField {
 
 	// 最近的搜索，用 search_field_set_shows_recents 打开后，点放大镜弹出菜单。按回车时记下来，最新的在最前面。
 	// 需要下次打开应用时还在的，由应用保存 recents，再用 search_field_set_recents 恢复。
+	// 弹出菜单之前调用，可以在最近的搜索上面加上自己的选项，与 searchMenuTemplate 相同。
+	void (SDLCALL *menu_needs_update)(SearchField *search, Menu *menu);
 	int maximum_recents; // 默认 10，最多 254
 	char **recents;      // 只读
 	int recent_count;    // 只读

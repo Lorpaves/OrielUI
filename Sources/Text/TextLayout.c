@@ -44,6 +44,8 @@ struct TextLayout {
 	bool approximate; // 部分位置只是估计
 	int natural_width, min_width; // 负数表示尚未计算
 
+	TextGaps *gaps; // 两端对齐时，每个字之前在这一行中有几处需要拉开。没有两端对齐的行时为 NULL
+
 	TextLine *lines;
 	int line_count, line_capacity;
 	TextRun *runs;
@@ -197,6 +199,8 @@ static void clear_places(TextLayout *layout) {
 	layout->places = NULL;
 	layout->placed = NULL;
 }
+
+static int find_unit(const TextLayout *layout, size_t offset);
 
 static bool is_space(BreakClass class) {
 	return class == BREAK_SPACE || class == BREAK_GLUE;
@@ -547,6 +551,8 @@ static TextLayout *measure(TextLayout *layout, const char *text, size_t length, 
 	layout->measure_view = measure_view;
 	layout->version = 0;
 	layout->count = 0;
+	SDL_free(layout->gaps); // 与 units 一样长
+	layout->gaps = NULL;
 	layout->approximate = layout->wrapped = false;
 	layout->natural_width = layout->min_width = -1;
 	const bool measured = layout->text && length <= SDL_MAX_SINT32 && resolve_styles(layout, runs, count, origin) && measure_text(layout);
@@ -588,6 +594,7 @@ void text_layout_destroy(TextLayout *layout) {
 	SDL_free(layout->text);
 	SDL_free(layout->styles);
 	SDL_free(layout->units);
+	SDL_free(layout->gaps);
 	clear_places(layout);
 	SDL_free(layout->lines);
 	SDL_free(layout->runs);
@@ -776,6 +783,45 @@ static float finish_row(TextLayout *layout, int first, float height) {
 	return height;
 }
 
+// 两端对齐的规则，由 NSTextLayoutManager 得到：空格先拉开到半个字号，不够时再拉开单词中的每两个字，
+// 最多为字号的 37 / 128，剩下的仍然由空格补足。没有空格时全部由字拉开。
+#define SPACE_EXPANSION 0.5f
+#define LETTER_EXPANSION (37 / 128.0f)
+
+TextExpansion text_line_get_expansion(const TextLine *line, float slack, float size) {
+	const float spaces = (float)line->gaps.spaces, letters = (float)line->gaps.letters;
+	slack = SDL_max(slack, 0);
+	if (!line->gaps.spaces) return (TextExpansion){.letter = letters > 0 ? slack / letters : 0};
+	if (slack <= spaces * size * SPACE_EXPANSION || letters <= 0) return (TextExpansion){.space = slack / spaces};
+	const float letter = SDL_min((slack - spaces * size * SPACE_EXPANSION) / (letters + spaces / 2), size * LETTER_EXPANSION);
+	return (TextExpansion){.space = (slack - letters * letter) / spaces, .letter = letter};
+}
+
+// 标出 [start, end) 中需要拉开的位置，有制表符时只处理最后一个之后的。
+static TextGaps mark_gaps(TextLayout *layout, int start, int end) {
+	const TextUnit *units = layout->units;
+	TextGaps gaps = {0};
+	if (!layout->gaps) layout->gaps = SDL_calloc((size_t)layout->count + 1, sizeof *layout->gaps);
+	if (!layout->gaps) return gaps;
+	int first = start;
+	for (int i = start; i < end; i++) if (is_tab(layout, i)) first = i + 1;
+	for (int i = start; i < end; i++) {
+		if (i > first && is_space(units[i - 1].class)) gaps.spaces++;
+		else if (i > first && !is_space(units[i].class)) gaps.letters++;
+		layout->gaps[i] = gaps;
+	}
+	return gaps;
+}
+
+TextGaps text_layout_get_gaps(const TextLayout *layout, size_t offset) {
+	const int unit = find_unit(layout, offset);
+	return layout->gaps && unit < layout->count ? layout->gaps[unit] : (TextGaps){0};
+}
+
+static TextGaps subtract_gaps(TextGaps a, TextGaps b) {
+	return (TextGaps){a.spaces - b.spaces, a.letters - b.letters};
+}
+
 const TextLine *text_layout_wrap_with(TextLayout *layout, const TextWrapOptions *options, int *count, float *height) {
 	if (layout->wrapped && wraps_equally(&layout->options, options)) {
 		*count = layout->line_count;
@@ -852,6 +898,13 @@ const TextLine *text_layout_wrap_with(TextLayout *layout, const TextWrapOptions 
 		};
 		row_height = SDL_max(row_height, line_height);
 		const bool ended = units[end - (end > start)].class == BREAK_NEWLINE;
+		line->natural_width = line->width;
+		if (paragraph->alignment == TEXT_ALIGN_JUSTIFIED && !ended && !ellipsis && end < layout->count && line->width < available) {
+			line->gaps = mark_gaps(layout, start, draw_end);
+			line->gap_size = TTF_GetFontSize(get_style(layout, start)->font);
+			for (int i = draw_end; layout->gaps && i < end; i++) layout->gaps[i] = line->gaps; // 行尾的空白
+			if (text_line_is_expanded(line)) line->width = available;
+		}
 		start = end;
 		if (++segment < segment_count && !ended && !ellipsis && start < layout->count) continue;
 		y += finish_row(layout, row, row_height);
@@ -938,12 +991,13 @@ TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *cou
 			.is_emoji = is_emoji, .is_attachment = is_attachment, .is_tab = is_tab(layout, i), .level = units[i].level, .style = style, .width = units[next].x - units[i].x
 		};
 		if (has_levels) run.direction = get_direction(run.level, units[i].class);
+		if (text_line_is_expanded(line)) run.gaps = subtract_gaps(next < end ? layout->gaps[next] : line->gaps, layout->gaps[i]);
 		if (!add_run(layout, count, run)) return NULL;
 	}
 	const TextRunStyle *last = get_style(layout, end > start ? end - 1 : start);
 	if ((line->ellipsis || line->hyphen) && !add_run(layout, count, (TextRun){
 		.text = line->ellipsis ? TEXT_ELLIPSIS : TEXT_HYPHEN, .length = line->ellipsis ? sizeof TEXT_ELLIPSIS - 1 : sizeof TEXT_HYPHEN - 1, .font = last->font, .level = paragraph_rtl, .style = last,
-		.width = (int)line->width - (units[end].x - units[start].x)
+		.width = (int)line->natural_width - (units[end].x - units[start].x)
 	})) return NULL;
 	if (has_levels) reorder_runs(layout->runs, *count);
 	return layout->runs;
@@ -1018,10 +1072,32 @@ static float place_run(TextLayout *layout, const TextRun *run, int first, int en
 	return width;
 }
 
-static void place_runs(TextLayout *layout, const TextLine *line) {
+// 两端对齐时把每个字移到拉开之后的位置，拉开的部分两边的字各占一半。
+static void expand_places(TextLayout *layout, const TextRun *runs, int count, TextExpansion expansion) {
+	float shift = 0;
+	for (int i = 0; i < count; i++) {
+		const size_t offset = (size_t)(runs[i].text - layout->text);
+		const int first = find_unit(layout, offset), end = find_unit(layout, offset + runs[i].length);
+		const float total = text_expansion_get_distance(expansion, runs[i].gaps);
+		for (int k = first; k < end; k++) {
+			const bool right_to_left = layout->units[k].level % 2;
+			const float own = text_expansion_get_distance(expansion, subtract_gaps(layout->gaps[k], layout->gaps[first]));
+			const float previous = k > first ? text_expansion_get_distance(expansion, subtract_gaps(layout->gaps[k - 1], layout->gaps[first])) : 0;
+			const float next = k + 1 < end ? text_expansion_get_distance(expansion, subtract_gaps(layout->gaps[k + 1], layout->gaps[first])) : total;
+			// 一段的第一个字之前拉开的部分，由前一段的最后一个字留出。
+			const float moved = shift + (right_to_left ? total - own : own), opened = (own - previous) / 2, closed = (next - own) / 2;
+			layout->places[k].left += moved - (right_to_left ? closed : opened);
+			layout->places[k].right += moved + (right_to_left ? opened : closed);
+		}
+		shift += total;
+	}
+}
+
+// mark_width 为行尾连字符的宽度，它不在 line 中。
+static void place_runs(TextLayout *layout, const TextLine *line, float mark_width) {
 	int count;
 	const TextRun *runs = text_layout_get_runs(layout, line, &count);
-	float x = 0, measured = 0; // 制表符之后从测量时的位置继续，上下几行才能对齐
+	float x = 0, measured = 0, blank = 0; // 制表符之后从测量时的位置继续，上下几行才能对齐
 	for (int i = 0; runs && i < count; i++) {
 		size_t offset = (size_t)(runs[i].text - layout->text);
 		int first = find_unit(layout, offset), end = find_unit(layout, offset + runs[i].length);
@@ -1034,6 +1110,12 @@ static void place_runs(TextLayout *layout, const TextLine *line) {
 		}
 		x += width;
 	}
+	if (!runs || !text_line_is_expanded(line)) return;
+	// 行尾的空白不算在内。
+	for (int i = find_unit(layout, line->start_index + line->length) - 1; i >= 0 && layout->units[i].offset >= line->start_index && is_blank(&layout->units[i]); i--) {
+		blank += layout->places[i].right - layout->places[i].left;
+	}
+	expand_places(layout, runs, count, text_line_get_expansion(line, line->width - mark_width - (x - blank), line->gap_size));
 }
 
 static bool place_units(TextLayout *layout) {
@@ -1041,7 +1123,7 @@ static bool place_units(TextLayout *layout) {
 	clear_places(layout);
 	layout->places = SDL_calloc((size_t)layout->count + 1, sizeof(TextSpan));
 	if (!layout->places) return false;
-	place_runs(layout, &(TextLine){.length = layout->length, .draw_length = layout->length});
+	place_runs(layout, &(TextLine){.length = layout->length, .draw_length = layout->length}, 0);
 	return true;
 }
 
@@ -1061,8 +1143,9 @@ static bool place_line(TextLayout *layout, int index) {
 	layout->placed[index] = true;
 	TextLine line = layout->lines[index];
 	line.draw_length = line.length;
+	const float mark_width = line.hyphen ? get_hyphen_width(layout, find_unit(layout, line.start_index + line.length) - 1) : 0;
 	line.ellipsis = line.hyphen = false;
-	place_runs(layout, &line);
+	place_runs(layout, &line, mark_width);
 	return true;
 }
 

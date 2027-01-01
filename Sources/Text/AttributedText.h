@@ -64,7 +64,8 @@ typedef enum TextAlignment {
 	TEXT_ALIGN_NATURAL, // 由 AttributedLabel 的 alignment_x 决定
 	TEXT_ALIGN_LEFT,
 	TEXT_ALIGN_CENTER,
-	TEXT_ALIGN_RIGHT
+	TEXT_ALIGN_RIGHT,
+	TEXT_ALIGN_JUSTIFIED // 两端对齐：拉开空格，没有空格时拉开每个字，最后一行除外。与 NSTextAlignmentJustified 相同
 } TextAlignment;
 
 // 制表位，与 NSTextTab 相同。居中和靠右时，后面的文字以 location 为中点或末尾。

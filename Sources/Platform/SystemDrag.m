@@ -18,12 +18,34 @@ static DragTypes get_types(NSPasteboard *pasteboard) {
 	DragTypes types = 0;
 	if ([pasteboard availableTypeFromArray:@[NSPasteboardTypeFileURL]]) types |= DRAG_TYPE_FILE;
 	if ([pasteboard availableTypeFromArray:@[NSPasteboardTypeURL]]) types |= DRAG_TYPE_URL;
-	if ([pasteboard availableTypeFromArray:@[NSPasteboardTypeString]]) types |= DRAG_TYPE_TEXT;
+	if ([pasteboard availableTypeFromArray:@[NSPasteboardTypeString, NSPasteboardTypeRTF, NSPasteboardTypeHTML]]) types |= DRAG_TYPE_TEXT;
+	if ([pasteboard availableTypeFromArray:@[NSPasteboardTypeColor]]) types |= DRAG_TYPE_COLOR;
 	return types;
 }
 
 static const char *read_string(NSPasteboardItem *item, NSPasteboardType type) {
 	return [item stringForType:type].UTF8String; // 在 autoreleasepool 结束之前有效
+}
+
+// RTF 不一定是 UTF-8，按原样读取。
+static const char *read_bytes(NSPasteboardItem *item, NSPasteboardType type) {
+	NSData *data = [item dataForType:type];
+	if (!data.length) return NULL;
+	NSMutableData *copy = [NSMutableData dataWithData:data];
+	[copy appendBytes:"" length:1];
+	CFAutorelease(CFBridgingRetain(copy)); // 在 autoreleasepool 结束之前有效
+	return copy.bytes;
+}
+
+static bool read_color(NSPasteboardItem *item, SDL_Color *color) {
+	NSData *data = [item dataForType:NSPasteboardTypeColor];
+	NSColor *found = data ? [[[NSColor alloc] initWithPasteboardPropertyList:data ofType:NSPasteboardTypeColor] colorUsingColorSpace:NSColorSpace.sRGBColorSpace] : nil;
+	if (!found) return false;
+	const CGFloat parts[] = {found.redComponent, found.greenComponent, found.blueComponent, found.alphaComponent};
+	Uint8 bytes[4];
+	for (int i = 0; i < 4; i++) bytes[i] = (Uint8)lround(SDL_clamp(parts[i], 0, 1) * 255);
+	*color = (SDL_Color){bytes[0], bytes[1], bytes[2], bytes[3]};
+	return true;
 }
 
 // 从自己的窗口拖出，包括其他窗口。
@@ -88,10 +110,17 @@ static bool is_own(id<NSDraggingInfo> info) {
 	@autoreleasepool {
 		NSArray<NSPasteboardItem *> *sources = info.draggingPasteboard.pasteboardItems;
 		DraggingItem *items = SDL_calloc(SDL_max(sources.count, 1), sizeof *items);
-		if (!items) return NO;
+		SDL_Color *colors = SDL_calloc(SDL_max(sources.count, 1), sizeof *colors);
+		if (!items || !colors) {
+			SDL_free(items);
+			SDL_free(colors);
+			return NO;
+		}
 		for (NSUInteger i = 0; i < sources.count; i++) {
 			NSString *file = [sources[i] stringForType:NSPasteboardTypeFileURL];
-			items[i] = (DraggingItem){.text = read_string(sources[i], NSPasteboardTypeString), .url = read_string(sources[i], NSPasteboardTypeURL)};
+			items[i] = (DraggingItem){.text = read_string(sources[i], NSPasteboardTypeString), .url = read_string(sources[i], NSPasteboardTypeURL),
+				.html = read_bytes(sources[i], NSPasteboardTypeHTML), .rtf = read_bytes(sources[i], NSPasteboardTypeRTF)};
+			if (read_color(sources[i], &colors[i])) items[i].color = &colors[i];
 			if (file) items[i].file = [NSURL URLWithString:file].path.UTF8String; // 有的来源给出的是文件的编号，path 会换算成路径
 		}
 		SystemDragEvent event = [self createEvent:SYSTEM_DRAG_PERFORM info:info];
@@ -99,6 +128,7 @@ static bool is_own(id<NSDraggingInfo> info) {
 		event.item_count = (int)sources.count;
 		DragOperation operation = [self send:event];
 		SDL_free(items);
+		SDL_free(colors);
 		return operation != DRAG_OPERATION_NONE && operation != SYSTEM_DRAG_IGNORED;
 	}
 }
@@ -126,6 +156,13 @@ static NSImage *create_image(SDL_Surface *surface, NSSize size) {
 		NSPasteboardItem *data = [NSPasteboardItem new];
 		if (items[i].file) [data setString:[NSURL fileURLWithPath:@(items[i].file)].absoluteString forType:NSPasteboardTypeFileURL];
 		if (items[i].url) [data setString:@(items[i].url) forType:NSPasteboardTypeURL];
+		if (items[i].color) {
+			const SDL_Color *color = items[i].color;
+			id encoded = [[NSColor colorWithSRGBRed:color->r / 255.0 green:color->g / 255.0 blue:color->b / 255.0 alpha:color->a / 255.0] pasteboardPropertyListForType:NSPasteboardTypeColor];
+			if ([encoded isKindOfClass:NSData.class]) [data setData:encoded forType:NSPasteboardTypeColor];
+		}
+		if (items[i].rtf) [data setData:[NSData dataWithBytes:items[i].rtf length:SDL_strlen(items[i].rtf)] forType:NSPasteboardTypeRTF];
+		if (items[i].html) [data setData:[NSData dataWithBytes:items[i].html length:SDL_strlen(items[i].html)] forType:NSPasteboardTypeHTML];
 		if (items[i].text) [data setString:@(items[i].text) forType:NSPasteboardTypeString];
 		else if (items[i].url) [data setString:@(items[i].url) forType:NSPasteboardTypeString]; // 可以拖到只接收文字的地方
 		if (!data.types.count) [data setString:@"" forType:private_type];
@@ -196,7 +233,7 @@ static CViewDragView *find_view(SDL_Window *window, bool creates) {
 	view = [[CViewDragView alloc] initWithFrame:owner.contentView.bounds];
 	view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 	view.windowID = SDL_GetWindowID(window);
-	[view registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString, private_type]];
+	[view registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString, NSPasteboardTypeRTF, NSPasteboardTypeHTML, NSPasteboardTypeColor, private_type]];
 	[owner.contentView addSubview:view positioned:NSWindowBelow relativeTo:nil];
 	objc_setAssociatedObject(owner, &key, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	return view;

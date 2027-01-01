@@ -183,6 +183,8 @@ static void open_recents(SearchField *search) {
 	const View *view = &search->base;
 	const bool any = search->recent_count > 0;
 	menu_remove_all_items(menu);
+	if (search->menu_needs_update) search->menu_needs_update(search, menu);
+	if (menu->first_item) menu_add_separator(menu);
 	MenuItem *heading = menu_add_item(menu, (char *)translate(titles[any ? 0 : 2][0], titles[any ? 0 : 2][1]), NULL, 0);
 	if (heading) heading->enabled = false;
 	for (int i = 0; i < search->recent_count; i++) menu_add_item(menu, search->recents[i], choose_recent, 0);

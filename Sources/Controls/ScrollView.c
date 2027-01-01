@@ -18,6 +18,14 @@
 #define MAGNIFY_ANIMATION ANIMATION_CURVE(0.25f, 0.25f, 0.1f, 0.25f, 1) // 系统动画默认的时间和曲线
 #define BAR_INSET 3.0f
 
+// 以下用于键盘，从 UIKit 的 _UIScrollViewScrollingAnimator 中读取，与 WebKit 相同。
+#define KEY_LINE 40.0f        // 方向键一次的距离
+#define KEY_PAGE 0.8f         // 一页为可见长度的多少倍
+#define KEY_SPEED 25.0f       // 按住时最快每秒移动多少次
+#define KEY_BOUNCE 5000.0f    // 到头之后继续按住时的力
+#define KEY_STIFFNESS 109.0f
+#define KEY_DAMPING 20.0f
+
 // 以下没有公开的数值，按观感选取。
 #define BAR_HOLD_TIME 0.5
 #define BAR_FADE_TIME 0.25
@@ -280,6 +288,7 @@ static void show_bars(ScrollView *scroll, double time) {
 }
 
 static void settle(ScrollView *scroll, bool vertical, float velocity, double time);
+static bool update_keyboard(ScrollView *scroll, float elapsed, double time);
 static bool update_magnification(ScrollView *scroll, double time);
 static void finish_magnification(ScrollView *scroll);
 
@@ -301,6 +310,7 @@ static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	}
 	bool moved = update_axis(&scroll->x, shown_time, elapsed);
 	moved |= update_axis(&scroll->y, shown_time, elapsed);
+	moved |= update_keyboard(scroll, elapsed, time);
 	SDL_FPoint before = scroll->base.bounds_origin;
 	show_offset(scroll, sample_offset(scroll, shown_time));
 	moved |= update_magnification(scroll, time);
@@ -327,7 +337,7 @@ static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	bool settling = scroll->sample_count &&
 		time - scroll->samples[scroll->sample_count - 1].time < EVENT_TIMEOUT + scroll->latency;
 	bool expanding = x->expansion != (x->hovered || x->dragging) || y->expansion != (y->hovered || y->dragging);
-	if (settling || expanding || scroll->magnification.animating || x->snapping || y->snapping || x->animating || y->animating) {
+	if (settling || expanding || scroll->keyboard.active || scroll->magnification.animating || x->snapping || y->snapping || x->animating || y->animating) {
 		view_request_update(next, now);
 	} else if (alpha > 0 && !active && !always_visible) {
 		// 滚动条到时间才开始淡出，之前不需要更新。
@@ -341,7 +351,8 @@ void scroll_view_init(ScrollView *scroll) {
 	*scroll = (ScrollView){
 		.vertical = true, .bounces = true, .shows_bars = true,
 		.prefers_legacy_bars = scroll_get_preferences().bars_always_visible, .latency = 0.008, .line_scroll = 10,
-		.header_distance = FLT_MAX, .footer_distance = FLT_MAX, .min_magnification = 0.25f, .max_magnification = 4, .magnification = {.value = 1}
+		.header_distance = FLT_MAX, .footer_distance = FLT_MAX, .min_magnification = 0.25f, .max_magnification = 4, .magnification = {.value = 1},
+		.allows_keyboard_scrolling = true
 	};
 	view_init(&scroll->base);
 	scroll->base.view_class = &scroll_view_class;
@@ -467,6 +478,7 @@ static void jump_to(ScrollAxis *axis, double position) {
 
 bool scroll_view_scroll_to(ScrollView *scroll, float x, float y) {
 	SDL_FPoint before = scroll_view_get_offset(scroll);
+	scroll->keyboard.active = false;
 	finish_magnification(scroll);
 	double scale = (double)scroll->magnification.value;
 	if (is_enabled(scroll, false)) jump_to(&scroll->x, (double)x * scale);
@@ -478,6 +490,7 @@ bool scroll_view_scroll_to(ScrollView *scroll, float x, float y) {
 }
 
 static void animate_to(ScrollView *scroll, ScrollAxis *axis, double target) {
+	scroll->keyboard.active = false;
 	jump_to(axis, axis->position);
 	axis->target = clamp_position(axis, target);
 	axis->animating = true;
@@ -586,6 +599,7 @@ static bool update_magnification(ScrollView *scroll, double time) {
 static void magnify_to(ScrollView *scroll, float value, SDL_FPoint origin, bool animated) {
 	ScrollMagnification *magnification = &scroll->magnification;
 	magnification->animating = false;
+	scroll->keyboard.active = false;
 	scroll->tracking = false;
 	scroll->ignore_momentum = true;
 	if (!animated) {
@@ -729,6 +743,7 @@ static void begin_gesture(ScrollView *scroll, double time, bool direct) {
 		axes[i]->direct = direct;
 		axes[i]->force = get_force(axes[i], axes[i]->stretch); // 从当前的拉伸继续拉动
 	}
+	scroll->keyboard.active = false;
 	scroll->x.velocity = scroll->y.velocity = 0;
 	scroll->x.start = scroll->x.position;
 	scroll->y.start = scroll->y.position;
@@ -775,6 +790,7 @@ static bool handle_wheel(ScrollView *scroll, const ScrollGesture *gesture) {
 		scroll->wheel_direction = movement.delta;
 		scroll->tracking_vertical = movement.vertical;
 	}
+	scroll->keyboard.active = false;
 	jump_to(axis, (axis->animating ? axis->target : axis->position) + movement.delta);
 	reset_samples(scroll);
 	show_bars(scroll, gesture->time);
@@ -851,6 +867,135 @@ static bool SDLCALL scroll_wheel(View *view, const ScrollGesture *gesture) {
 		release(scroll, gesture->time, true); // 往回甩得不够远
 		scroll->tracking = false;
 	}
+	return true;
+}
+
+// MARK: ---键盘---
+// 按住时逐渐加快，松开后顺势停下，轻按一次正好移动一行或一页。到头之后继续按住时稍微拉过头，松开后弹回。
+typedef struct KeyScroll {
+	bool vertical, document; // document 为直接到头
+	float direction;         // -1 为向前，1 为向后，0 为不是滚动的键
+	float pages, lines;
+} KeyScroll;
+
+static KeyScroll get_key_scroll(const KeyPress *press) {
+	const SDL_Keymod mod = press->modifiers;
+	const bool option = mod & SDL_KMOD_ALT, command = mod & SDL_KMOD_GUI, control = mod & SDL_KMOD_CTRL, plain = !(mod & (SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
+	const SDL_Keycode key = press->key;
+	const float direction = key == SDLK_LEFT || key == SDLK_UP || key == SDLK_PAGEUP || key == SDLK_HOME ? -1 : 1;
+	if (key == SDLK_HOME || key == SDLK_END) {
+		const bool matches = plain || (control && !option && !command && !(mod & SDL_KMOD_SHIFT));
+		return (KeyScroll){.vertical = true, .document = true, .direction = matches ? direction : 0};
+	}
+	if (plain && (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) return (KeyScroll){.vertical = true, .direction = direction, .pages = 1};
+	if (plain && (key == SDLK_LEFT || key == SDLK_RIGHT)) return (KeyScroll){.direction = direction, .lines = 1};
+	if ((key != SDLK_UP && key != SDLK_DOWN) || control || mod & SDL_KMOD_SHIFT || (option && command)) return (KeyScroll){0};
+	return (KeyScroll){.vertical = true, .document = command, .direction = direction, .pages = option, .lines = !option};
+}
+
+// 外层有还能向这个方向滚动的 ScrollView，自己到头后交给它，与触控板相同。
+static bool can_outer_scroll(const ScrollView *scroll, KeyScroll key) {
+	for (const View *view = scroll->base.parent; view; view = view->parent) {
+		if (!view_is_kind_of(view, &scroll_view_class)) continue;
+		const ScrollView *outer = TO_VIEW(view, ScrollView);
+		if (outer->allows_keyboard_scrolling && can_scroll(key.vertical ? &outer->y : &outer->x, is_enabled(outer, key.vertical), key.direction)) return true;
+	}
+	return false;
+}
+
+static bool SDLCALL press_began(View *view, const KeyPress *press) {
+	ScrollView *scroll = TO_VIEW(view, ScrollView);
+	ScrollKeyboard *keyboard = &scroll->keyboard;
+	const KeyScroll key = get_key_scroll(press);
+	if (!scroll->allows_keyboard_scrolling || key.direction == 0 || !has_overflow(scroll, key.vertical)) return false;
+	if (press->repeats && keyboard->active && keyboard->key == press->key) return true;
+	ScrollAxis *axis = key.vertical ? &scroll->y : &scroll->x;
+	if (!can_scroll(axis, true, key.direction) && can_outer_scroll(scroll, key)) return false;
+	finish_magnification(scroll);
+	show_bars(scroll, (double)SDL_GetTicksNS() / SDL_NS_PER_SECOND);
+	view_set_needs_display(view);
+	if (key.document) {
+		animate_to(scroll, axis, key.direction < 0 ? 0 : get_max(axis));
+		return true;
+	}
+	const bool continues = keyboard->active && keyboard->vertical == key.vertical;
+	const float velocity = continues ? keyboard->velocity : 0, scale = scroll->magnification.value;
+	const double position = axis->position + (double)axis->stretch;
+	const float step = key.pages * axis->viewport * KEY_PAGE + key.lines * KEY_LINE * scale;
+	jump_to(&scroll->x, scroll->x.position);
+	jump_to(&scroll->y, scroll->y.position);
+	*keyboard = (ScrollKeyboard){
+		.active = true, .key = press->key, .vertical = key.vertical, .direction = key.direction, .speed = step * KEY_SPEED,
+		.velocity = velocity, .position = position, .minimum = position + (double)(step * key.direction)
+	};
+	axis->start = axis->position;
+	scroll->ignore_momentum = true;
+	scroll->tracking = false;
+	reset_samples(scroll);
+	return true;
+}
+
+// 松开后停在哪里：现在的动能正好用完的地方，轻按时至少移动一次的距离。
+static void release_key(ScrollView *scroll) {
+	ScrollKeyboard *keyboard = &scroll->keyboard;
+	ScrollAxis *axis = keyboard->vertical ? &scroll->y : &scroll->x;
+	double target = keyboard->position + (double)(keyboard->velocity * SDL_sqrtf(1 / KEY_STIFFNESS));
+	target = keyboard->direction < 0 ? SDL_min(target, keyboard->minimum) : SDL_max(target, keyboard->minimum);
+	target = clamp_position(axis, target);
+	if (scroll->target_offset) {
+		const double scale = (double)scroll->magnification.value;
+		target = clamp_position(axis, scroll->target_offset(scroll, keyboard->vertical, axis->start / scale, target / scale, keyboard->velocity / (float)scale) * scale);
+	}
+	keyboard->key = 0;
+	keyboard->target = target;
+}
+
+static bool SDLCALL press_ended(View *view, const KeyPress *press) {
+	ScrollView *scroll = TO_VIEW(view, ScrollView);
+	if (!scroll->keyboard.active || scroll->keyboard.key != press->key) return false;
+	release_key(scroll);
+	view_set_needs_display(view);
+	return true;
+}
+
+// 按住途中焦点移到了别处，不会再收到松开。
+static bool has_first_responder(const View *view) {
+	const View *root = view, *responder;
+	while (root->parent) root = root->parent;
+	for (responder = view_get_first_responder((View *)root); responder && responder != view;) responder = responder->parent;
+	return responder != NULL;
+}
+
+static bool update_keyboard(ScrollView *scroll, float elapsed, double time) {
+	ScrollKeyboard *keyboard = &scroll->keyboard;
+	if (!keyboard->active) return false;
+	ScrollAxis *axis = keyboard->vertical ? &scroll->y : &scroll->x;
+	if (keyboard->key && !has_first_responder(&scroll->base)) release_key(scroll);
+	const double max = get_max(axis);
+	while (elapsed > 0 && keyboard->active) {
+		const float step = SDL_min(elapsed, 1 / 60.0f);
+		const bool held = keyboard->key, moves = held && (keyboard->direction > 0 ? keyboard->position < max : keyboard->position > 0);
+		float force = !held ? 0 : moves ? keyboard->direction * keyboard->speed : keyboard->direction * KEY_BOUNCE;
+		if (SDL_fabsf(keyboard->velocity) >= keyboard->speed) force = 0;
+		if (!moves) { // 弹簧
+			const double rest = clamp_position(axis, held ? keyboard->position : keyboard->target);
+			force -= (float)(keyboard->position - rest) * KEY_STIFFNESS + keyboard->velocity * KEY_DAMPING;
+		}
+		keyboard->velocity += force * step;
+		keyboard->position += (double)(keyboard->velocity * step);
+		elapsed -= step;
+		if (!scroll->bounces && keyboard->position != clamp_position(axis, keyboard->position)) {
+			keyboard->position = clamp_position(axis, keyboard->position);
+			keyboard->velocity = 0;
+		}
+		if (held || SDL_fabsf(keyboard->velocity) >= 1) continue;
+		keyboard->position = keyboard->target;
+		keyboard->active = false;
+	}
+	axis->position = clamp_position(axis, keyboard->position);
+	axis->stretch = (float)(keyboard->position - axis->position);
+	scroll->sample_count = 0;
+	show_bars(scroll, time);
 	return true;
 }
 
@@ -964,6 +1109,7 @@ static void press_bar(ScrollView *scroll, bool vertical, float point) {
 	float start, length;
 	scroll_view_get_bar(scroll, vertical, &start, &length);
 	scroll->ignore_momentum = true;
+	scroll->keyboard.active = false;
 	if (point >= start && point < start + length) {
 		axis->dragging = true;
 		axis->grab = point - start;
@@ -1000,7 +1146,10 @@ static bool SDLCALL touch_began(View *view, Touch *touch) {
 	ScrollView *scroll = TO_VIEW(view, ScrollView);
 	SDL_FPoint location = touch_get_location(touch, view);
 	bool vertical = has_bar_at(scroll, true, location);
-	if (!vertical && !has_bar_at(scroll, false, location)) return false;
+	if (!vertical && !has_bar_at(scroll, false, location)) { // 点击空白处之后可以用键盘滚动
+		if (view->focus_rule == FOCUS_ALWAYS && view->responder == &scroll_view_responder) view_become_first_responder(view); // TableView 等由自己决定
+		return false;
+	}
 	press_bar(scroll, vertical, vertical ? location.y - view->y : location.x - view->x);
 	set_hovered(scroll, vertical ? &scroll->y : &scroll->x, touch->type == TOUCH_MOUSE);
 	view_set_needs_display(view);
@@ -1074,7 +1223,8 @@ static bool SDLCALL autoscroll(View *view, SDL_FPoint location, double *held, do
 
 const ViewResponder scroll_view_responder = {
 	.touch_began = touch_began, .touch_moved = touch_moved, .touch_ended = touch_ended, .touch_cancelled = touch_ended,
-	.can_cancel_tracking = can_cancel_tracking, .accepts_first_mouse = accepts_first_mouse, .hover = hover, .scroll_wheel = scroll_wheel, .magnify = magnify, .hit_test = hit_test, .autoscroll = autoscroll
+	.can_cancel_tracking = can_cancel_tracking, .accepts_first_mouse = accepts_first_mouse, .hover = hover, .scroll_wheel = scroll_wheel, .magnify = magnify, .hit_test = hit_test, .autoscroll = autoscroll,
+	.press_began = press_began, .press_ended = press_ended
 };
 
 // MARK: ---淡出---
