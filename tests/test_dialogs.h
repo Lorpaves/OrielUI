@@ -114,9 +114,10 @@ static void test_dialogs(void) {
 	alert_set_shows_suppression(alert, "以后都这样");
 	assert(alert_show(alert, window, note_alert, &dialog_calls, note_dialog_destroyed) && !alert_show(alert, window, note_alert, NULL, NULL));
 	assert(alert_is_shown(alert) && !window_get_attached_sheet(window)); // 回到主循环之后才显示
+	assert(window->expected_sheets == 1); // 在这之前已经不响应点击
 	update_application();
 	sheet = window_get_attached_sheet(window);
-	assert(sheet && !dialog_calls.completions);
+	assert(sheet && !dialog_calls.completions && !window->expected_sheets);
 	Button *remove = find_titled_button(sheet->content_view, "删除"), *cancel = find_titled_button(sheet->content_view, "取消"), *suppress = find_titled_button(sheet->content_view, "以后都这样");
 	assert(remove && cancel && suppress && cancel->base.x < remove->base.x && cancel->base.y == remove->base.y && cancel->base.width == remove->base.width);
 	assert(sheet->content_view->width == 260 && is_close(cancel->base.y + cancel->base.height, sheet->content_view->height - 16, 1));

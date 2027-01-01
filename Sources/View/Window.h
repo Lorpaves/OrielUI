@@ -59,6 +59,7 @@ struct Window {
 	Window *parent;    // 依附于哪个窗口，只有 window_create_popup 创建的才有
 	struct WindowSheet *sheet; // 作为表单显示时才有，见 window_begin_sheet
 	Window *attached_sheet;    // 附在上面的表单
+	int expected_sheets;       // 即将显示几个提示框或者文件窗口，这时已经不响应点击，连续点两次也只打开一个
 	struct Window *next;
 };
 

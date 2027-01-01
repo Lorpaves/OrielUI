@@ -116,6 +116,7 @@ static void finish(void *context, const char *const *paths, int count) {
 static Window *find_window(SDL_Window *handle) {
 	Window *window = window_get_first();
 	while (window && window->handle != handle) window = window_get_next(window);
+	if (window) window->expected_sheets--;
 	while (window && window_get_attached_sheet(window)) window = window_get_attached_sheet(window);
 	return window;
 }
@@ -147,7 +148,10 @@ bool file_panel_show(FilePanel *panel, Window *window, void (SDLCALL *completion
 	request->context = context;
 	request->destroy_context = destroy_context;
 	panel->request = request;
-	if (application_perform_on_main_thread(present, request, NULL)) return true;
+	if (application_perform_on_main_thread(present, request, NULL)) {
+		if (window) window->expected_sheets++;
+		return true;
+	}
 	request->destroy_context = NULL;
 	destroy_request(request);
 	return false;

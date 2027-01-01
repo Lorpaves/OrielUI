@@ -275,7 +275,9 @@ static bool is_alive(SDL_Window *handle) {
 
 static void SDLCALL present(void *context) {
 	Alert *alert = context;
-	if (alert->closing || (alert->parent && !is_alive(alert->parent))) {
+	const bool alive = alert->parent && is_alive(alert->parent);
+	if (alive) window_find(alert->parent)->expected_sheets--;
+	if (alert->closing || (alert->parent && !alive)) {
 		finish(alert, ALERT_CLOSED);
 		return;
 	}
@@ -305,7 +307,10 @@ bool alert_show(Alert *alert, Window *window, void (SDLCALL *completion)(Alert *
 	alert->context = context;
 	alert->destroy_context = destroy_context;
 	alert_retain(alert); // 直到 release_shown
-	if (application_perform_on_main_thread(present, alert, NULL)) return true;
+	if (application_perform_on_main_thread(present, alert, NULL)) {
+		if (window) window->expected_sheets++;
+		return true;
+	}
 	alert->shown = false;
 	alert->completion = NULL;
 	alert_release(alert);

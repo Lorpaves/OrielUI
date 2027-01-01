@@ -464,7 +464,7 @@ static bool blocks_input(const Window *window, const SDL_Event *event) {
 		case SDL_EVENT_WINDOW_CLOSE_REQUESTED: break;
 		default: return false;
 	}
-	if (!window->attached_sheet) return system_sheet_is_attached(window->handle);
+	if (!window->attached_sheet) return window->expected_sheets || system_sheet_is_attached(window->handle);
 	if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_FINGER_DOWN) SDL_RaiseWindow(window->attached_sheet->handle);
 	return true;
 }
