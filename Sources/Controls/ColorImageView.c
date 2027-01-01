@@ -1,5 +1,7 @@
 #include "ColorImageView.h"
+#include "Button.h"
 #include "ControlDraw.h"
+#include "FilePanel.h"
 #include "Foundation/utils.h"
 #include "View/Dragging.h"
 #include "View/ImageDraw.h"
@@ -11,6 +13,8 @@
 #define HEIGHT 243.0f
 #define CANVAS_Y 34.0f
 #define CANVAS_RADIUS 6.0f
+#define OPEN_WIDTH 30.0f
+#define OPEN_GAP 6.0f
 
 enum { IMAGE_SIZE_LIMIT = 1024 }; // 更大的图片先缩小，显示和取颜色都够用
 
@@ -120,6 +124,37 @@ void color_image_view_clear_point(ColorImageView *view) {
 	view_set_needs_display(&view->base);
 }
 
+static bool open_file(ColorImageView *view, const char *path) {
+	SDL_Surface *image = path ? IMG_Load(path) : NULL;
+	if (!image) return false;
+	const char *name = path;
+	for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') name = p + 1;
+	const bool added = color_image_view_add_image(view, name, image);
+	SDL_DestroySurface(image);
+	return added;
+}
+
+static void SDLCALL open_chosen(FilePanel *panel, const char *const *paths, int count, void *context) {
+	(void)panel;
+	for (int i = 0; i < count; i++) open_file(context, paths[i]);
+}
+
+static void SDLCALL release_view(void *context) {
+	view_release(&((ColorImageView *)context)->base);
+}
+
+static void SDLCALL choose_file(Button *button, void *context) {
+	(void)context;
+	ColorImageView *view = TO_VIEW(button->base.parent, ColorImageView);
+	FilePanel *panel = file_panel_create(FILE_PANEL_OPEN);
+	if (!panel) return;
+	panel->allows_multiple_selection = true;
+	file_panel_add_type(panel, prefers_chinese() ? "图片" : "Images", "png;jpg;jpeg;gif;bmp;webp;tif;tiff;avif;heic");
+	view_retain(&view->base); // 选择的途中可能关闭颜色面板
+	file_panel_show(panel, window_find(view_get_window(&view->base)), open_chosen, view, release_view);
+	file_panel_release(panel);
+}
+
 static void SDLCALL change_image(PopUpButton *button) {
 	show_image(TO_VIEW(button->base.parent, ColorImageView), pop_up_button_get_selected_index(button));
 }
@@ -156,17 +191,8 @@ static void SDLCALL file_ended(View *canvas, const DraggingInfo *info) {
 }
 
 static bool SDLCALL perform_drop(View *canvas, const DraggingInfo *info) {
-	ColorImageView *view = from_canvas(canvas);
 	bool added = false;
-	for (int i = 0; i < info->item_count; i++) {
-		const char *path = info->items[i].file;
-		SDL_Surface *image = path ? IMG_Load(path) : NULL;
-		if (!image) continue;
-		const char *name = path;
-		for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') name = p + 1;
-		added |= color_image_view_add_image(view, name, image);
-		SDL_DestroySurface(image);
-	}
+	for (int i = 0; i < info->item_count; i++) added |= open_file(from_canvas(canvas), info->items[i].file);
 	return added;
 }
 
@@ -184,7 +210,8 @@ static Size SDLCALL fitting_size(View *view, float width, float height) {
 static bool SDLCALL layout_subviews(View *base, LayoutStep step) {
 	ColorImageView *view = TO_VIEW(base, ColorImageView);
 	if (step != LAYOUT_POSITION) return true;
-	view_layout_in(&view->groups->base, (SDL_FRect){base->x, base->y, base->width, view->groups->base.height});
+	view_layout_in(&view->groups->base, (SDL_FRect){base->x, base->y, base->width - OPEN_WIDTH - OPEN_GAP, view->groups->base.height});
+	view_layout_in(&view->open_button->base, (SDL_FRect){base->x + base->width - OPEN_WIDTH, base->y, OPEN_WIDTH, view->groups->base.height});
 	view_layout_in(&view->canvas, (SDL_FRect){base->x, base->y + CANVAS_Y, base->width, SDL_max(base->height - CANVAS_Y, 0)});
 	return true;
 }
@@ -216,9 +243,16 @@ ColorImageView *color_image_view_create(void) {
 		view_add_subview(base, &view->groups->base);
 		view_release(&view->groups->base);
 	}
+	view->open_button = button_create("…");
+	if (view->open_button) {
+		button_set_action(view->open_button, choose_file, NULL, NULL);
+		view_set_tool_tip(&view->open_button->base, prefers_chinese() ? "打开图片…" : "Open Image…");
+		view_add_subview(base, &view->open_button->base);
+		view_release(&view->open_button->base);
+	}
 	view_add_subview(base, canvas);
 	view_manage_allocation(base);
-	if (!view->groups || !add_image(view, prefers_chinese() ? "光谱" : "Spectrum", NULL)) {
+	if (!view->groups || !view->open_button || !add_image(view, prefers_chinese() ? "光谱" : "Spectrum", NULL)) {
 		view_release(base);
 		return NULL;
 	}

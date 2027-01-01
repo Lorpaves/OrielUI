@@ -72,7 +72,6 @@ View *window_demo_create_chip(void) {
 // MARK: ---窗口---
 typedef struct DemoWindow {
 	Label *counter;
-	bool asked;
 } DemoWindow;
 
 static void SDLCALL release_demo_window(void *context) { SDL_free(context); }
@@ -99,11 +98,19 @@ static void SDLCALL close_this(Button *button, void *context) {
 	window_close(window_find(view_get_window(&button->base)));
 }
 
+static void SDLCALL finish_asking(Alert *alert, int button, void *context) {
+	(void)alert;
+	if (button == 0) window_close(context); // 点取消，或者窗口已经关闭时不需要处理
+}
+
 static bool SDLCALL should_close(Window *window) {
-	DemoWindow *state = window_get_context(window);
-	if (!demo.asks || state->asked) return true;
-	state->asked = true; // 已经询问过
-	window_set_title(window, "再点一次关闭");
+	if (!demo.asks) return true;
+	Alert *alert = alert_create("要关闭这个窗口吗？", "没有保存的内容会丢失。");
+	if (!alert) return true;
+	alert_add_button(alert, "关闭", ALERT_BUTTON_NORMAL);
+	alert_add_button(alert, "取消", ALERT_BUTTON_CANCEL);
+	alert_show(alert, window, finish_asking, window, NULL);
+	alert_release(alert);
 	return false;
 }
 

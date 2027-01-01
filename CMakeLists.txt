@@ -78,6 +78,7 @@ add_library(
 	Sources/View/ViewState.c
 	Sources/View/ViewTransform.c
 	Sources/View/Window.c
+	Sources/Controls/Alert.c
 	Sources/Controls/AttributedLabel.c
 	Sources/Controls/Box.c
 	Sources/Controls/Button.c
@@ -100,6 +101,7 @@ add_library(
 	Sources/Controls/ControlDraw.c
 	Sources/Controls/DatePicker.c
 	Sources/Controls/Disclosure.c
+	Sources/Controls/FilePanel.c
 	Sources/Controls/FindBar.c
 	Sources/Controls/GlassEffectView.c
 	Sources/Controls/GridLayout.c
@@ -143,12 +145,12 @@ if(APPLE)
 	target_link_libraries(cview PRIVATE "-framework CoreText")
 	# 触控板手势、屏幕节拍和键盘导航设置需要使用系统接口
 	enable_language(OBJC)
-	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
-		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemClipboard.m Sources/Platform/SystemColorSampler.m Sources/Platform/SystemDrag.m Sources/Platform/SystemMenu.m
-		Sources/Platform/SystemMotion.m Sources/Platform/SystemMouse.m Sources/Platform/SystemPanel.m Sources/Platform/SystemPopup.m Sources/Platform/SystemSpelling.m Sources/Platform/SystemSearch.m Sources/Platform/SystemTextCheck.m Sources/Platform/SystemTextMenu.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
+	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemAlert.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
+		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemClipboard.m Sources/Platform/SystemColorSampler.m Sources/Platform/SystemDrag.m Sources/Platform/SystemFilePanel.m Sources/Platform/SystemMenu.m
+		Sources/Platform/SystemMotion.m Sources/Platform/SystemMouse.m Sources/Platform/SystemPanel.m Sources/Platform/SystemPopup.m Sources/Platform/SystemSheet.m Sources/Platform/SystemSpelling.m Sources/Platform/SystemSearch.m Sources/Platform/SystemTextCheck.m Sources/Platform/SystemTextMenu.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
 	target_sources(cview PRIVATE ${objc_sources})
 	set_source_files_properties(${objc_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-	target_link_libraries(cview PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Carbon")
+	target_link_libraries(cview PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Carbon" "-framework UniformTypeIdentifiers")
 
 	# 把 Metal 着色器编进程序。Vulkan 和 D3D12 的已经生成好，见 Sources/Graphics/Shaders/compile.sh
 	set(shaders "${CMAKE_CURRENT_SOURCE_DIR}/Sources/Graphics/Shaders")
@@ -166,14 +168,14 @@ if(APPLE)
 else()
 	target_sources(cview PRIVATE
 		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemApplication.c Sources/Platform/SystemFocus.c
-		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemColorSampler.c Sources/Platform/SystemDrag.c Sources/Platform/SystemMotion.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPanel.c Sources/Platform/SystemPopup.c Sources/Platform/SystemSpelling.c Sources/Platform/SystemSearch.c Sources/Platform/SystemTextCheck.c Sources/Platform/SystemTextMenu.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
+		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemColorSampler.c Sources/Platform/SystemDrag.c Sources/Platform/SystemFilePanel.c Sources/Platform/SystemMotion.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPanel.c Sources/Platform/SystemPopup.c Sources/Platform/SystemSheet.c Sources/Platform/SystemSpelling.c Sources/Platform/SystemSearch.c Sources/Platform/SystemTextCheck.c Sources/Platform/SystemTextMenu.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
-		target_sources(cview PRIVATE Sources/Platform/SystemClipboard_windows.c Sources/Platform/SystemDate_windows.c Sources/Platform/SystemSpelling_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
+		target_sources(cview PRIVATE Sources/Platform/SystemAlert_windows.c Sources/Platform/SystemClipboard_windows.c Sources/Platform/SystemDate_windows.c Sources/Platform/SystemSpelling_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
 		target_link_libraries(cview PRIVATE advapi32 ole32) # 读取主题色，检查拼写
 	else()
 		# 查找系统字体。Debian、Ubuntu：apt install libfontconfig-dev
 		find_package(Fontconfig REQUIRED)
-		target_sources(cview PRIVATE Sources/Platform/SystemDate_linux.c Sources/Platform/SystemSpelling_linux.c Sources/Platform/SystemText_linux.c Sources/Platform/SystemMenu.c)
+		target_sources(cview PRIVATE Sources/Platform/SystemAlert.c Sources/Platform/SystemDate_linux.c Sources/Platform/SystemSpelling_linux.c Sources/Platform/SystemText_linux.c Sources/Platform/SystemMenu.c)
 		target_link_libraries(cview PRIVATE Fontconfig::Fontconfig m)
 	endif()
 endif()

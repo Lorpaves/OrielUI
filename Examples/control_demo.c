@@ -1325,6 +1325,119 @@ static void create_rich_texts(View *panel) {
 	text_layout_manager_set_delegate(text_view_get_layout_manager(code), &delegate);
 }
 
+// MARK: ---对话框---
+typedef enum DialogKind { DIALOG_MESSAGE, DIALOG_SAVE_CHANGES, DIALOG_REMOVE, DIALOG_FREE, DIALOG_DRAWN, DIALOG_SHEET, DIALOG_OPEN, DIALOG_OPEN_FOLDER, DIALOG_SAVE } DialogKind;
+
+static void SDLCALL note_alert(Alert *alert, int button, void *context) {
+	(void)context;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, button == ALERT_CLOSED ? "没有选择就关闭了" : "点了第 %d 个按钮%s", button + 1, alert_is_suppressed(alert) ? "，以后不再询问" : "");
+	update_info();
+}
+
+static void SDLCALL note_files(FilePanel *panel, const char *const *paths, int count, void *context) {
+	(void)context;
+	const char *name = count > 0 ? SDL_strrchr(paths[0], '/') : NULL;
+	if (count < 0) SDL_snprintf(demo.info_text, sizeof demo.info_text, "打不开：%s", SDL_GetError());
+	else if (!count) SDL_snprintf(demo.info_text, sizeof demo.info_text, "取消了");
+	else SDL_snprintf(demo.info_text, sizeof demo.info_text, "%s %s%s", panel->type == FILE_PANEL_SAVE ? "保存到" : "选择了", name ? name + 1 : paths[0], count > 1 ? " 等" : "");
+	update_info();
+}
+
+static void SDLCALL end_form(Button *button, void *context) {
+	window_end_sheet(window_find(view_get_window(button_as_view(button))), (int)(intptr_t)context);
+}
+
+static void SDLCALL note_form(Window *sheet, int response, void *context) {
+	(void)sheet;
+	const TextField *name = context; // 还没有销毁
+	if (response == WINDOW_RESPONSE_OK) SDL_snprintf(demo.info_text, sizeof demo.info_text, "新建了“%s”", name->text);
+	else SDL_snprintf(demo.info_text, sizeof demo.info_text, "没有新建");
+	update_info();
+}
+
+// 里面是自己的控件。
+static void show_form(Window *window) {
+	Window *sheet = window_create(NULL, 300, 150, WINDOW_STYLE_TITLED);
+	if (!sheet) return;
+	View *content = window_get_content_view(sheet);
+	content->padding = (EdgeInset){20, 20, 20, 20};
+	content->spacing = 12;
+	add_text(content, "新建日程", 13, FONT_WEIGHT_BOLD, COLOR_LABEL);
+	TextField *name = text_field_create("周会");
+	View *row = view_create(), *space = view_create();
+	DatePicker *date = date_picker_create(DATE_PICKER_YEAR_MONTH_DAY | DATE_PICKER_HOUR_MINUTE);
+	text_field_as_view(name)->sizing_rule_horizontal = SIZING_RULE_GROW;
+	view_add_subview(content, text_field_as_view(name));
+	view_add_subview(content, date_picker_as_view(date));
+	view_add_subview(content, row);
+	row->axis = AXIS_HORIZONTAL;
+	row->spacing = 8;
+	row->sizing_rule_horizontal = space->sizing_rule_horizontal = SIZING_RULE_GROW;
+	view_add_subview(row, space);
+	Button *cancel = add_button(row, "取消", -1, IMAGE_POSITION_LEADING), *create = add_button(row, "新建", -1, IMAGE_POSITION_LEADING);
+	button_set_shortcut(cancel, SDLK_ESCAPE);
+	button_set_shortcut(create, SDLK_RETURN);
+	button_set_action(cancel, end_form, (void *)(intptr_t)WINDOW_RESPONSE_CANCEL, NULL);
+	button_set_action(create, end_form, (void *)(intptr_t)WINDOW_RESPONSE_OK, NULL);
+	view_layout(content);
+	window_set_content_size(sheet, 300, row->y + row->height + 20);
+	if (!window_begin_sheet(window, sheet, note_form, name, NULL)) window_close(sheet);
+	view_release(space);
+	view_release(row);
+	view_release(date_picker_as_view(date));
+	view_release(text_field_as_view(name));
+}
+
+static void show_files(Window *window, DialogKind kind) {
+	FilePanel *panel = file_panel_create(kind == DIALOG_SAVE ? FILE_PANEL_SAVE : FILE_PANEL_OPEN);
+	if (!panel) return;
+	panel->allows_multiple_selection = kind == DIALOG_OPEN;
+	panel->can_choose_directories = kind == DIALOG_OPEN_FOLDER;
+	panel->can_choose_files = kind != DIALOG_OPEN_FOLDER;
+	if (kind != DIALOG_OPEN_FOLDER) {
+		file_panel_add_type(panel, "PNG", "png");
+		file_panel_add_type(panel, "JPEG", "jpg;jpeg");
+	}
+	if (kind == DIALOG_OPEN) file_panel_set_message(panel, "可以选择几张图片");
+	if (kind == DIALOG_SAVE) file_panel_set_file_name(panel, "未命名.png"); // 只选择位置，不会写入文件
+	file_panel_show(panel, window, note_files, NULL, NULL);
+	file_panel_release(panel);
+}
+
+static void show_alert(Window *window, DialogKind kind) {
+	static const struct { const char *title, *message, *buttons[3]; AlertButtonRole roles[3]; } alerts[] = {
+		[DIALOG_MESSAGE] = {"已经是最新版本", "现在使用的是 1.0。", {NULL}, {0}},
+		[DIALOG_SAVE_CHANGES] = {"要保存对“未命名”所做的更改吗？", "如果不保存，更改将会丢失。", {"保存", "不保存", "取消"}, {ALERT_BUTTON_NORMAL, ALERT_BUTTON_DESTRUCTIVE, ALERT_BUTTON_CANCEL}},
+		[DIALOG_REMOVE] = {"确定要删除“会议记录”吗？", "此操作无法撤销。", {"删除", "取消", NULL}, {ALERT_BUTTON_DESTRUCTIVE, ALERT_BUTTON_CANCEL}}
+	};
+	const int index = kind > DIALOG_REMOVE ? DIALOG_SAVE_CHANGES : kind;
+	Alert *alert = alert_create(alerts[index].title, alerts[index].message);
+	if (!alert) return;
+	for (int i = 0; i < 3; i++) if (alerts[index].buttons[i]) alert_add_button(alert, alerts[index].buttons[i], alerts[index].roles[i]);
+	if (kind == DIALOG_REMOVE) alert_set_style(alert, ALERT_STYLE_CRITICAL), alert_set_shows_suppression(alert, NULL);
+	SDL_SetHint("CVIEW_SYSTEM_ALERT", kind == DIALOG_DRAWN ? "0" : "1");
+	alert_show(alert, kind == DIALOG_FREE ? NULL : window, note_alert, NULL, NULL);
+	alert_release(alert);
+}
+
+static void SDLCALL show_dialog(Button *button, void *context) {
+	const DialogKind kind = (DialogKind)(intptr_t)context;
+	Window *window = window_find(view_get_window(button_as_view(button)));
+	if (kind == DIALOG_SHEET) show_form(window);
+	else if (kind > DIALOG_SHEET) show_files(window, kind);
+	else show_alert(window, kind);
+}
+
+static void create_dialogs(View *panel) {
+	static char *const titles[] = {"只有一个按钮", "询问是否保存", "确认删除", "单独的窗口", "Linux 上的样子", "表单", "打开图片…", "选择文件夹…", "保存为…"};
+	panel->spacing = 10;
+	View *row = NULL;
+	for (int i = 0; i < (int)SDL_arraysize(titles); i++) {
+		if (i % 3 == 0) row = add_stack(panel, AXIS_HORIZONTAL, 8);
+		button_set_action(add_button(row, titles[i], -1, IMAGE_POSITION_LEADING), show_dialog, (void *)(intptr_t)i, NULL);
+	}
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -1359,6 +1472,8 @@ static const ControlPage pages[] = {
 		"应看到：箭头变成向下，下面的内容让开。点标题没有反应，与系统相同。“带动画”展开时平滑地让开，内容淡入。", create_disclosures, true},
 	{"box", "分组框", "操作：看第一个有标题的、第二个没有标题的，以及最下面一行。",
 		"应看到：标题在框的上面，字小一些。第二个框里每项之间有横线，最下面一行之间是竖线。", create_boxes, false},
+	{"dialog", "对话框和文件", "操作：依次点每个按钮，再选其中一项，也按回车和 Esc。打开“表单”后，点后面的窗口，改名字和日期，再点“新建”。打开和保存文件时，选一个文件，再取消一次。",
+		"应看到：对话框从窗口的上方出现，后面的窗口变暗，不能点。回车等于默认按钮，Esc 等于“取消”，“删除”要用鼠标点。下面显示点了哪一个，或者选择的文件名。“保存为”只选择位置，不会写入文件。", create_dialogs, false},
 	{"popover", "弹出框", "操作：点前四个按钮，再点旁边空白处或按 Esc 关闭。打开“里面有输入框”，直接打字，试试中文输入法。把窗口移到屏幕边缘再打开。打开“慢放”，在动画途中关闭和再次打开。",
 		"应看到：箭头指着按钮，打开时从箭头的尖端放大，关闭时缩回去，可以超出窗口。输入框自动开始输入。放不下时换到另一边。动画途中可以随时关闭或者再打开，从现在的大小继续。“由应用关闭”点外面不会关闭。系统设置中打开“减弱动态效果”后不再放大和缩小，只有淡入淡出。", create_popovers, true},
 	{"date", "日期选择", "操作：点年、月、日，输入数字，按上下左右键，点步进器。点第二个的日期弹出月历。",

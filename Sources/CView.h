@@ -18,6 +18,7 @@
 #include "View/ImageDraw.h"
 
 // 控件
+#include "Controls/Alert.h"
 #include "Controls/AttributedLabel.h"
 #include "Controls/Box.h"
 #include "Controls/Button.h"
@@ -35,6 +36,7 @@
 #include "Controls/ComboBox.h"
 #include "Controls/DatePicker.h"
 #include "Controls/Disclosure.h"
+#include "Controls/FilePanel.h"
 #include "Controls/FindBar.h"
 #include "Controls/GlassEffectView.h"
 #include "Controls/GridView.h"

@@ -1,6 +1,7 @@
 #include "Window.h"
 #include "Platform/SystemPanel.h"
 #include "Platform/SystemPopup.h"
+#include "Platform/SystemSheet.h"
 #include "ViewInternal.h"
 #include <stdlib.h>
 
@@ -187,8 +188,86 @@ void window_resign_popup_key(Window *popup) {
 	system_popup_make_key(popup->parent->handle); // 否则 SDL 隐藏它时又会让它回到最前面
 }
 
+// MARK: ---表单---
+typedef struct WindowSheet {
+	Window *window;
+	void (SDLCALL *completion)(Window *sheet, int response, void *context);
+	void *context;
+	void (SDLCALL *destroy_context)(void *context);
+} WindowSheet;
+
+Window *window_get_attached_sheet(const Window *window) {
+	return window ? window->attached_sheet : NULL;
+}
+
+Window *window_get_sheet_parent(const Window *sheet) {
+	return sheet && sheet->sheet ? sheet->sheet->window : NULL;
+}
+
+static void center_over(Window *window, const Window *parent) {
+	int x, y, width, height, parent_width, parent_height;
+	if (!SDL_GetWindowPosition(parent->handle, &x, &y) || !SDL_GetWindowSize(parent->handle, &parent_width, &parent_height) || !SDL_GetWindowSize(window->handle, &width, &height)) return;
+	SDL_SetWindowPosition(window->handle, x + (parent_width - width) / 2, y + (parent_height - height) / 2);
+}
+
+// 先准备好内容，出现时就是完整的。
+static void prepare(Window *window) {
+	view_fit_window(window->content_view, window->handle);
+	view_layout_if_needed(window->content_view);
+	if (!window->parent && !view_get_first_responder(window->content_view)) view_focus_next(window->content_view, false); // 与 NSWindow 相同，可以直接打字
+}
+
+bool window_begin_sheet(Window *window, Window *sheet, void (SDLCALL *completion)(Window *sheet, int response, void *context), void *context, void (SDLCALL *destroy_context)(void *context)) {
+	if (!window || !sheet || window == sheet || window->closed || sheet->closed || sheet->sheet || window->attached_sheet || window_is_visible(sheet)) return SDL_SetError("Can't attach the sheet");
+	WindowSheet *state = calloc(1, sizeof *state);
+	if (!state) return SDL_OutOfMemory();
+	*state = (WindowSheet){window, completion, context, destroy_context};
+	sheet->sheet = state;
+	window->attached_sheet = sheet;
+	prepare(sheet);
+	view_handle_event(window->content_view, &(SDL_Event){.window = {.type = SDL_EVENT_WINDOW_MOUSE_LEAVE, .windowID = SDL_GetWindowID(window->handle)}}); // 取消悬停
+	view_set_needs_display(window->content_view);
+	window_display(sheet);
+	if (!system_sheet_begin(window->handle, sheet->handle)) {
+		center_over(sheet, window);
+		if (SDL_SetWindowParent(sheet->handle, window->handle)) SDL_SetWindowModal(sheet->handle, true);
+		SDL_ShowWindow(sheet->handle);
+		SDL_RaiseWindow(sheet->handle);
+	}
+	window_display(sheet);
+	return true;
+}
+
+void window_end_sheet(Window *sheet, int response) {
+	WindowSheet *state = sheet ? sheet->sheet : NULL;
+	if (!state) return;
+	if (sheet->attached_sheet) window_end_sheet(sheet->attached_sheet, WINDOW_RESPONSE_STOP);
+	Window *window = state->window;
+	sheet->sheet = NULL;
+	window->attached_sheet = NULL;
+	if (!system_sheet_end(sheet->handle)) {
+		SDL_SetWindowModal(sheet->handle, false);
+		SDL_HideWindow(sheet->handle);
+		SDL_SetWindowParent(sheet->handle, NULL); // 否则 window 销毁时会一起销毁
+		if (!window->closing && window_is_visible(window)) SDL_RaiseWindow(window->handle);
+	}
+	view_set_needs_display(window->content_view);
+	if (state->completion) state->completion(sheet, response, state->context);
+	if (state->destroy_context) state->destroy_context(state->context);
+	free(state);
+	window_close(sheet);
+}
+
 void window_close(Window *window) {
 	if (!window || window->closing || window->closed) return;
+	if (window->sheet) { // 之后会再次调用
+		window_end_sheet(window, WINDOW_RESPONSE_STOP);
+		return;
+	}
+	window->closing = true;
+	window_end_sheet(window->attached_sheet, WINDOW_RESPONSE_STOP);
+	system_sheet_cancel(window->handle);
+	window->closing = false;
 	window->closing = true;
 	if (window->delegate.will_close) window->delegate.will_close(window);
 	window->closing = false;
@@ -234,10 +313,7 @@ static void show(Window *window, bool activates) {
 		else if (!window->parent) system_panel_order_front(window->handle);
 		return;
 	}
-	// 先准备好内容，出现时就是完整的。
-	view_fit_window(window->content_view, window->handle);
-	view_layout_if_needed(window->content_view);
-	if (!window->parent && !view_get_first_responder(window->content_view)) view_focus_next(window->content_view, false); // 与 NSWindow 相同，可以直接打字
+	prepare(window);
 	SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, activates ? "1" : "0");
 	SDL_ShowWindow(window->handle);
 	SDL_ResetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN);
@@ -371,6 +447,27 @@ static void notify(Window *window, Uint32 type) {
 	if (method) method(window);
 }
 
+// 有表单时不响应点击和按键，点击时提醒用户先处理表单。
+static bool blocks_input(const Window *window, const SDL_Event *event) {
+	switch (event->type) {
+		case SDL_EVENT_KEY_DOWN:
+		case SDL_EVENT_KEY_UP:
+		case SDL_EVENT_TEXT_INPUT:
+		case SDL_EVENT_TEXT_EDITING:
+		case SDL_EVENT_MOUSE_MOTION:
+		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+		case SDL_EVENT_MOUSE_BUTTON_UP:
+		case SDL_EVENT_FINGER_DOWN:
+		case SDL_EVENT_FINGER_MOTION:
+		case SDL_EVENT_FINGER_UP:
+		case SDL_EVENT_WINDOW_CLOSE_REQUESTED: break;
+		default: return false;
+	}
+	if (!window->attached_sheet) return system_sheet_is_attached(window->handle);
+	if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_FINGER_DOWN) SDL_RaiseWindow(window->attached_sheet->handle);
+	return true;
+}
+
 void window_send_event(Window *window, const SDL_Event *event) {
 	if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED || event->type == SDL_EVENT_WINDOW_FOCUS_LOST) { // 小窗口与所属的窗口一起激活，见 view_window_is_active
 		for (Window *other = windows; other; other = other->next) {
@@ -379,7 +476,7 @@ void window_send_event(Window *window, const SDL_Event *event) {
 	}
 	if (window->closed) return;
 	if (window->delegate.handle_event && window->delegate.handle_event(window, event)) return;
-	if (window->closed) return;
+	if (window->closed || blocks_input(window, event)) return;
 	if (event->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
 		bool refuses = window->delegate.should_close && !window->delegate.should_close(window);
 		if (!refuses) window_close(window);

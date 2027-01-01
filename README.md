@@ -121,6 +121,8 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `TabView` | 标签页，用法与 `NSTabView` 相同，标签的文字为 `Label`，选中的下面是液态玻璃 |
 | `Disclosure` | 折叠，点箭头展开或收起下面的内容，标题为 `Label` |
 | `Box` | 分组框和分隔线，用法与 `NSBox` 相同，标题为 `Label` |
+| `Alert` | 提示框，用法与 `NSAlert` 相同，macOS 和 Windows 使用系统的，Linux 上自己画。里面需要自己的控件时，用 `window_begin_sheet` 把窗口作为表单显示 |
+| `FilePanel` | 打开和保存文件，用法与 `NSOpenPanel` 和 `NSSavePanel` 相同，三个平台都使用系统的窗口 |
 | `Popover` | 弹出框，用法与 `NSPopover` 相同，箭头指着锚点，里面可以有输入框，可以超出窗口 |
 | `DatePicker` | 日期和时间的输入，用法与 `NSDatePicker` 相同，其中有 `Stepper`，可以用 `Popover` 弹出 `CalendarView` |
 | `CalendarView` | 月历，可以选择一天或者一段日期，与 `NSDatePicker` 的月历样式相同，日期为 `Label` |
@@ -241,6 +243,9 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemPanel` | 显示窗口但不激活，工具面板，应用是否激活，点击时只有输入框接收键盘 | `.m` | `.c`，Wayland 由系统决定顺序，点击总是接收键盘 | `.c`，点击总是接收键盘 |
 | `SystemTextMenu` | 系统为文字准备的整份右键菜单，包括查询、翻译、共享、字体、替换、转换和语音 | `.m` | 没有，由 `Controls/TextEditing` 列出 | 没有，由 `Controls/TextEditing` 列出 |
 | `SystemSearch` | 在浏览器中搜索选中的文字 | `.m`，系统设置的搜索引擎 | `.c`，必应 | `.c`，必应 |
+| `SystemAlert` | 系统的提示框 | `.m` | `.c`，没有，由 `Controls/Alert` 自己画 | `_windows.c`，任务对话框 |
+| `SystemFilePanel` | 系统的打开和保存文件的窗口 | `.m` | `.c`，由 SDL 打开 | `.c`，由 SDL 打开 |
+| `SystemSheet` | 附在窗口上的表单 | `.m` | `.c`，没有，由 `Window` 显示为居中的模态窗口 | `.c`，与 Linux 相同 |
 | `SystemPopup` | 小窗口的圆角和阴影，以及带箭头的形状 | `.m` | `.c`，只有直角 | `.c`，需要 Windows 11，没有箭头 |
 | `SystemApplication` | 点击程序坞中的图标，提示音 | `.m` | 没有 | 没有 |
 | `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |

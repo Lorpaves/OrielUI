@@ -57,6 +57,8 @@ struct Window {
 	bool waits;        // 应用没有激活，暂时隐藏，回来时再显示
 	GestureRecognizer *blank_click; // content_view 上的手势，见 window_set_ends_editing_on_click
 	Window *parent;    // 依附于哪个窗口，只有 window_create_popup 创建的才有
+	struct WindowSheet *sheet; // 作为表单显示时才有，见 window_begin_sheet
+	Window *attached_sheet;    // 附在上面的表单
 	struct Window *next;
 };
 
@@ -96,6 +98,31 @@ void window_set_content_min_size(Window *window, float width, float height);
 void window_set_content_max_size(Window *window, float width, float height);
 void window_center(Window *window); // 与 center 相同，上方留出的空白比下方小。Wayland 由系统决定位置
 void window_display(Window *window); // 立即布局和绘制，不等下一次刷新
+
+// MARK: ---表单---
+// 与 NSModalResponse 相同，也可以使用自己的数值。
+enum {
+	WINDOW_RESPONSE_CANCEL = 0,
+	WINDOW_RESPONSE_OK = 1,
+	WINDOW_RESPONSE_STOP = -1000 // 表单或者它下面的窗口被关闭
+};
+
+// 把 sheet 作为表单附在 window 上，与 beginSheet:completionHandler: 相同，用于里面有自己的控件的对话框。关闭之前 window 不响应点击和按键，
+// 其他窗口照常使用。只有提示和几个按钮时用 Alert，选择文件用 FilePanel。
+//
+//	static void SDLCALL save(Button *button, void *sheet) { window_end_sheet(sheet, WINDOW_RESPONSE_OK); }
+//
+//	Window *sheet = window_create(NULL, 320, 200, WINDOW_STYLE_TITLED); // 还没有显示过
+//	...
+//	window_begin_sheet(window, sheet, add_event, NULL, NULL);
+//
+// macOS 上从窗口的上方出现，没有标题栏，动画由系统播放，结束之后才返回。其他系统为居中的模态窗口。
+// 结束之后调用一次 completion，再像 window_close 一样关闭 sheet，所以里面可以读取输入的内容。之后调用 destroy_context。
+// 已经有表单时，用 window_get_attached_sheet 找到它，附在它的上面。失败时返回 false，不调用 completion，sheet 仍由调用者持有。
+bool window_begin_sheet(Window *window, Window *sheet, void (SDLCALL *completion)(Window *sheet, int response, void *context), void *context, void (SDLCALL *destroy_context)(void *context));
+void window_end_sheet(Window *sheet, int response); // 不是表单时没有作用
+Window *window_get_attached_sheet(const Window *window);
+Window *window_get_sheet_parent(const Window *sheet);
 
 // SDL 的窗口对应的 Window，不是 window_create 创建的返回 NULL。由视图查找：window_find(view_get_window(view))
 Window *window_find(SDL_Window *window);
