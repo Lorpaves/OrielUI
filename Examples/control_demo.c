@@ -1438,6 +1438,72 @@ static void create_dialogs(View *panel) {
 	}
 }
 
+// MARK: ---工具栏---
+static void SDLCALL note_tool(Button *button, void *context) {
+	(void)context;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "点了工具栏的“%s”", button_get_title(button));
+	update_info();
+}
+
+static void SDLCALL note_tool_search(SearchField *search) {
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "在工具栏中搜索“%s”", search->field.text);
+	update_info();
+}
+
+static ToolbarItem *add_tool(Toolbar *toolbar, const char *label, IconName name) {
+	View *icon = create_icon(name);
+	ToolbarItem *item = toolbar_add_button(toolbar, label, icon, note_tool, NULL, NULL);
+	view_release(icon);
+	return item;
+}
+
+static void SDLCALL open_toolbar_window(Button *button, void *context) {
+	(void)button;
+	Window *window = window_create("会议记录", 760, 420, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
+	Toolbar *toolbar = window ? toolbar_create() : NULL;
+	if (!toolbar) return;
+	window_set_content_min_size(window, 320, 200);
+	add_tool(toolbar, "返回", ICON_LEFT)->is_navigational = true;
+	add_tool(toolbar, "前进", ICON_RIGHT)->is_navigational = true;
+	if (context) toolbar_set_subtitle(toolbar, "12 个项目");
+	SegmentedControl *views = segmented_control_create(SEGMENT_SWITCH_TRACKING_SELECT_ONE);
+	View *const icons[] = {create_icon(ICON_LIST), create_icon(ICON_GRID)};
+	for (int i = 0; i < 2; i++) {
+		segmented_control_add_segment(views, NULL, icons[i]);
+		view_release(icons[i]);
+	}
+	segmented_control_set_control_size(views, CONTROL_SIZE_EXTRA_LARGE);
+	segmented_control_set_selected(views, 0, true);
+	toolbar_add_view(toolbar, "显示方式", segmented_control_as_view(views));
+	view_release(segmented_control_as_view(views));
+	toolbar_add_button(toolbar, "编辑", NULL, note_tool, NULL, NULL);
+	toolbar_add_space(toolbar);
+	add_tool(toolbar, "共享", ICON_SHARE);
+	add_tool(toolbar, "新建", ICON_PLUS);
+	add_tool(toolbar, "删除", ICON_TRASH);
+	SearchField *search = search_field_create();
+	text_field_set_placeholder(&search->field, "搜索");
+	search->on_search = note_tool_search;
+	toolbar_add_search_field(toolbar, "搜索", search);
+	view_release(search_field_as_view(search));
+	View *content = window_get_content_view(window);
+	content->axis = AXIS_VERTICAL;
+	view_add_subview(content, toolbar_as_view(toolbar));
+	view_release(toolbar_as_view(toolbar));
+	TextView *text = text_view_create("拖动上面的空白处移动窗口，双击缩放，再把窗口拖窄。");
+	view_set_sizing_rules(text_view_as_view(text), SIZING_RULE_GROW, SIZING_RULE_GROW);
+	view_add_subview(content, text_view_as_view(text));
+	view_release(text_view_as_view(text));
+	window_make_key_and_order_front(window);
+}
+
+static void create_toolbars(View *panel) {
+	panel->spacing = 10;
+	View *row = add_stack(panel, AXIS_HORIZONTAL, 8);
+	button_set_action(add_button(row, "打开带工具栏的窗口", -1, IMAGE_POSITION_LEADING), open_toolbar_window, NULL, NULL);
+	button_set_action(add_button(row, "有副标题", -1, IMAGE_POSITION_LEADING), open_toolbar_window, panel, NULL);
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -1474,6 +1540,8 @@ static const ControlPage pages[] = {
 		"应看到：标题在框的上面，字小一些。第二个框里每项之间有横线，最下面一行之间是竖线。", create_boxes, false},
 	{"dialog", "对话框和文件", "操作：依次点每个按钮，再选其中一项，也按回车和 Esc。打开“表单”后，点后面的窗口，改名字和日期，再点“新建”。打开和保存文件时，选一个文件，再取消一次。",
 		"应看到：对话框从窗口的上方出现，后面的窗口变暗，不能点。回车等于默认按钮，Esc 等于“取消”，“删除”要用鼠标点。下面显示点了哪一个，或者选择的文件名。“保存为”只选择位置，不会写入文件。", create_dialogs, false},
+	{"toolbar", "窗口工具栏", "操作：打开窗口，点每个按钮，在搜索框里打字。拖动空白处和标题，再双击。把窗口慢慢拖窄，点右边的“»”，选“搜索”。切换到别的应用，再进入全屏。",
+		"应看到：工具栏与标题栏合为一体，左边让出三个按钮。相邻的图标在同一块玻璃上。拖动空白处时窗口跟着移动，拖动按钮不会。变窄时搜索框先变短，再从后面开始收进“»”，在那里选“搜索”后展开。没有激活时标题变淡。", create_toolbars, false},
 	{"popover", "弹出框", "操作：点前四个按钮，再点旁边空白处或按 Esc 关闭。打开“里面有输入框”，直接打字，试试中文输入法。把窗口移到屏幕边缘再打开。打开“慢放”，在动画途中关闭和再次打开。",
 		"应看到：箭头指着按钮，打开时从箭头的尖端放大，关闭时缩回去，可以超出窗口。输入框自动开始输入。放不下时换到另一边。动画途中可以随时关闭或者再打开，从现在的大小继续。“由应用关闭”点外面不会关闭。系统设置中打开“减弱动态效果”后不再放大和缩小，只有淡入淡出。", create_popovers, true},
 	{"date", "日期选择", "操作：点年、月、日，输入数字，按上下左右键，点步进器。点第二个的日期弹出月历。",

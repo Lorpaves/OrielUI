@@ -133,6 +133,7 @@ add_library(
 	Sources/Controls/TextSpelling.c
 	Sources/Controls/TextSubstitution.c
 	Sources/Controls/TextView.c
+	Sources/Controls/Toolbar.c
 )
 target_include_directories(cview PUBLIC Sources)
 target_link_libraries(cview PUBLIC SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
@@ -147,7 +148,7 @@ if(APPLE)
 	enable_language(OBJC)
 	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemAlert.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
 		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemClipboard.m Sources/Platform/SystemColorSampler.m Sources/Platform/SystemDrag.m Sources/Platform/SystemFilePanel.m Sources/Platform/SystemMenu.m
-		Sources/Platform/SystemMotion.m Sources/Platform/SystemMouse.m Sources/Platform/SystemPanel.m Sources/Platform/SystemPopup.m Sources/Platform/SystemSheet.m Sources/Platform/SystemSpelling.m Sources/Platform/SystemSearch.m Sources/Platform/SystemTextCheck.m Sources/Platform/SystemTextMenu.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
+		Sources/Platform/SystemMotion.m Sources/Platform/SystemMouse.m Sources/Platform/SystemPanel.m Sources/Platform/SystemPopup.m Sources/Platform/SystemSheet.m Sources/Platform/SystemSpelling.m Sources/Platform/SystemSearch.m Sources/Platform/SystemTextCheck.m Sources/Platform/SystemTextMenu.m Sources/Platform/SystemToolbar.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
 	target_sources(cview PRIVATE ${objc_sources})
 	set_source_files_properties(${objc_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 	target_link_libraries(cview PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Carbon" "-framework UniformTypeIdentifiers")
@@ -168,7 +169,7 @@ if(APPLE)
 else()
 	target_sources(cview PRIVATE
 		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemApplication.c Sources/Platform/SystemFocus.c
-		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemColorSampler.c Sources/Platform/SystemDrag.c Sources/Platform/SystemFilePanel.c Sources/Platform/SystemMotion.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPanel.c Sources/Platform/SystemPopup.c Sources/Platform/SystemSheet.c Sources/Platform/SystemSpelling.c Sources/Platform/SystemSearch.c Sources/Platform/SystemTextCheck.c Sources/Platform/SystemTextMenu.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
+		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemColorSampler.c Sources/Platform/SystemDrag.c Sources/Platform/SystemFilePanel.c Sources/Platform/SystemMotion.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPanel.c Sources/Platform/SystemPopup.c Sources/Platform/SystemSheet.c Sources/Platform/SystemSpelling.c Sources/Platform/SystemSearch.c Sources/Platform/SystemTextCheck.c Sources/Platform/SystemTextMenu.c Sources/Platform/SystemToolbar.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
 		target_sources(cview PRIVATE Sources/Platform/SystemAlert_windows.c Sources/Platform/SystemClipboard_windows.c Sources/Platform/SystemDate_windows.c Sources/Platform/SystemSpelling_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
 		target_link_libraries(cview PRIVATE advapi32 ole32) # 读取主题色，检查拼写

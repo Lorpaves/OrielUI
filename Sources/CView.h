@@ -61,6 +61,7 @@
 #include "Controls/TableView.h"
 #include "Controls/TextField.h"
 #include "Controls/TextView.h"
+#include "Controls/Toolbar.h"
 
 // 文字
 #include "Text/AttributedText.h"

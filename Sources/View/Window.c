@@ -385,6 +385,7 @@ bool window_is_key(const Window *window) {
 // MARK: ---属性---
 void window_set_title(Window *window, const char *title) {
 	SDL_SetWindowTitle(window->handle, title);
+	view_set_needs_layout(window->content_view); // 工具栏中显示同样的标题
 }
 
 static void SDLCALL end_editing(GestureRecognizer *tap) {

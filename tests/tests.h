@@ -58,6 +58,7 @@
 #include "test_clock_view.h"
 #include "test_color_pages.h"
 #include "test_dialogs.h"
+#include "test_toolbar.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -397,6 +398,8 @@ void test(){
 	test_color_picker_modes();
 	test_dialogs();
 	test_file_panel();
+	test_toolbar();
+	test_toolbar_window();
 	test_text_view_styles();
 	test_text_view_lists();
 	test_text_view_multiple();
