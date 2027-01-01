@@ -1,13 +1,11 @@
 #include "TextField.h"
 #include "ControlText.h"
-#include "Menu.h"
-#include "Text/LineBreak.h"
+#include "TextEditing.h"
 #include "Graphics/Renderer.h"
 #include "Platform/SystemFocus.h"
-#include "Platform/SystemText.h"
-#include "Foundation/utils.h"
 #include "View/Cursor.h"
 #include <float.h>
+#include <stdlib.h>
 
 // 以下从 macOS 27 的 NSTextField 和 NSSecureTextField 的图层和字体中读取。
 typedef struct Metrics {
@@ -23,26 +21,10 @@ static const Metrics metrics[CONTROL_SIZE_COUNT] = {
 #define PADDING_X 6.0f
 #define PADDING_Y 4.0f
 
-// 以下由实测得到。
-#define CARET_WIDTH 2.0f
-#define BLINK_PERIOD 1000 // 毫秒：显示 463，淡出 150，隐藏 200，淡入 150
-#define BLINK_HIDE 463
-#define BLINK_FADE 150
-#define BLINK_SHOW 813
-
 #define MIN_WIDTH 40.0f       // 以下按观感选取
 #define DEFAULT_WIDTH 160.0f
 #define DISABLED_OPACITY 0.3f
 #define SCROLL_INTERVAL SDL_MS_TO_NS(30) // 拖到边缘之外时，每隔多久移动一个字
-
-// 编辑用的快捷键在 macOS 上是 Command，按词移动是 Option，其他平台都是 Ctrl。
-#ifdef SDL_PLATFORM_APPLE
-#define COMMAND_MOD SDL_KMOD_GUI
-#define WORD_MOD SDL_KMOD_ALT
-#else
-#define COMMAND_MOD SDL_KMOD_CTRL
-#define WORD_MOD SDL_KMOD_CTRL
-#endif
 
 // MARK: ---History---
 enum { HISTORY_LIMIT = 100 };
@@ -212,50 +194,8 @@ static float SDLCALL get_min_width(View *view) {
 }
 
 // MARK: ---Word---
-typedef struct WordSearch {
-	size_t offset;
-	bool backward, found;
-	size_t start, end; // 词的范围
-} WordSearch;
-
-// 向后查找时取第一个在 offset 之后结束的词，向前查找时取最后一个在 offset 之前开始的词。
-static void match_word(void *context, size_t start, size_t end) {
-	WordSearch *search = context;
-	bool matches = search->backward ? start < search->offset : end > search->offset && !search->found;
-	if (!matches) return;
-	search->found = true;
-	search->start = start;
-	search->end = end;
-}
-
-static bool is_word_letter(Uint32 cp) {
-	if (cp < 0x80) return SDL_isalnum((int)cp) || cp == '_';
-	return cp >= 0xC0 && !is_cjk(cp) && !(cp >= 0x2000 && cp <= 0x2BFF); // 其他语言的字母，不包括标点和符号
-}
-
-static WordSearch find_word(const TextField *field, size_t offset, bool backward) {
-	WordSearch search = {.offset = offset, .backward = backward};
-	if (system_text_find_words(field->text, field->length, TEXT_BOUNDARY_WORD, match_word, &search)) return search;
-	// 没有系统词典时，连续的字母和数字为一个词，每个汉字单独为一个词。
-	const char *text = field->text, *p = text;
-	size_t start = 0, left = field->length;
-	bool in_word = false;
-	while (left) {
-		size_t at = (size_t)(p - text);
-		Uint32 cp = SDL_StepUTF8(&p, &left);
-		bool letter = is_word_letter(cp);
-		// it's、3.14 中间的符号属于这个词。
-		if (in_word && (cp == '\'' || cp == '.') && left) {
-			const char *next = p;
-			letter = is_word_letter(SDL_StepUTF8(&next, NULL));
-		}
-		if (in_word && !letter) match_word(&search, start, at);
-		if (letter && !in_word) start = at;
-		in_word = letter;
-		if (is_cjk(cp) && line_break_get_class(cp) == BREAK_IDEOGRAPH) match_word(&search, at, (size_t)(p - text));
-	}
-	if (in_word) match_word(&search, start, field->length);
-	return search;
+static TextWord find_word(const TextField *field, size_t offset, bool backward) {
+	return text_find_word(field->text, field->length, offset, backward);
 }
 
 static size_t step_character(TextField *field, size_t offset, bool backward) {
@@ -266,7 +206,7 @@ static size_t step_character(TextField *field, size_t offset, bool backward) {
 // 按词移动：向右停在词尾，向左停在词首。看不见内容时每次移动一个字，与 NSSecureTextField 相同。
 static size_t step_word(TextField *field, size_t offset, bool backward) {
 	if (hides_text(field)) return step_character(field, offset, backward);
-	WordSearch word = find_word(field, offset, backward);
+	TextWord word = find_word(field, offset, backward);
 	if (word.found) return backward ? word.start : word.end;
 	return backward ? 0 : field->length;
 }
@@ -278,7 +218,7 @@ static void find_word_at(TextField *field, size_t offset, size_t *start, size_t 
 		*end = field->length;
 		return;
 	}
-	WordSearch word = find_word(field, offset, false);
+	TextWord word = find_word(field, offset, false);
 	*start = offset;
 	*end = step_character(field, offset, false);
 	if (word.found && word.start <= offset) {
@@ -425,15 +365,8 @@ static bool restore(TextField *field, bool redo) {
 }
 
 static bool copy_selection(const TextField *field) {
-	if (!has_selection(field)) return false;
-	size_t start = get_start(field), length = get_end(field) - start;
-	char *text = SDL_malloc(length + 1);
-	if (!text) return false;
-	SDL_memcpy(text, field->text + start, length);
-	text[length] = 0;
-	bool ok = SDL_SetClipboardText(text);
-	SDL_free(text);
-	return ok;
+	size_t start = get_start(field);
+	return has_selection(field) && text_copy_to_clipboard(field->text + start, get_end(field) - start);
 }
 
 static bool paste(TextField *field) {
@@ -534,21 +467,6 @@ static void SDLCALL perform_command(View *view, Command command) {
 	if (changed) send_change(field);
 }
 
-// 没有“编辑”菜单时，快捷键由输入框自己处理。
-static Command get_command(const KeyPress *press) {
-	switch (press->key) {
-		case SDLK_A: return COMMAND_SELECT_ALL;
-		case SDLK_C: return COMMAND_COPY;
-		case SDLK_X: return COMMAND_CUT;
-		case SDLK_V: return COMMAND_PASTE;
-		case SDLK_Z: return press->modifiers & SDL_KMOD_SHIFT ? COMMAND_REDO : COMMAND_UNDO;
-#ifndef SDL_PLATFORM_APPLE
-		case SDLK_Y: return COMMAND_REDO;
-#endif
-		default: return COMMAND_NONE;
-	}
-}
-
 // 顺序与 NSTextField 的 textDidEndEditing: 相同：先提交，没有设置时触发默认按钮。之后仍然是第一响应者时全选，继续输入。
 static void submit(TextField *field, const KeyPress *press) {
 	View *view = &field->base, *root = view;
@@ -579,7 +497,7 @@ static bool SDLCALL press_began(View *view, const KeyPress *press) {
 		if (!shift && plain && has_selection(field)) movement.offset = press->key == SDLK_LEFT ? get_start(field) : get_end(field);
 		move_caret(field, movement.offset, shift);
 	} else if (press->modifiers & COMMAND_MOD) {
-		Command command = get_command(press);
+		Command command = text_get_command(press);
 		if (!command) return false;
 		if (validate_command(view, command, NULL) == COMMAND_ENABLED) perform_command(view, command);
 		return true;
@@ -595,13 +513,6 @@ static bool SDLCALL press_began(View *view, const KeyPress *press) {
 	return true;
 }
 
-// 前 count 个字符的字节数。
-static size_t get_bytes(const char *text, int count) {
-	const char *p = text;
-	while (count-- > 0 && *p) SDL_StepUTF8(&p, NULL);
-	return (size_t)(p - text);
-}
-
 static void SDLCALL set_marked_text(View *view, const char *text, int start, int length) {
 	TextField *field = TO_VIEW(view, TextField);
 	if (!field->mark_length && !*text) return;
@@ -613,8 +524,8 @@ static void SDLCALL set_marked_text(View *view, const char *text, int start, int
 	size_t before = field->length - field->mark_length;
 	if (!replace_range(field, field->mark_start, field->mark_start + field->mark_length, text)) return;
 	field->mark_length = field->length - before;
-	size_t offset = start >= 0 ? get_bytes(text, start) : field->mark_length;
-	size_t clause = start >= 0 && length > 0 ? get_bytes(text + offset, length) : 0;
+	size_t offset = start >= 0 ? text_get_bytes(text, start) : field->mark_length;
+	size_t clause = start >= 0 && length > 0 ? text_get_bytes(text + offset, length) : 0;
 	field->clause_start = field->mark_start + SDL_min(offset, field->mark_length);
 	field->clause_length = SDL_min(clause, field->mark_start + field->mark_length - field->clause_start);
 	field->caret = field->anchor = field->clause_start + field->clause_length;
@@ -729,19 +640,6 @@ static SDL_SystemCursor SDLCALL cursor_for_location(View *view, SDL_FPoint locat
 }
 
 // MARK: ---Menu---
-// 默认的右键菜单，所有输入框共用。文字按系统的语言，中文和英文。
-static Menu *edit_menu;
-
-static Menu *get_edit_menu(void) {
-	if (edit_menu) return edit_menu;
-	static const Command commands[] = {COMMAND_CUT, COMMAND_COPY, COMMAND_PASTE, COMMAND_SELECT_ALL};
-	static char *const titles[2][SDL_arraysize(commands)] = {{"Cut", "Copy", "Paste", "Select All"}, {"剪切", "拷贝", "粘贴", "全选"}};
-	bool chinese = prefers_chinese();
-	edit_menu = menu_create();
-	for (size_t i = 0; edit_menu && i < SDL_arraysize(commands); i++) menu_add_command(edit_menu, titles[chinese][i], commands[i], 0);
-	return edit_menu;
-}
-
 // 与系统相同：点在选中的文字上时保留选择，否则选中点击处的词，再弹出菜单。
 static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	TextField *field = TO_VIEW(view, TextField);
@@ -758,7 +656,7 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	field->keeps_selection = !view->is_first_responder;
 	view_become_first_responder(view);
 	view_set_needs_display(view);
-	return view->menu ? view->menu : get_edit_menu();
+	return view->menu ? view->menu : text_get_edit_menu();
 }
 
 // 选中的文字，没有选中时为光标。
@@ -787,26 +685,7 @@ static void SDLCALL first_responder_changed(View *view) {
 
 // MARK: ---Blink---
 static bool is_window_active(const TextField *field) {
-	SDL_Window *window = field->window ? SDL_GetWindowFromID(field->window) : NULL;
-	return !window || SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS;
-}
-
-// 返回 elapsed 毫秒时光标的透明度，以及它保持不变的时间。
-static float get_caret_alpha(Uint64 elapsed, Uint64 *steady) {
-	Uint64 t = elapsed % BLINK_PERIOD;
-	*steady = 0;
-	if (t < BLINK_HIDE) {
-		*steady = BLINK_HIDE - t;
-		return 1;
-	}
-	if (t < BLINK_HIDE + BLINK_FADE) return 1 - (float)(t - BLINK_HIDE) / BLINK_FADE;
-	if (t < BLINK_SHOW) {
-		*steady = BLINK_SHOW - t;
-		return 0;
-	}
-	if (t < BLINK_SHOW + BLINK_FADE) return (float)(t - BLINK_SHOW) / BLINK_FADE;
-	*steady = BLINK_PERIOD - t;
-	return 1;
+	return text_window_is_active(field->window);
 }
 
 static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
@@ -830,7 +709,7 @@ static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	}
 	if (!is_window_active(field) || has_selection(field)) return changed;
 	Uint64 elapsed = now > field->blink_start ? SDL_NS_TO_MS(now - field->blink_start) : 0, steady;
-	float alpha = get_caret_alpha(elapsed, &steady);
+	float alpha = text_get_caret_alpha(elapsed, &steady);
 	view_request_update(next, now + SDL_MS_TO_NS(steady));
 	changed |= alpha != field->caret_alpha;
 	field->caret_alpha = alpha;
@@ -1021,7 +900,7 @@ static void SDLCALL deinit_view(View *view) {
 
 void text_field_deinit(TextField *field) {
 	if (!field) return;
-	if (edit_menu && edit_menu->is_open && edit_menu->view == &field->base) menu_cancel_tracking();
+	text_close_edit_menu(&field->base);
 	for (FieldGuard *guard = guards; guard; guard = guard->outer) {
 		if (guard->field == field) guard->field = NULL;
 	}

@@ -497,6 +497,14 @@ static float reveal_axis(ScrollView *scroll, ScrollAxis *axis, bool enabled, flo
 	return (float)target;
 }
 
+void scroll_view_scroll_to_animated(ScrollView *scroll, float x, float y) {
+	finish_magnification(scroll);
+	const double scale = (double)scroll->magnification.value;
+	if (is_enabled(scroll, false)) animate_to(scroll, &scroll->x, (double)x * scale);
+	if (is_enabled(scroll, true)) animate_to(scroll, &scroll->y, (double)y * scale);
+	view_set_needs_display(&scroll->base);
+}
+
 SDL_FPoint scroll_view_reveal(ScrollView *scroll, SDL_FRect rect) {
 	finish_magnification(scroll);
 	float scale = scroll->magnification.value;

@@ -69,6 +69,7 @@ typedef struct TextRun {
 	TTF_Font *font;
 	bool is_emoji;           // 使用 FontSet 中规定的大小，而不是字体自身的
 	bool is_attachment;
+	bool is_tab;             // 只占位置，没有内容
 	TTF_Direction direction; // TTF_DIRECTION_INVALID 表示由 SDL_ttf 决定
 	Uint8 level;             // 双向文字的层级
 	const TextRunStyle *style;
@@ -98,6 +99,15 @@ size_t text_layout_get_offset(TextLayout *layout, float x);
 size_t text_layout_step(const TextLayout *layout, size_t offset, bool backward);
 // [start, end) 占据的范围，左右方向混排时可能分成几段。返回段数，不超过 max。
 int text_layout_get_spans(TextLayout *layout, size_t start, size_t end, TextSpan *spans, int max);
+
+const char *text_layout_get_text(const TextLayout *layout); // 测量时的文字
+
+// 以下用于已经分行的文字，line 为 text_layout_wrap 返回的第几行，x 从这一行最左边的文字算起，不包括缩进和对齐。
+// offset 所在的行。正好在自动换行的位置时，upstream 为真表示上一行的末尾，否则为下一行的开头。
+int text_layout_get_line_index(const TextLayout *layout, size_t offset, bool upstream);
+float text_layout_get_line_x(TextLayout *layout, int line, size_t offset); // offset 不在这一行时为它的开头或末尾
+size_t text_layout_get_line_offset(TextLayout *layout, int line, float x);
+int text_layout_get_line_spans(TextLayout *layout, int line, size_t start, size_t end, TextSpan *spans, int max);
 
 // 只有 FontManager 提供的字体带 emoji，其他字体返回 NULL。
 const FontSet *text_get_emoji_set(const TTF_Font *font);

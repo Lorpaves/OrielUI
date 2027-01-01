@@ -390,12 +390,15 @@ static bool add_blended_texts(Renderer *r, TextRun *run, float scale, float weig
 
 // 创建一行中的全部文字，填写每一段的宽度，返回总宽度，出错时返回 -1。
 static float create_texts(Renderer *r, const TextBlock *block, TextRun *runs, int count, float scale, bool changing, LineBlend *blend) {
-	float total = 0;
+	float total = 0, measured = 0;
 	for (int i = 0; i < count; i++) {
 		const TextRunStyle *style = runs[i].style;
 		float *width = &runs[i].pixel_width, larger = get_enlargement(&runs[i], scale);
-		runs[i].text_count = !runs[i].is_attachment;
-		if (runs[i].is_attachment) {
+		runs[i].text_count = !runs[i].is_attachment && !runs[i].is_tab;
+		measured += (float)runs[i].width;
+		if (runs[i].is_tab) {
+			*width = SDL_max(1, SDL_roundf(measured * scale) - total); // 之后的文字上下对齐
+		} else if (runs[i].is_attachment) {
 			*width = SDL_roundf(SDL_ceilf(style->width) * scale);
 		} else if (runs[i].is_emoji) {
 			if (!add_emoji(r, &runs[i], scale / larger)) return -1;
@@ -547,7 +550,7 @@ static bool draw_line(const TextBlock *block, const View *view, ViewDrawContext 
 			// 视图作为子视图绘制。
 			SDL_FRect rect = {(float)x / scale, (float)baseline / scale - run_style->ascent, run_style->width, run_style->height};
 			if (!attachment->view && !image_draw_surface(&inner, attachment->image, rect, (SDL_FRect){0, 0, 1, 1})) return false;
-		} else {
+		} else if (!runs[i].is_tab) {
 			placement.color = view_resolve_color(ctx, get_text_color(block, style));
 			placement.color.a *= ctx->opacity;
 			// 单独指定了颜色的部分和链接不使用渐变。

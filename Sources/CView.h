@@ -52,6 +52,7 @@
 #include "Controls/TabView.h"
 #include "Controls/TableView.h"
 #include "Controls/TextField.h"
+#include "Controls/TextView.h"
 
 // 文字
 #include "Text/AttributedText.h"

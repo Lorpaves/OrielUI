@@ -120,6 +120,8 @@ extern const ViewResponder scroll_view_responder;
 
 // 立即滚动到指定位置，超出内容范围时停在边缘。返回位置是否有变化。放大之后仍然使用内容的坐标，与 scrollPoint: 相同。
 bool scroll_view_scroll_to(ScrollView *scroll, float x, float y);
+// 与上面相同，但是平滑滚动，相当于 setContentOffset:animated:。途中再次调用时从现在的位置继续。
+void scroll_view_scroll_to_animated(ScrollView *scroll, float x, float y);
 
 // 平滑滚动最短的距离，让 rect 完整显示，放不下时显示开头。rect 与子视图的 x、y 使用同一坐标。
 // 返回滚动结束后的位置。

@@ -7,7 +7,7 @@ cmake -S . -B build && cmake --build build --parallel
 ./build/app          # 运行全部测试
 ./build/app --shape  # 运行演示，另有 effect glass render scroll table input text animate windows
 ./build/app --review # 逐项验收，每页一个效果。可以指定从哪一页开始：press merge lens color tint material inner blend image dark menu pointer grid mask filter transform corner wide snapshot desktop drag reorder gesture zoom shortcut menubar command keyup mouse fling state tooltip cursor monitor menukey touch window
-./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box popover date calendar color table outline
+./build/app --controls # 逐个验收组件，左边选择组件。可以指定从哪一个开始：checkbox radio switch slider progress button popup segmented stepper search combobox secure split tab disclosure box popover date calendar color table outline text
 ```
 
 最小的应用，完整的例子见 `Examples/window_demo.c`：
@@ -104,6 +104,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `MainMenu` | 主菜单，快捷键随时有效，显示在菜单栏中：macOS 在屏幕顶部，Windows 在窗口顶部。标准的应用菜单、“编辑”和“窗口”菜单，以及退出、最小化等动作 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
+| `TextView` | 多行输入框，用法与 `UITextView` 和 `NSTextView` 相同，在 `ScrollView` 的基础上实现。文字和撤销记录在 `TextDocument` 中，按段落排版，很长时只排版看得见的部分 |
 | `SecureTextField` | 密码框，用法与 `NSSecureTextField` 相同，在 `TextField` 的基础上实现 |
 | `SearchField` | 搜索框，用法与 `NSSearchField` 相同，停止输入后自动搜索，可以有最近的搜索，在 `TextField` 的基础上实现，菜单为 `Menu` |
 | `ComboBox` | 组合框，用法与 `NSComboBox` 相同，可以输入，也可以从列表中选择，在 `TextField` 的基础上实现，列表为 `TableView`，可以超出窗口 |
@@ -184,7 +185,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `Font` | 查找字体，匹配中文、英文和 emoji |
 | `FontFile` | 打开字体文件，修正其中的参数 |
 | `AttributedText` | 富文本的内容和样式 |
-| `TextLayout` | 分行、对齐、省略 |
+| `TextLayout` | 分行、对齐、省略、制表符，以及光标的位置 |
 | `LineBreak` | 哪里可以换行，包括中文标点的避头尾 |
 | `Bidi`、`BidiTable` | 从右向左的文字 |
 | `Emoji` | 识别 emoji |

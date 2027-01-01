@@ -1062,6 +1062,67 @@ static void create_outlines(View *panel) {
 	}
 }
 
+// MARK: ---多行输入框---
+static void show_text(TextView *view) {
+	size_t start, end;
+	text_view_get_selection(view, &start, &end);
+	if (start == end) SDL_snprintf(demo.info_text, sizeof demo.info_text, "一共 %d 字节，光标在 %d", (int)text_view_get_length(view), (int)start);
+	else SDL_snprintf(demo.info_text, sizeof demo.info_text, "一共 %d 字节，选中了 %d–%d", (int)text_view_get_length(view), (int)start, (int)end);
+	update_info();
+}
+
+static void SDLCALL note_text(TextView *view) {
+	show_text(view);
+}
+
+// 按回车发送，按住 Shift 时换行。
+static bool SDLCALL send_message(TextView *view, size_t start, size_t end, const char *text) {
+	(void)start, (void)end;
+	if (SDL_strcmp(text, "\n") != 0 || SDL_GetModState() & SDL_KMOD_SHIFT) return true;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "发送了 %d 字节", (int)text_view_get_length(view));
+	update_info();
+	text_view_set_text(view, NULL);
+	return false;
+}
+
+static void SDLCALL load_long_text(Button *button, void *context) {
+	(void)button;
+	enum { LINE_COUNT = 50000, LINE_LENGTH = 96 };
+	char *text = SDL_malloc(LINE_COUNT * LINE_LENGTH), *end = text;
+	if (!text) return;
+	for (int i = 0; i < LINE_COUNT; i++) end += SDL_snprintf(end, LINE_LENGTH, i % 4 ? "第 %d 行\n" : "第 %d 行，这一行长一些，窄的时候会自动换行\n", i + 1);
+	text_view_set_text(context, text);
+	SDL_free(text);
+	show_text(context);
+}
+
+static TextView *add_text_view(View *parent, const char *text, float height) {
+	TextView *view = text_view_create(text);
+	View *base = text_view_as_view(view);
+	base->border = (Border){.width = 1, .color = COLOR_SEPARATOR};
+	base->sizing_rule_vertical = height > 0 ? SIZING_RULE_FIXED : SIZING_RULE_FIT;
+	base->height = height;
+	view_add_subview(parent, base);
+	view_release(base);
+	return view;
+}
+
+static void create_text_views(View *panel) {
+	panel->spacing = 12;
+	TextView *notes = add_text_view(panel, "多行输入框可以输入很多行，放不下时自动换行，再多就可以滚动。\n\n支持输入法、复制粘贴和撤销 👍\n\t制表符\t对齐\n\t名称\t数量\nThe quick brown fox jumps over the lazy dog.", 190);
+	notes->on_change = notes->on_selection_change = note_text;
+	button_set_action(add_button(panel, "载入五万行", -1, IMAGE_POSITION_LEADING), load_long_text, notes, NULL);
+	TextView *message = add_text_view(panel, NULL, 0);
+	View *base = text_view_as_view(message);
+	base->padding = (EdgeInset){6, 6, 8, 8};
+	base->corner_radius = (CornerRadii){10, 10, 10, 10};
+	base->max_height = 5 * 16 + 12;
+	text_view_set_placeholder(message, "回车发送，Shift-回车换行");
+	message->should_change = send_message;
+	TextView *log = add_text_view(panel, "只读，可以选择和拷贝。\n09:41:02 已连接\n09:41:07 收到 128 条记录\n09:41:09 完成", 74);
+	text_view_set_editable(log, false);
+}
+
 // MARK: ---组件---
 static const ControlPage pages[] = {
 	{"checkbox", "复选框", "操作：点“全部通知”，再单独点下面三项，点标题也可以。按住不放，移到外面松开。再切换到别的应用。",
@@ -1107,7 +1168,9 @@ static const ControlPage pages[] = {
 	{"table", "多列表格", "操作：点标题排序，拖动标题换位置，拖动分隔线改变宽度，双击分隔线。按住 Command 或 Shift 选择几行，双击一行。",
 		"应看到：排序的一列有箭头，标题加粗。拖动时其他列平滑地让开。选中的几行连在一起。两千行滚动流畅。", create_tables, false},
 	{"outline", "树形列表", "操作：点三角展开和收起，按住 Option 再点。选中一行后按左右方向键。",
-		"应看到：展开时下面的行平滑地让开。收起再展开，里面还是原来的样子。左方向键先收起，再到外层。", create_outlines, true}
+		"应看到：展开时下面的行平滑地让开。收起再展开，里面还是原来的样子。左方向键先收起，再到外层。", create_outlines, true},
+	{"text", "多行输入框", "操作：在第一个里打字，试试中文输入法。按上下键经过空行，双击选词再拖动，三击选一段，拖到边缘之外。载入五万行后滚动和输入。在第二个里打很多行，再按回车。",
+		"应看到：选中几行时底色铺满到右边。光标总是看得见。五万行滚动和输入都流畅。第二个的高度跟随内容，五行之后才滚动。最后一个可以选择，不能修改。", create_text_views, false}
 };
 
 static void SDLCALL toggle_slow(Button *button, void *context) {
@@ -1173,7 +1236,7 @@ static void SDLCALL note_closed(Window *window) {
 
 static Window *open_window(const char *name) {
 	static const WindowDelegate delegate = {.will_close = note_closed};
-	Window *window = window_create("组件", 880, 740, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
+	Window *window = window_create("组件", 880, 776, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
 	if (!window) return NULL;
 	window_set_delegate(window, &delegate, NULL, NULL);
 	window_set_content_min_size(window, 780, 660);

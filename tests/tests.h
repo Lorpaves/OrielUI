@@ -41,6 +41,7 @@
 #include "test_dates.h"
 #include "test_colors.h"
 #include "test_tables.h"
+#include "test_text_view.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -333,4 +334,10 @@ void test(){
 	test_column_table_header();
 	test_outline_view();
 	test_outline_random();
+	test_text_document();
+	test_text_view_editing();
+	test_text_view_keys();
+	test_text_view_pointer();
+	test_text_view_composition();
+	test_text_view_scrolling();
 }

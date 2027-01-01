@@ -8,6 +8,7 @@
 #include <string.h>
 
 static const char TEXT_ELLIPSIS[] = "…";
+#define TAB_INTERVAL 28 // 与 NSParagraphStyle 默认的 tabStops 相同
 
 // 不可再分的显示单位，一个字母、汉字或 emoji。
 typedef struct TextUnit {
@@ -36,7 +37,9 @@ struct TextLayout {
 	int style_count;
 	TextUnit *units; // 共 count 个，末尾另有一个表示结束位置
 	int count, capacity;
-	TextSpan *places; // 单行时每个字的精确范围，首次用到时计算
+	TextSpan *places; // 每个字的精确范围，首次用到时计算
+	Uint8 *placed;    // 哪些行已经计算，NULL 表示全部文字当作一行
+	int paragraph_x;  // 测量时使用，正在测量的段落从哪里开始
 	Uint8 *levels; // 测量时使用，每个字节对应的层级，全部从左向右时为 NULL
 	bool approximate; // 部分位置只是估计
 	int natural_width, min_width; // 负数表示尚未计算
@@ -182,6 +185,17 @@ static int select_font(FontSet *set, Uint32 cp, int current, Uint32 *script) {
 
 static Uint8 get_level(const TextLayout *layout, size_t offset) {
 	return layout->levels ? layout->levels[offset] & 0x7F : 0;
+}
+
+static bool is_tab(const TextLayout *layout, int unit) {
+	return unit < layout->count && layout->text[layout->units[unit].offset] == '\t';
+}
+
+static void clear_places(TextLayout *layout) {
+	SDL_free(layout->places);
+	SDL_free(layout->placed);
+	layout->places = NULL;
+	layout->placed = NULL;
 }
 
 static bool is_space(BreakClass class) {
@@ -389,11 +403,19 @@ static bool measure_style(TextLayout *layout, int index, size_t offset, int *x) 
 			unit.class = *str == '\n' ? BREAK_NEWLINE : BREAK_SPACE;
 			unit.level = 0;
 			if (!add_unit(layout, unit)) return false;
+			if (*str == '\n') layout->paragraph_x = *x;
+			offset++;
+			continue;
+		}
+		if (*str == '\t') { // 移到下一个制表位，从段落的开头算起
+			unit.class = BREAK_SPACE;
+			if (!add_unit(layout, unit)) return false;
+			*x = layout->paragraph_x + ((*x - layout->paragraph_x) / TAB_INTERVAL + 1) * TAB_INTERVAL;
 			offset++;
 			continue;
 		}
 		bool is_emoji;
-		size_t run = next_run(emoji_set, str, SDL_min(strcspn(str, "\r\n"), style->end - offset), &is_emoji);
+		size_t run = next_run(emoji_set, str, SDL_min(strcspn(str, "\r\n\t"), style->end - offset), &is_emoji);
 		if (is_emoji) {
 			unit.class = BREAK_EMOJI;
 			unit.ascent = (Sint16)SDL_max(ascent, set->emoji_height - set->emoji_below);
@@ -416,6 +438,7 @@ static bool measure_style(TextLayout *layout, int index, size_t offset, int *x) 
 static bool measure_text(TextLayout *layout) {
 	int x = 0;
 	size_t offset = 0;
+	layout->paragraph_x = 0;
 	if (!resolve_levels(layout)) return false;
 	for (int i = 0; i < layout->style_count; i++) {
 		int first = layout->count, raise = (int)SDL_lroundf(layout->styles[i].raise);
@@ -469,8 +492,7 @@ static void update_attachments(TextLayout *layout) {
 		unit->ascent = (Sint16)(unit->ascent + raise);
 		unit->below = (Sint16)(unit->below - raise);
 	}
-	SDL_free(layout->places);
-	layout->places = NULL;
+	clear_places(layout);
 	layout->wrapped = false;
 	layout->min_width = -1;
 	update_natural_width(layout);
@@ -490,8 +512,7 @@ TextLayout *text_layout_measure(TextLayout *layout, const char *text, const Attr
 
 	if (!layout) layout = SDL_calloc(1, sizeof *layout);
 	if (!layout) return NULL;
-	SDL_free(layout->places);
-	layout->places = NULL;
+	clear_places(layout);
 	SDL_free(layout->text);
 	layout->text = SDL_strdup(text);
 	layout->length = SDL_strlen(text);
@@ -519,7 +540,7 @@ void text_layout_destroy(TextLayout *layout) {
 	SDL_free(layout->text);
 	SDL_free(layout->styles);
 	SDL_free(layout->units);
-	SDL_free(layout->places);
+	clear_places(layout);
 	SDL_free(layout->lines);
 	SDL_free(layout->runs);
 	SDL_free(layout->levels);
@@ -544,7 +565,7 @@ static int measure_exact(const TextLayout *layout, int start, int end) {
 	for (int next; start < end; start = next) {
 		next = find_run_end(layout, start, end);
 		int width = units[next].x - units[start].x;
-		if (units[start].class != BREAK_EMOJI) {
+		if (units[start].class != BREAK_EMOJI && !is_tab(layout, start)) {
 			TTF_GetStringSize(get_run_font(get_style(layout, start), units[start].font), layout->text + units[start].offset,
 				units[next].offset - units[start].offset, &width, NULL);
 		}
@@ -647,6 +668,7 @@ const TextLine *text_layout_wrap(TextLayout *layout, float width, int max_lines,
 		layout->line_spacing = line_spacing;
 		layout->line_count = 0;
 		layout->height = 0;
+		if (layout->placed) clear_places(layout);
 		const TextUnit *units = layout->units;
 
 		for (int start = 0; start < layout->count && (max_lines <= 0 || layout->line_count < max_lines);) {
@@ -751,7 +773,7 @@ TextRun *text_layout_get_runs(TextLayout *layout, const TextLine *line, int *cou
 		TextRun run = {
 			.text = layout->text + units[i].offset, .length = units[next].offset - units[i].offset,
 			.font = is_emoji ? style->set->fallbacks[1] : get_run_font(style, units[i].font),
-			.is_emoji = is_emoji, .is_attachment = is_attachment, .level = units[i].level, .style = style, .width = units[next].x - units[i].x
+			.is_emoji = is_emoji, .is_attachment = is_attachment, .is_tab = is_tab(layout, i), .level = units[i].level, .style = style, .width = units[next].x - units[i].x
 		};
 		if (has_levels) run.direction = get_direction(run.level, units[i].class);
 		if (!add_run(layout, count, run)) return NULL;
@@ -785,6 +807,10 @@ static float place_run(TextLayout *layout, const TextRun *run, int first, int en
 	if (run->is_emoji) {
 		places[first] = (TextSpan){x, x + (float)set->emoji_height};
 		return (float)set->emoji_height;
+	}
+	if (run->is_tab || run->is_attachment) {
+		places[first] = (TextSpan){x, x + (float)run->width};
+		return (float)run->width;
 	}
 	// 直接测量只能得到整数，放大后再测量。
 	TTF_Font *precise = set ? font_set_get_precise(set, units[first].font) : NULL;
@@ -830,19 +856,51 @@ static float place_run(TextLayout *layout, const TextRun *run, int first, int en
 	return width;
 }
 
-static bool place_units(TextLayout *layout) {
-	if (layout->places) return true;
-	layout->places = SDL_calloc((size_t)layout->count + 1, sizeof(TextSpan));
-	if (!layout->places) return false;
-	const TextLine line = {.length = layout->length, .draw_length = layout->length};
+static void place_runs(TextLayout *layout, const TextLine *line) {
 	int count;
-	const TextRun *runs = text_layout_get_runs(layout, &line, &count);
-	float x = 0;
+	const TextRun *runs = text_layout_get_runs(layout, line, &count);
+	float x = 0, measured = 0; // 制表符之后从测量时的位置继续，上下几行才能对齐
 	for (int i = 0; runs && i < count; i++) {
 		size_t offset = (size_t)(runs[i].text - layout->text);
 		int first = find_unit(layout, offset), end = find_unit(layout, offset + runs[i].length);
-		if (first < end) x += place_run(layout, &runs[i], first, end, x);
+		measured += (float)runs[i].width;
+		if (first >= end) continue;
+		float width = place_run(layout, &runs[i], first, end, x);
+		if (runs[i].is_tab) {
+			layout->places[first].right = SDL_max(measured, x + 1);
+			width = layout->places[first].right - x;
+		}
+		x += width;
 	}
+}
+
+static bool place_units(TextLayout *layout) {
+	if (layout->places && !layout->placed) return true;
+	clear_places(layout);
+	layout->places = SDL_calloc((size_t)layout->count + 1, sizeof(TextSpan));
+	if (!layout->places) return false;
+	place_runs(layout, &(TextLine){.length = layout->length, .draw_length = layout->length});
+	return true;
+}
+
+// 只计算用到的行。包括行尾的空白，光标可以停在那里。
+static bool place_line(TextLayout *layout, int index) {
+	if (index < 0 || index >= layout->line_count) return false;
+	if (!layout->placed) {
+		clear_places(layout);
+		layout->places = SDL_calloc((size_t)layout->count + 1, sizeof(TextSpan));
+		layout->placed = SDL_calloc((size_t)layout->line_count, 1);
+		if (!layout->places || !layout->placed) {
+			clear_places(layout);
+			return false;
+		}
+	}
+	if (layout->placed[index]) return true;
+	layout->placed[index] = true;
+	TextLine line = layout->lines[index];
+	line.draw_length = line.length;
+	line.ellipsis = false;
+	place_runs(layout, &line);
 	return true;
 }
 
@@ -865,11 +923,11 @@ float text_layout_get_x(TextLayout *layout, size_t offset) {
 	return unit < layout->count ? get_edge(layout, unit, false) : get_edge(layout, unit - 1, true);
 }
 
-size_t text_layout_get_offset(TextLayout *layout, float x) {
-	if (!layout->count || !place_units(layout)) return 0;
-	int best = 0;
+// [first, end) 中离 x 最近的光标位置。
+static size_t find_offset(const TextLayout *layout, int first, int end, float x) {
+	int best = first;
 	float best_distance = FLT_MAX;
-	for (int i = 0; i < layout->count; i++) {
+	for (int i = first; i < end; i++) {
 		TextSpan place = layout->places[i];
 		float distance = x < place.left ? place.left - x : x > place.right ? x - place.right : 0;
 		if (distance >= best_distance) continue;
@@ -881,6 +939,10 @@ size_t text_layout_get_offset(TextLayout *layout, float x) {
 	return layout->units[right_half != right_to_left ? best + 1 : best].offset;
 }
 
+size_t text_layout_get_offset(TextLayout *layout, float x) {
+	return layout->count && place_units(layout) ? find_offset(layout, 0, layout->count, x) : 0;
+}
+
 size_t text_layout_step(const TextLayout *layout, size_t offset, bool backward) {
 	int unit = find_unit(layout, offset);
 	if (backward) return unit ? layout->units[unit - 1].offset : 0;
@@ -888,10 +950,9 @@ size_t text_layout_step(const TextLayout *layout, size_t offset, bool backward) 
 	return layout->units[unit].offset;
 }
 
-int text_layout_get_spans(TextLayout *layout, size_t start, size_t end, TextSpan *spans, int max) {
-	if (!place_units(layout)) return 0;
-	int count = 0, last = find_unit(layout, end);
-	for (int i = find_unit(layout, start); i < last; i++) {
+static int collect_spans(const TextLayout *layout, int first, int last, TextSpan *spans, int max) {
+	int count = 0;
+	for (int i = first; i < last; i++) {
 		TextSpan place = layout->places[i];
 		TextSpan *span = count ? &spans[count - 1] : NULL;
 		if (span && place.left <= span->right && place.right >= span->left) {
@@ -902,4 +963,54 @@ int text_layout_get_spans(TextLayout *layout, size_t start, size_t end, TextSpan
 		}
 	}
 	return count;
+}
+
+int text_layout_get_spans(TextLayout *layout, size_t start, size_t end, TextSpan *spans, int max) {
+	return place_units(layout) ? collect_spans(layout, find_unit(layout, start), find_unit(layout, end), spans, max) : 0;
+}
+
+// MARK: ---Caret in Lines---
+const char *text_layout_get_text(const TextLayout *layout) {
+	return layout->text;
+}
+
+int text_layout_get_line_index(const TextLayout *layout, size_t offset, bool upstream) {
+	int start = 0, end = layout->line_count - 1; // 最后一个开头不在 offset 之后的行
+	while (start < end) {
+		int middle = (start + end + 1) / 2;
+		if (layout->lines[middle].start_index <= offset) start = middle;
+		else end = middle - 1;
+	}
+	return upstream && start > 0 && layout->lines[start].start_index == offset ? start - 1 : start;
+}
+
+// 这一行的字，不包括换行符。
+static void get_line_units(const TextLayout *layout, int line, int *first, int *end) {
+	const TextLine *found = &layout->lines[line];
+	*first = find_unit(layout, found->start_index);
+	*end = find_unit(layout, found->start_index + found->length);
+	if (*end > *first && layout->units[*end - 1].class == BREAK_NEWLINE) --*end;
+}
+
+float text_layout_get_line_x(TextLayout *layout, int line, size_t offset) {
+	int first, end;
+	if (!place_line(layout, line)) return 0;
+	get_line_units(layout, line, &first, &end);
+	if (first == end) return 0;
+	const int unit = SDL_clamp(find_unit(layout, offset), first, end);
+	return unit < end ? get_edge(layout, unit, false) : get_edge(layout, unit - 1, true);
+}
+
+size_t text_layout_get_line_offset(TextLayout *layout, int line, float x) {
+	int first, end;
+	if (!place_line(layout, line)) return 0;
+	get_line_units(layout, line, &first, &end);
+	return first < end ? find_offset(layout, first, end, x) : layout->units[first].offset;
+}
+
+int text_layout_get_line_spans(TextLayout *layout, int line, size_t start, size_t end, TextSpan *spans, int max) {
+	int first, last;
+	if (!place_line(layout, line)) return 0;
+	get_line_units(layout, line, &first, &last);
+	return collect_spans(layout, SDL_max(first, find_unit(layout, start)), SDL_min(last, find_unit(layout, end)), spans, max);
 }

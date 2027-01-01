@@ -102,7 +102,10 @@ add_library(
 	Sources/Controls/Switch.c
 	Sources/Controls/TabView.c
 	Sources/Controls/TableView.c
+	Sources/Controls/TextDocument.c
+	Sources/Controls/TextEditing.c
 	Sources/Controls/TextField.c
+	Sources/Controls/TextView.c
 )
 target_include_directories(cview PUBLIC Sources)
 target_link_libraries(cview PUBLIC SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
