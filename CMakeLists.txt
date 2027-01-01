@@ -135,7 +135,7 @@ add_library(
 	Sources/Controls/TextView.c
 	Sources/Controls/Toolbar.c
 )
-target_include_directories(cview PUBLIC Sources)
+target_include_directories(cview PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Sources>" "$<INSTALL_INTERFACE:include/cview>")
 target_link_libraries(cview PUBLIC SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
 
 if(APPLE)
@@ -184,6 +184,24 @@ endif()
 if(MSVC)
 	target_compile_options(cview PUBLIC /utf-8) # 源码和字符串都是 UTF-8
 endif()
+
+# MARK: ---安装---
+# cmake --install build --prefix 路径。之后其他项目用 find_package(cview) 和 target_link_libraries(应用 cview::cview)，Swift 用其中的 module.modulemap。
+include(GNUInstallDirs)
+install(TARGETS cview EXPORT cviewTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY Sources/ DESTINATION include/cview FILES_MATCHING PATTERN "*.h" PATTERN "module.modulemap" PATTERN "Shaders" EXCLUDE)
+install(EXPORT cviewTargets NAMESPACE cview:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/cview)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cviewConfig.cmake" [[
+include(CMakeFindDependencyMacro)
+find_dependency(SDL3)
+find_dependency(SDL3_ttf)
+find_dependency(SDL3_image)
+if(UNIX AND NOT APPLE)
+	find_dependency(Fontconfig)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/cviewTargets.cmake")
+]])
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cviewConfig.cmake" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/cview)
 
 # MARK: ---演示和测试---
 # 不带参数时运行全部测试，带参数时运行演示，如 ./build/app --table

@@ -43,6 +43,28 @@ int main(void) {
 }
 ```
 
+## 在其他项目中使用
+
+Swift 用 `Package.swift`，需要先安装 SDL3、SDL3_ttf 和 SDL3_image（macOS 为 `brew install sdl3 sdl3_ttf sdl3_image`）。完整的例子见 `Examples/SwiftDemo`，用 `swift run SwiftDemo` 运行：
+
+```swift
+dependencies: [.package(path: "../c_view")], // 或者仓库的地址
+targets: [.executableTarget(name: "应用", dependencies: [.product(name: "CView", package: "c_view"), .product(name: "CViewMainActor", package: "c_view")])]
+```
+
+`import CView` 之后就是 `CView.h` 中的全部接口。同时引入 AppKit 时，重名的写成 `CView.Size`、`CView.Button`。
+
+C 和 C++ 先安装，再在 CMake 中使用：
+
+```bash
+cmake --install build --prefix 安装的路径
+```
+
+```cmake
+find_package(cview REQUIRED) # 用 CMAKE_PREFIX_PATH 指定安装的路径
+target_link_libraries(应用 cview::cview)
+```
+
 ## 视图和控件的所有权
 
 - `view_create`、`button_create` 等返回一份强引用。`*_as_view` 只是类型转换，不增加引用。`view_add_subview`、插入和 `window_set_content_view` 会独立持有视图，**不再接管调用者的引用**。不再需要自己的引用时调用 `view_release`。这些操作都在 UI 线程执行。
@@ -51,7 +73,7 @@ int main(void) {
 - `label_set_text`、`button_set_title`、`text_field_set_placeholder` 和菜单、组合框、分段标题接口都会复制 UTF-8 文字。读取的字符串由控件持有，修改后应重新获取。影响布局或绘制的属性优先使用 `view_set_*` 和 `slider_set_*` 等设置函数，不需要再手动标记。
 - 设置函数会复制渐变、滤镜、材质、玻璃、提示、拖放设置和网格的布局，路径、富文本、菜单和图片则多持有一份引用（`path_retain` 和 `path_destroy` 等成对使用），返回之后调用者可以立即释放自己的。直接修改结构体中的字段时仍然是借用，适合 `static` 的数据。
 - 用 `button_set_action` 注册动作及其上下文；`button_set_radio_group` 单独指定同一父视图中的互斥组，未设置时不分组。`window_set_delegate` 复制代理方法表。传了上下文释放函数时，每次设置都交给控件一份所有权，替换、清除或销毁时归还。避免上下文再强持有控件自身。菜单、菜单项和手势用 `menu_set_context`、`menu_item_set_context` 和 `gesture_set_context`，`event_add_local_monitor` 和 `animation_on_complete` 直接传入，规则相同，回调途中替换或销毁时等到它返回才释放。
-- 视图和窗口只能在主线程使用。其他线程用 `application_perform_on_main_thread` 回到主线程。主循环休眠时改变视图会自动唤醒它，如 macOS 上 GCD 的主队列和 Swift 的 `MainActor` 中的代码。Linux 和 Windows 的主循环不执行这两种任务，需要自己转交给上面的函数。
+- 视图和窗口只能在主线程使用。其他线程用 `application_perform_on_main_thread` 回到主线程。主循环休眠时改变视图会自动唤醒它，如 macOS 上 GCD 的主队列和 Swift 的 `MainActor` 中的代码。Linux 和 Windows 的主循环不执行这两种任务，Swift 中在 `application_run` 之前调用 `CViewMainActor` 的 `MainActorExecutor.install()`，C 中自己转交给上面的函数。
 
 ## macOS 上的语言
 

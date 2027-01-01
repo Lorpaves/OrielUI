@@ -1,0 +1,4 @@
+module CView {
+	header "CView.h"
+	export *
+}

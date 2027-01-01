@@ -21,7 +21,16 @@ _Static_assert(sizeof(ClipMask) == 48 && offsetof(ClipMask, parent) == 36, "Clip
 // 每个平台只编入用得到的格式：macOS 为 Metal，Linux 为 Vulkan，Windows 为 D3D12 和 Vulkan。
 // 修改着色器时，view_shader_mac.metal 和 view_shader.hlsl 要保持一致。
 #ifdef SDL_PLATFORM_APPLE
+#ifdef SWIFT_PACKAGE // 没有 CMake 生成的头文件，由编译器直接读取
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+static const unsigned char view_shader_metal[] = {
+#embed "Shaders/view_shader_mac.metal"
+};
+#pragma clang diagnostic pop
+#else
 #include "view_shader_metal.h"
+#endif
 #endif
 #if !defined(SDL_PLATFORM_APPLE) || defined(VIEW_USE_VULKAN)
 #include "Shaders/view_shader_spirv.h"
