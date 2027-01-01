@@ -7,10 +7,16 @@
 // 以下从 macOS 27 的 NSButton、NSPopUpButton 和 NSSegmentedControl 的图层读取。
 const ControlBezelMetrics *control_get_bezel_metrics(ControlSize size) {
 	static const ControlBezelMetrics metrics[CONTROL_SIZE_COUNT] = {
-		[CONTROL_SIZE_REGULAR] = {24, 6, 12, 4, 13, 16, 5}, [CONTROL_SIZE_SMALL] = {20, 5, 10, 3, 11, 14, 5}, [CONTROL_SIZE_MINI] = {16, 4, 8, 2, 9, 11, 4},
-		[CONTROL_SIZE_LARGE] = {28, 14, 14, 6, 13, 16, 6}, [CONTROL_SIZE_EXTRA_LARGE] = {36, 18, 18, 10, 13, 16, 12}
+		[CONTROL_SIZE_REGULAR] = {24, 6, 12, 13, 16, 5}, [CONTROL_SIZE_SMALL] = {20, 5, 10, 11, 14, 5}, [CONTROL_SIZE_MINI] = {16, 4, 8, 9, 11, 4},
+		[CONTROL_SIZE_LARGE] = {28, 14, 14, 13, 16, 6}, [CONTROL_SIZE_EXTRA_LARGE] = {36, 18, 18, 13, 16, 12}
 	};
 	return &metrics[size];
+}
+
+float control_get_vertical_padding(ControlSize size, TTF_Font *font) {
+	const ControlBezelMetrics *bezel = control_get_bezel_metrics(size);
+	const float line = font ? (float)TTF_GetFontLineSkip(font) : 0;
+	return SDL_max((bezel->height - SDL_max(line, bezel->icon_size)) / 2, 0); // 图标可能更高
 }
 
 void control_set_icon_size(View *icon, ControlSize size) {

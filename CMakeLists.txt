@@ -58,6 +58,7 @@ add_library(
 	Sources/Graphics/Renderer.c
 	Sources/Graphics/SystemColor.c
 	Sources/Graphics/Transform.c
+	Sources/View/AccessibilityTree.c
 	Sources/View/Animation.c
 	Sources/View/Application.c
 	Sources/View/Cursor.c
@@ -146,7 +147,7 @@ if(APPLE)
 	target_link_libraries(cview PRIVATE "-framework CoreText")
 	# 触控板手势、屏幕节拍和键盘导航设置需要使用系统接口
 	enable_language(OBJC)
-	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemAlert.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
+	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemAccessibility.m Sources/Platform/SystemAlert.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
 		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemClipboard.m Sources/Platform/SystemColorSampler.m Sources/Platform/SystemDrag.m Sources/Platform/SystemFilePanel.m Sources/Platform/SystemMenu.m
 		Sources/Platform/SystemMotion.m Sources/Platform/SystemMouse.m Sources/Platform/SystemPanel.m Sources/Platform/SystemPopup.m Sources/Platform/SystemSheet.m Sources/Platform/SystemSpelling.m Sources/Platform/SystemSearch.m Sources/Platform/SystemTextCheck.m Sources/Platform/SystemTextMenu.m Sources/Platform/SystemToolbar.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
 	target_sources(cview PRIVATE ${objc_sources})
@@ -171,12 +172,12 @@ else()
 		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemApplication.c Sources/Platform/SystemFocus.c
 		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemColorSampler.c Sources/Platform/SystemDrag.c Sources/Platform/SystemFilePanel.c Sources/Platform/SystemMotion.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPanel.c Sources/Platform/SystemPopup.c Sources/Platform/SystemSheet.c Sources/Platform/SystemSpelling.c Sources/Platform/SystemSearch.c Sources/Platform/SystemTextCheck.c Sources/Platform/SystemTextMenu.c Sources/Platform/SystemToolbar.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
-		target_sources(cview PRIVATE Sources/Platform/SystemAlert_windows.c Sources/Platform/SystemClipboard_windows.c Sources/Platform/SystemDate_windows.c Sources/Platform/SystemSpelling_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
-		target_link_libraries(cview PRIVATE advapi32 ole32) # 读取主题色，检查拼写
+		target_sources(cview PRIVATE Sources/Platform/SystemAccessibility_windows.c Sources/Platform/SystemAlert_windows.c Sources/Platform/SystemClipboard_windows.c Sources/Platform/SystemDate_windows.c Sources/Platform/SystemSpelling_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
+		target_link_libraries(cview PRIVATE advapi32 ole32 oleaut32 uiautomationcore) # 读取主题色，检查拼写，读屏软件
 	else()
 		# 查找系统字体。Debian、Ubuntu：apt install libfontconfig-dev
 		find_package(Fontconfig REQUIRED)
-		target_sources(cview PRIVATE Sources/Platform/SystemAlert.c Sources/Platform/SystemDate_linux.c Sources/Platform/SystemSpelling_linux.c Sources/Platform/SystemText_linux.c Sources/Platform/SystemMenu.c)
+		target_sources(cview PRIVATE Sources/Platform/SystemAccessibility_linux.c Sources/Platform/SystemAlert.c Sources/Platform/SystemDate_linux.c Sources/Platform/SystemSpelling_linux.c Sources/Platform/SystemText_linux.c Sources/Platform/SystemMenu.c)
 		target_link_libraries(cview PRIVATE Fontconfig::Fontconfig m)
 	endif()
 endif()

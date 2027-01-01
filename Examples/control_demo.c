@@ -1470,6 +1470,7 @@ static void SDLCALL open_toolbar_window(Button *button, void *context) {
 	View *const icons[] = {create_icon(ICON_LIST), create_icon(ICON_GRID)};
 	for (int i = 0; i < 2; i++) {
 		segmented_control_add_segment(views, NULL, icons[i]);
+		segmented_control_set_tool_tip(views, i, i ? "网格" : "列表");
 		view_release(icons[i]);
 	}
 	segmented_control_set_control_size(views, CONTROL_SIZE_EXTRA_LARGE);

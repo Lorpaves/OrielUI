@@ -312,7 +312,17 @@ static void add_label(MenuRow *row, Label *label, const char *text) {
 	view_add_subview(&row->base, &label->base);
 }
 
-static const ViewClass row_class = {.layout_subviews = layout_row};
+static void SDLCALL get_row_accessibility(const View *view, AccessibilityElement *element) {
+	const MenuItem *item = TO_VIEW(view, MenuRow)->item;
+	const char *title = item ? menu_item_get_title(item) : NULL;
+	if (!title || !*title) return; // 分隔线
+	element->role = ACCESSIBILITY_ROLE_MENU_ITEM;
+	element->label = title;
+	element->value = item->state == MENU_ITEM_ON;
+	element->enabled = item->enabled;
+}
+
+static const ViewClass row_class = {.layout_subviews = layout_row, .get_accessibility = get_row_accessibility};
 
 static MenuRow *create_row(MenuItem *item) {
 	static Path *check, *dash, *chevron;

@@ -13,7 +13,7 @@ var targets: [Target] = []
 #if os(macOS)
 platform += ["SystemDate_mac.c", "SystemText_mac.c", "FontOutline_mac.c"]
 platform += [
-	"ScrollGesture", "FrameClock", "SystemAlert", "SystemApplication", "SystemFocus", "SystemGlass", "SystemBackdrop", "SystemClipboard", "SystemColorSampler", "SystemDrag", "SystemFilePanel",
+	"ScrollGesture", "FrameClock", "SystemAccessibility", "SystemAlert", "SystemApplication", "SystemFocus", "SystemGlass", "SystemBackdrop", "SystemClipboard", "SystemColorSampler", "SystemDrag", "SystemFilePanel",
 	"SystemMenu", "SystemMotion", "SystemMouse", "SystemPanel", "SystemPopup", "SystemSheet", "SystemSpelling", "SystemSearch", "SystemTextCheck", "SystemTextMenu", "SystemToolbar", "SystemWindow", "TouchpadGesture",
 ].map { $0 + ".m" }
 linkerSettings = ["AppKit", "Carbon", "CoreFoundation", "CoreGraphics", "CoreText", "ImageIO", "QuartzCore", "UniformTypeIdentifiers"].map { .linkedFramework($0) }
@@ -23,10 +23,10 @@ platform += [
 	"SystemPopup", "SystemSheet", "SystemSpelling", "SystemSearch", "SystemTextCheck", "SystemTextMenu", "SystemToolbar", "TouchpadGesture", "SystemText_icu",
 ].map { $0 + ".c" }
 #if os(Windows)
-platform += ["SystemAlert", "SystemClipboard", "SystemDate", "SystemSpelling", "SystemText", "SystemMenu"].map { $0 + "_windows.c" }
-linkerSettings = [.linkedLibrary("advapi32"), .linkedLibrary("ole32")]
+platform += ["SystemAccessibility", "SystemAlert", "SystemClipboard", "SystemDate", "SystemSpelling", "SystemText", "SystemMenu"].map { $0 + "_windows.c" }
+linkerSettings = ["advapi32", "ole32", "oleaut32", "uiautomationcore"].map { .linkedLibrary($0) }
 #else
-platform += ["SystemAlert.c", "SystemMenu.c", "SystemDate_linux.c", "SystemSpelling_linux.c", "SystemText_linux.c"]
+platform += ["SystemAccessibility_linux.c", "SystemAlert.c", "SystemMenu.c", "SystemDate_linux.c", "SystemSpelling_linux.c", "SystemText_linux.c"]
 linkerSettings = [.linkedLibrary("m")]
 libraries.append("CFontconfig")
 targets.append(.systemLibrary(name: "CFontconfig", path: "Swift/CFontconfig", pkgConfig: "fontconfig", providers: [.apt(["libfontconfig-dev"])]))

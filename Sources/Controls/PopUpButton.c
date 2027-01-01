@@ -57,10 +57,9 @@ static void update_style(PopUpButton *button) {
 	const float radius = bezel->corner_radius;
 	base->corner_radius = (CornerRadii){radius, radius, radius, radius};
 	base->min_height = bezel->height;
-	base->padding = (EdgeInset){
-		.top = bezel->vertical_padding, .bottom = bezel->vertical_padding, .left = bezel->padding, .right = m->gap + ARROW_WIDTH * m->arrow_scale + m->trailing
-	};
 	label_set_font(&button->label, bezel->font_size, FONT_WEIGHT_REGULAR);
+	const float vertical = control_get_vertical_padding(button->control_size, button->label.font);
+	base->padding = (EdgeInset){.top = vertical, .bottom = vertical, .left = bezel->padding, .right = m->gap + ARROW_WIDTH * m->arrow_scale + m->trailing};
 	view_set_needs_layout(base);
 }
 

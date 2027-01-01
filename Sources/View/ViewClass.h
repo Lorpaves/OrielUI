@@ -98,6 +98,10 @@ struct ViewClass {
 
 	// 是哪一种控件，以及名称和数值，与 NSAccessibility 的 accessibilityRole 等相同。element 已经清零，省略时读屏软件会跳过。
 	void (SDLCALL *get_accessibility)(const View *view, AccessibilityElement *element);
+	// 描述没有自己的角色的直接子视图，如列表的一行，element 已经清零。返回 false 时没有。
+	bool (SDLCALL *get_accessibility_row)(const View *view, const View *row, AccessibilityElement *element);
+	bool (SDLCALL *perform_accessibility_action)(View *view, AccessibilityAction action); // 返回 false 时没有处理
+	const AccessibilityText *accessibility_text; // 输入框才有
 
 	// MARK: ---滚动---
 	// 移动自己的 bounds_origin，让子视图中的 rect 显示出来，返回滚动结束后的 bounds_origin。

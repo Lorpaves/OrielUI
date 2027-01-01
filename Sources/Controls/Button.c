@@ -340,10 +340,10 @@ static void update_style(Button *button) {
 	const ButtonMarkMetrics *mark = button_mark_get_metrics(button->control_size);
 	const ControlBezelMetrics *bezel = control_get_bezel_metrics(button->control_size);
 	bool marked = has_mark(button);
-	base->padding = marked ? (EdgeInset){.left = mark_padding(button, mark)} : !button->bordered ? (EdgeInset){0}
-		: (EdgeInset){.top = bezel->vertical_padding, .bottom = bezel->vertical_padding, .left = bezel->padding, .right = bezel->padding};
-	base->min_height = marked ? mark->length : button->bordered ? bezel->height : 0;
 	label_set_font(&button->label, marked ? mark->font_size : bezel->font_size, FONT_WEIGHT_REGULAR);
+	const float vertical = control_get_vertical_padding(button->control_size, button->label.font);
+	base->padding = marked ? (EdgeInset){.left = mark_padding(button, mark)} : !button->bordered ? (EdgeInset){0} : (EdgeInset){.top = vertical, .bottom = vertical, .left = bezel->padding, .right = bezel->padding};
+	base->min_height = marked ? mark->length : button->bordered ? bezel->height : 0;
 	if (button->image) control_set_icon_size(button->image, button->control_size);
 	view_set_needs_layout(base);
 }

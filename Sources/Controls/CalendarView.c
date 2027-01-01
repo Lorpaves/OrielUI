@@ -1,5 +1,6 @@
 #include "CalendarView.h"
 #include "ControlDraw.h"
+#include "Foundation/utils.h"
 #include "Foundation/DateMath.h"
 #include "Platform/SystemDate.h"
 #include <stdlib.h>
@@ -184,7 +185,21 @@ static void SDLCALL deinit_view(View *view) {
 	calendar_view_deinit(TO_VIEW(view, CalendarView));
 }
 
-static const ViewClass day_class = {.draw_content = draw_day, .get_drawn_bounds = view_draws_nearby, .deinit = deinit_day};
+static void SDLCALL get_day_accessibility(const View *view, AccessibilityElement *element) {
+	const CalendarView *calendar = get_calendar(view);
+	const int index = (int)((const char *)view - (const char *)&calendar->days[0].base) / (int)sizeof calendar->days[0];
+	const Sint64 day = get_first_cell(calendar) + index, start = date_to_days(&calendar->value);
+	SDL_DateTime date = {0};
+	date_set_days(&date, day);
+	static char label[32];
+	SDL_snprintf(label, sizeof label, prefers_chinese() ? "%d月%d日" : "%d/%d", date.month, date.day);
+	element->role = ACCESSIBILITY_ROLE_BUTTON;
+	element->label = label;
+	element->selected = day >= start && day < start + calendar->day_count;
+	element->enabled = calendar->enabled;
+}
+
+static const ViewClass day_class = {.draw_content = draw_day, .get_drawn_bounds = view_draws_nearby, .get_accessibility = get_day_accessibility, .deinit = deinit_day};
 static const ViewClass header_class = {.deinit = deinit_day};
 static const ViewClass calendar_class = {
 	.fitting_size = fitting_size, .layout_subviews = layout_subviews, .draw_content = draw_content, .get_opacity = get_opacity,

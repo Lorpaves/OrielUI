@@ -82,7 +82,21 @@ static void SDLCALL deinit_segment(View *view) {
 	label_deinit(&TO_VIEW(view, Segment)->label); // 图标随子视图释放
 }
 
-static const ViewClass segment_class = {.draw_content = draw_segment, .get_drawn_bounds = view_draws_nearby, .deinit = deinit_segment};
+static void SDLCALL get_segment_accessibility(const View *view, AccessibilityElement *element) {
+	static const AccessibilityRole roles[] = {
+		[SEGMENT_SWITCH_TRACKING_SELECT_ONE] = ACCESSIBILITY_ROLE_RADIO_BUTTON, [SEGMENT_SWITCH_TRACKING_SELECT_ANY] = ACCESSIBILITY_ROLE_CHECK_BOX, [SEGMENT_SWITCH_TRACKING_MOMENTARY] = ACCESSIBILITY_ROLE_BUTTON
+	};
+	const Segment *segment = TO_VIEW(view, Segment);
+	const SegmentedControl *control = TO_VIEW(view->parent, SegmentedControl);
+	const char *label = label_get_text(&segment->label);
+	element->role = roles[control->tracking_mode];
+	element->label = label && *label ? label : view->tool_tip; // 只有图标的一段
+	element->value = segment->selected;
+	element->selected = segment->selected;
+	element->enabled = control->enabled && segment->enabled;
+}
+
+static const ViewClass segment_class = {.draw_content = draw_segment, .get_drawn_bounds = view_draws_nearby, .get_accessibility = get_segment_accessibility, .deinit = deinit_segment};
 
 static void update_segment(Segment *segment, ControlSize size) {
 	const ControlBezelMetrics *bezel = control_get_bezel_metrics(size);
@@ -127,7 +141,7 @@ static void SDLCALL get_accessibility(const View *view, AccessibilityElement *el
 	const SegmentedControl *control = TO_VIEW(view, SegmentedControl);
 	const Segment *segment = get_segment(control, control->selected_segment);
 	element->role = control->tracking_mode == SEGMENT_SWITCH_TRACKING_SELECT_ONE ? ACCESSIBILITY_ROLE_RADIO_GROUP : ACCESSIBILITY_ROLE_GROUP;
-	element->label = segment ? label_get_text(&segment->label) : NULL;
+	element->label = segment && control->tracking_mode == SEGMENT_SWITCH_TRACKING_SELECT_ONE ? label_get_text(&segment->label) : NULL; // 其他的由每一段说明
 	element->value = control->selected_segment;
 	element->enabled = control->enabled;
 }
@@ -287,6 +301,11 @@ void segmented_control_set_segment_enabled(SegmentedControl *control, int index,
 	Segment *segment = get_segment(control, index);
 	if (segment) segment->enabled = enabled;
 	view_set_needs_display(&control->base);
+}
+
+bool segmented_control_set_tool_tip(SegmentedControl *control, int index, const char *tool_tip) {
+	Segment *segment = get_segment(control, index);
+	return segment && view_set_tool_tip(&segment->base, tool_tip);
 }
 
 void segmented_control_set_control_size(SegmentedControl *control, ControlSize size) {

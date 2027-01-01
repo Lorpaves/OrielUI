@@ -1,6 +1,7 @@
 #pragma once
 #include "Control.h"
 #include "View/View.h"
+#include <SDL3_ttf/SDL_ttf.h>
 
 // 几种控件共用的画法。坐标都与视图的 x、y 相同。
 bool control_draw_shape(SDL_FRect rect, float corner_radius, SDL_Color color, ViewDrawContext *ctx); // 圆角矩形
@@ -8,13 +9,15 @@ bool control_draw_shape(SDL_FRect rect, float corner_radius, SDL_Color color, Vi
 // 按钮、下拉选择和分段选择共用的尺寸。
 typedef struct ControlBezelMetrics {
 	float height, corner_radius;
-	float padding, vertical_padding; // 到文字的距离
+	float padding; // 到文字左右的距离
 	float font_size;
 	float icon_size;    // 图标的边长
 	float icon_padding; // 分段选择中只有图标时，左右的距离
 } ControlBezelMetrics;
 
 const ControlBezelMetrics *control_get_bezel_metrics(ControlSize size);
+// 文字到上下边缘的距离，让只有一行时的高度总是等于 height。各个平台的字体行高不同。
+float control_get_vertical_padding(ControlSize size, TTF_Font *font);
 #define CONTROL_ICON_GAP 2.0f // 图标到文字的距离
 void control_set_icon_size(View *icon, ControlSize size); // 大小固定为 icon_size
 

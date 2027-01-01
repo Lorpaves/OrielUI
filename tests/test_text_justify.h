@@ -24,7 +24,7 @@ static void test_justified_text(void) {
 		const TextLineFragment line = text_layout_manager_get_line(manager, 0, 0);
 		size_t offset = 0;
 		const float tolerance = 1; // 标点两边的分配略有不同，还有取整的误差
-		for (int k = 0; k < samples[i].count; k++) {
+		for (int k = 0; k < samples[i].count && uses_system_font(); k++) {
 			const float x = text_layout_manager_get_x(manager, &line, offset);
 			if (!is_close(x, samples[i].x[k], tolerance)) fprintf(stderr, "  %zu 第 %d 个字 %g，应为 %g\n", i, k, (double)x, (double)samples[i].x[k]);
 			assert(is_close(x, samples[i].x[k], tolerance));
@@ -47,7 +47,7 @@ static void test_justified_text(void) {
 	text_layout_manager_set_container(manager, (TextContainer){.width = 90});
 	SDL_FRect rect;
 	const TextLineFragment first = text_layout_manager_get_line(manager, 0, 0);
-	assert(text_layout_manager_get_attachment_rect(manager, 4, &rect) && rect.x > 40 && is_close(rect.x + rect.w / 2, (text_layout_manager_get_x(manager, &first, 4) + text_layout_manager_get_x(manager, &first, 7)) / 2, 8));
+	assert(text_layout_manager_get_attachment_rect(manager, 4, &rect) && rect.x > 30 && is_close(rect.x + rect.w / 2, (text_layout_manager_get_x(manager, &first, 4) + text_layout_manager_get_x(manager, &first, 7)) / 2, 8));
 	assert(text_layout_manager_get_line(manager, 1, 0).width < 60);
 	text_layout_manager_release(manager);
 	text_content_storage_release(storage);

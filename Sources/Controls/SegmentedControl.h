@@ -54,4 +54,5 @@ void segmented_control_set_selected(SegmentedControl *control, int segment, bool
 bool segmented_control_is_selected(const SegmentedControl *control, int segment);
 void segmented_control_set_enabled(SegmentedControl *control, bool enabled);
 void segmented_control_set_segment_enabled(SegmentedControl *control, int segment, bool enabled); // 单独关闭一段
+bool segmented_control_set_tool_tip(SegmentedControl *control, int segment, const char *tool_tip); // 与 setToolTip:forSegment: 相同，也是只有图标的一段供读屏软件使用的名称
 void segmented_control_set_control_size(SegmentedControl *control, ControlSize size);

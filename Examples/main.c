@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
 	if (argc > 1 && SDL_strcmp(argv[1], "--review") == 0) return render_demo(DEMO_REVIEW, argc > 2 ? argv[2] : NULL);
 	if (argc > 1 && SDL_strcmp(argv[1], "--controls") == 0) return control_demo_run(argc > 2 ? argv[2] : NULL);
 	if (argc > 1 && SDL_strcmp(argv[1], "--windows") == 0) return window_demo_run();
+	setvbuf(stdout, NULL, _IONBF, 0); // 中途停止时也能看到进行到哪一项
 	test();
 	// root_view = init_root_view();
 	// root_view = view_create();

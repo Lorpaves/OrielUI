@@ -241,7 +241,15 @@ static void SDLCALL deinit_view(View *view) {
 	stepper_deinit(TO_VIEW(view, Stepper));
 }
 
+static bool SDLCALL perform_accessibility_action(View *view, AccessibilityAction action) {
+	Stepper *stepper = TO_VIEW(view, Stepper);
+	if (action == ACCESSIBILITY_ACTION_SHOW_MENU) return false;
+	if (action != ACCESSIBILITY_ACTION_PRESS && stepper->enabled) step(stepper, action == ACCESSIBILITY_ACTION_DECREMENT);
+	return true;
+}
+
 static const ViewClass stepper_class = {
+	.perform_accessibility_action = perform_accessibility_action,
 	.fitting_size = fitting_size, .get_min_width = get_min_width, .get_min_height = get_min_height, .draw_content = draw_content, .update = update,
 	.get_drawn_bounds = view_draws_nearby, .focus_ring_mask_bounds = focus_ring_mask_bounds, .get_accessibility = get_accessibility, .deinit = deinit_view
 };

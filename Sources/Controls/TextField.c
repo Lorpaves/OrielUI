@@ -992,7 +992,29 @@ static void SDLCALL get_accessibility(const View *view, AccessibilityElement *el
 	element->enabled = field->enabled;
 }
 
+static void SDLCALL get_accessibility_selection(const View *view, size_t *start, size_t *end) {
+	const TextField *field = TO_VIEW(view, TextField);
+	*start = get_start(field);
+	*end = get_end(field);
+}
+
+static void SDLCALL set_accessibility_selection(View *view, size_t start, size_t end) {
+	TextField *field = TO_VIEW(view, TextField);
+	text_field_select(field, SDL_min(start, field->length), SDL_min(end, field->length));
+}
+
+static SDL_FRect SDLCALL get_accessibility_rect(View *view, size_t start, size_t end) {
+	TextField *field = TO_VIEW(view, TextField);
+	TextLayout *layout = get_layout(field);
+	const float origin = get_origin(field, layout), height = get_line_height(field), inner_height = view->height - view->padding.top - view->padding.bottom;
+	const float from = layout ? get_text_x(field, layout, SDL_min(start, field->length)) : 0, to = layout ? get_text_x(field, layout, SDL_min(end, field->length)) : 0;
+	return (SDL_FRect){origin + SDL_min(from, to), view->y + view->padding.top + (inner_height - height) / 2, SDL_fabsf(to - from), height};
+}
+
+static const AccessibilityText accessibility_text = {get_accessibility_selection, set_accessibility_selection, get_accessibility_rect};
+
 const ViewClass text_field_class = {
+	.accessibility_text = &accessibility_text,
 	.fitting_size = fitting_size, .get_min_width = get_min_width,
 	.draw_content = draw_content, .get_drawn_bounds = view_draws_nearby, .update = update, .get_accessibility = get_accessibility, .deinit = deinit_view
 };

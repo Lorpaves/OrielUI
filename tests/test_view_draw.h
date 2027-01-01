@@ -188,6 +188,15 @@ static void test_view_draw(void) {
 	printf("PASS: view_draw layout, shadow order, batching and growth\n");
 }
 
+// 从系统读取的位置和宽度只适合系统的字体，其他平台的字体不同，只检查规则。
+static bool uses_system_font(void) {
+#ifdef SDL_PLATFORM_MACOS
+	return true;
+#else
+	return false;
+#endif
+}
+
 static void init_box(View *view, float width, float height) {
 	view_init(view);
 	view->sizing_rule_horizontal = view->sizing_rule_vertical = SIZING_RULE_FIXED;

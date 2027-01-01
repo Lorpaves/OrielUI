@@ -390,8 +390,8 @@ bool font_manager_init(void) {
 void font_manager_deinit(void) {
 	text_layout_worker_stop();
 	if (!font_manager) return;
+	system_text_quit(); // 里面可能有打开的字体，要在 TTF_Quit 之前关闭
 	font_manager_deinit_thread();
-	system_text_quit();
 }
 
 void font_manager_deinit_thread(void) {

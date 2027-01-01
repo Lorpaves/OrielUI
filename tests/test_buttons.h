@@ -195,6 +195,10 @@ static void SDLCALL destroy_pop_up(PopUpButton *button) {
 }
 
 static void test_pop_up_button(void) {
+	if (!menu_can_position_item()) { // 使用系统的菜单，不画在窗口里
+		printf("SKIP: %s，菜单由系统显示\n", __func__);
+		return;
+	}
 	View root;
 	init_box(&root, 400, 300);
 	root.padding = (EdgeInset){.top = 100, .left = 100};
@@ -293,6 +297,10 @@ static void SDLCALL run_own_action(MenuItem *item) {
 }
 
 static void test_pull_down_button(void) {
+	if (!menu_can_position_item()) { // 与上面相同
+		printf("SKIP: %s，菜单由系统显示\n", __func__);
+		return;
+	}
 	View root;
 	init_box(&root, 400, 300);
 	root.padding = (EdgeInset){.top = 50, .left = 100};

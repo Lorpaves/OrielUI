@@ -59,6 +59,7 @@
 #include "test_color_pages.h"
 #include "test_dialogs.h"
 #include "test_toolbar.h"
+#include "test_accessibility.h"
 
 void test(){
 	test_horizontal_grow_width();
@@ -400,6 +401,7 @@ void test(){
 	test_file_panel();
 	test_toolbar();
 	test_toolbar_window();
+	test_accessibility();
 	test_text_view_styles();
 	test_text_view_lists();
 	test_text_view_multiple();

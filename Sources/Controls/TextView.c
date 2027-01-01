@@ -2726,8 +2726,30 @@ static void SDLCALL get_accessibility(const View *base, AccessibilityElement *el
 	element->label = view->placeholder_storage;
 	// 自定义的来源可能很长，只提供光标所在的一段。
 	element->text = text_content_storage_has_source(view->storage) ? text_content_storage_get_slice(view->storage, get_primary(view)->caret).string : text_content_storage_get_string(view->storage);
-	element->enabled = view->editable;
+	element->enabled = view->editable || view->selectable;
+	element->read_only = !view->editable;
 }
+
+static void SDLCALL get_accessibility_selection(const View *base, size_t *start, size_t *end) {
+	text_view_get_selection(to_text(base), start, end);
+}
+
+static void SDLCALL set_accessibility_selection(View *base, size_t start, size_t end) {
+	TextView *view = to_text(base);
+	text_view_select(view, SDL_min(start, get_length(view)), SDL_min(end, get_length(view)));
+	text_view_scroll_range_to_visible(view, (StringRange){SDL_min(start, get_length(view)), 0});
+}
+
+static SDL_FRect SDLCALL get_accessibility_rect(View *base, size_t start, size_t end) {
+	TextView *view = to_text(base);
+	start = SDL_min(start, get_length(view));
+	const TextLineFragment line = text_layout_manager_get_line_for(view->manager, start, false);
+	const float left = text_layout_manager_get_x(view->manager, &line, start), right = text_layout_manager_get_x(view->manager, &line, SDL_clamp(end, start, line.end));
+	const SDL_FPoint corner = view_convert_from_root(base, view_convert_to_root(&view->content, (SDL_FPoint){view->content.x + SDL_min(left, right), view->content.y + line.y}));
+	return (SDL_FRect){corner.x, corner.y, SDL_fabsf(right - left), line.height};
+}
+
+static const AccessibilityText accessibility_text = {get_accessibility_selection, set_accessibility_selection, get_accessibility_rect};
 
 static const ViewClass content_class = {
 	.fitting_size = fitting_size, .get_min_width = get_min_width, .layout_subviews = layout_content, .draw_content = draw_content, .get_drawn_bounds = view_draws_nearby
@@ -2740,6 +2762,7 @@ static const ViewClass *get_class(void) {
 	view_class.prepare_draw = prepare_draw;
 	view_class.update = update;
 	view_class.get_accessibility = get_accessibility;
+	view_class.accessibility_text = &accessibility_text;
 	view_class.deinit = deinit_view;
 	return &view_class;
 }

@@ -1442,6 +1442,23 @@ static void SDLCALL deinit_view(View *view) {
 	table->loaded = false;
 }
 
+static void SDLCALL get_accessibility(const View *view, AccessibilityElement *element) {
+	const TableView *table = TO_VIEW(view, TableView);
+	element->role = ACCESSIBILITY_ROLE_TABLE;
+	element->value = table->selected_row;
+	element->max_value = table->count;
+}
+
+static bool SDLCALL get_accessibility_row(const View *view, const View *row_view, AccessibilityElement *element) {
+	const TableView *table = TO_VIEW(view, TableView);
+	const int row = table_view_get_row(table, row_view);
+	if (row < 0) return false;
+	element->role = ACCESSIBILITY_ROLE_ROW;
+	element->value = row;
+	element->selected = table_view_is_selected(table, row);
+	return true;
+}
+
 static const ViewClass *get_class(void) {
 	static ViewClass view_class;
 	if (view_class.superclass) return &view_class;
@@ -1452,6 +1469,8 @@ static const ViewClass *get_class(void) {
 	view_class.prepare_draw = prepare_draw;
 	view_class.draw_content = draw_content;
 	view_class.draw_above = draw_above;
+	view_class.get_accessibility = get_accessibility;
+	view_class.get_accessibility_row = get_accessibility_row;
 	view_class.deinit = deinit_view;
 	return &view_class;
 }

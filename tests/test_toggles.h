@@ -141,7 +141,7 @@ static void test_check_box(void) {
 	button_set_action(&box, note_state, &clicks, NULL);
 	view_add_subview(&root, &box.base);
 	view_layout(&root);
-	assert(box.label.base.x == box.base.x + 22 && box.base.height == 16 && box.state == CONTROL_STATE_OFF);
+	assert(box.label.base.x == box.base.x + 22 && box.base.height == SDL_max(16, box.label.base.height) && box.state == CONTROL_STATE_OFF);
 
 	// 点击方框和标题都可以，调用动作 时已经改变。移到外面松开不改变。
 	click_toggle(&root, 5, 5);

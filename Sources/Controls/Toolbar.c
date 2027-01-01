@@ -451,8 +451,13 @@ static void SDLCALL deinit_toolbar(View *view) {
 	toolbar->overflow_menu = NULL;
 }
 
+static void SDLCALL get_accessibility(const View *view, AccessibilityElement *element) {
+	(void)view;
+	element->role = ACCESSIBILITY_ROLE_TOOLBAR;
+}
+
 static const ViewClass toolbar_class = {
-	.fitting_size = fitting_size, .get_min_width = get_min_width, .layout_subviews = layout_subviews, .update = update, .did_move_to_window = did_move_to_window,
+	.get_accessibility = get_accessibility, .fitting_size = fitting_size, .get_min_width = get_min_width, .layout_subviews = layout_subviews, .update = update, .did_move_to_window = did_move_to_window,
 	.window_did_become_key = window_key_changed, .window_did_resign_key = window_key_changed, .deinit = deinit_toolbar
 };
 

@@ -344,6 +344,7 @@ static void test_window_objects(void) {
 	local = (WindowDelegate){0}; // 之后不再依赖这份方法表
 	assert(replaced == 1 && window_get_context(first) == &closed_context);
 	window_set_content_size(first, 260, 120);
+	SDL_SyncWindow(first->handle); // X11 上不会立即生效
 	send_window_event(first, SDL_EVENT_WINDOW_RESIZED);
 	assert(window_calls_are("resize ") && root->width == 260);
 	window_set_content_min_size(first, 150, 80);

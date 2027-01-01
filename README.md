@@ -75,6 +75,10 @@ target_link_libraries(应用 cview::cview)
 - 用 `button_set_action` 注册动作及其上下文；`button_set_radio_group` 单独指定同一父视图中的互斥组，未设置时不分组。`window_set_delegate` 复制代理方法表。传了上下文释放函数时，每次设置都交给控件一份所有权，替换、清除或销毁时归还。避免上下文再强持有控件自身。菜单、菜单项和手势用 `menu_set_context`、`menu_item_set_context` 和 `gesture_set_context`，`event_add_local_monitor` 和 `animation_on_complete` 直接传入，规则相同，回调途中替换或销毁时等到它返回才释放。
 - 视图和窗口只能在主线程使用。其他线程用 `application_perform_on_main_thread` 回到主线程。主循环休眠时改变视图会自动唤醒它，如 macOS 上 GCD 的主队列和 Swift 的 `MainActor` 中的代码。Linux 和 Windows 的主循环不执行这两种任务，Swift 中在 `application_run` 之前调用 `CViewMainActor` 的 `MainActorExecutor.install()`，C 中自己转交给上面的函数。
 
+## 读屏软件
+
+窗口中的控件和文字自动交给系统，不需要设置：macOS 为 VoiceOver，Windows 为“讲述人”和 NVDA，Linux 为 Orca。只有图标的按钮用 `view_set_accessibility_label` 说明用途，没有时使用它的提示；图片没有名称时会跳过。自己写的控件实现 `ViewClass` 的 `get_accessibility`。Windows 上只提供输入框的全部内容，还不能按字和行阅读。
+
 ## macOS 上的语言
 
 输入框的右键菜单等由系统提供的文字，按应用声明支持的语言显示，没有声明时为英文。在 `Info.plist` 的 `CFBundleLocalizations` 中列出，没有打包成 `.app` 的程序可以在链接时放进去，见 `Examples/Info.plist` 和 `CMakeLists.txt`。
@@ -192,6 +196,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪、按渐变淡出、滤镜，以及跳过屏幕以外的视图 |
 | `ViewCapture` | 把视图存成图片，与 `NSView` 的 `cacheDisplayInRect:toBitmapImageRep:` 相同 |
 | `ViewInternal.h` | 只供以上几个文件和 `Animation` 使用 |
+| `AccessibilityTree` | 由视图树得到读屏软件看到的元素，以及通知它变化 |
 | `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同。用户打开“减弱动态效果”时 `animation_prefers_reduced_motion` 返回 `true` |
 | `ImageDraw` | 在视图中画一张图片，由 `Image`、`Shape` 和富文本共用 |
 | `PathDraw` | 在视图中使用 `Path`，由 `Shape` 和 `clip_path` 共用 |
@@ -267,6 +272,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemTextMenu` | 系统为文字准备的整份右键菜单，包括查询、翻译、共享、字体、替换、转换和语音 | `.m` | 没有，由 `Controls/TextEditing` 列出 | 没有，由 `Controls/TextEditing` 列出 |
 | `SystemToolbar` | 把内容延伸到标题栏下面，拖动空白处移动窗口 | `.m` | `.c`，没有，工具栏在标题栏下面 | `.c`，没有，工具栏在标题栏下面 |
 | `SystemSearch` | 在浏览器中搜索选中的文字 | `.m`，系统设置的搜索引擎 | `.c`，必应 | `.c`，必应 |
+| `SystemAccessibility` | 把窗口中的元素交给读屏软件 | `.m`，NSAccessibility | `_linux.c`，AT-SPI，运行时加载 libdbus | `_windows.c`，UI Automation |
 | `SystemAlert` | 系统的提示框 | `.m` | `.c`，没有，由 `Controls/Alert` 自己画 | `_windows.c`，任务对话框 |
 | `SystemFilePanel` | 系统的打开和保存文件的窗口 | `.m` | `.c`，由 SDL 打开 | `.c`，由 SDL 打开 |
 | `SystemSheet` | 附在窗口上的表单 | `.m` | `.c`，没有，由 `Window` 显示为居中的模态窗口 | `.c`，与 Linux 相同 |

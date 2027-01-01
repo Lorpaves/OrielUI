@@ -626,6 +626,7 @@ void view_attach_window(View *root, SDL_Window *window) {
 	if (SDL_GetBooleanProperty(properties, ATTACHED_PROPERTY, false)) return;
 	SDL_SetBooleanProperty(properties, ATTACHED_PROPERTY, true);
 	view_attach_dragging(window);
+	accessibility_attach(window);
 	system_mouse_attach(window, accepts_first_mouse);
 	system_menu_attach_key(window);
 }

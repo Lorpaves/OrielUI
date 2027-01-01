@@ -284,7 +284,13 @@ bool image_init(Image *image, const char *path) {
 	return image_init_scaled(image, path, 0);
 }
 
+static void SDLCALL get_accessibility(const View *view, AccessibilityElement *element) {
+	element->role = ACCESSIBILITY_ROLE_IMAGE; // 用 view_set_accessibility_label 说明内容
+	element->label = view->tool_tip;
+}
+
 static const ViewClass image_class = {
+	.get_accessibility = get_accessibility,
 	.fitting_size = fitting_size, .get_min_width = no_min_size, .get_min_height = no_min_size,
 	.draw_content = image_draw, .draws_single_layer = true, .get_drawn_bounds = get_drawn_bounds,
 	.update = image_update, .animatable = animatable, .deinit = deinit_view

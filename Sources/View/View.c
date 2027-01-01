@@ -409,6 +409,7 @@ void view_destroy(View *view) {
 	while (view->first_child) { view_destroy(view->first_child); }
 	view_forget_states(view);
 	view_forget_events(view);
+	accessibility_forget(view);
 	animation_deinit(view);
 	if (view->internal.clip_cache) {
 		path_cache_clear(view->internal.clip_cache);

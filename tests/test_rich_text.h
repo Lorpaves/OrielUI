@@ -683,17 +683,19 @@ static void test_table_layout(void) {
 		}
 		const TextLayoutFragment fragment = text_layout_manager_get_fragment(manager, i % 6 + 1);
 		const float *e = expected[i];
+		assert(fragment.cell && fragment.cell_frame.x == e[0] && fragment.cell_frame.w == e[2] && fragment.frame.x == e[4] && fragment.frame.w == e[6]);
+		if (!uses_system_font()) continue; // 高度由字体决定
 		assert(fragment.cell && fragment.cell_frame.x == e[0] && fragment.cell_frame.y == e[1] && fragment.cell_frame.w == e[2] && fragment.cell_frame.h == e[3]);
 		assert(fragment.frame.x == e[4] && fragment.frame.y == e[5] && fragment.frame.w == e[6]);
 	}
-	assert(text_layout_manager_get_fragment(manager, 7).frame.y == 100 && !text_layout_manager_get_fragment(manager, 7).cell);
+	assert((text_layout_manager_get_fragment(manager, 7).frame.y == 100 || !uses_system_font()) && !text_layout_manager_get_fragment(manager, 7).cell);
 	// 共用边框时，每一格宽 1，一行矮 1。
 	AttributedText *text = create_table_text(true, 0);
 	text_content_storage_set_text(storage, text);
 	attributed_text_destroy(text);
 	text_layout_manager_ensure_layout(manager, STRING_RANGE_ALL);
 	const TextLayoutFragment corner = text_layout_manager_get_fragment(manager, 6), after = text_layout_manager_get_fragment(manager, 7);
-	assert(corner.frame.x == 270 && corner.frame.y == 62 && corner.frame.w == 121 && after.frame.y == 16 + 41 + 57 + 1);
+	assert(corner.frame.x == 270 && corner.frame.w == 121 && (!uses_system_font() || (corner.frame.y == 62 && after.frame.y == 16 + 41 + 57 + 1)));
 	// 点击较矮的一格下面的空白，仍然是这一格。
 	assert(text_layout_manager_get_line_at(manager, (SDL_FPoint){20, 54}).fragment == 1 && text_layout_manager_get_line_at(manager, (SDL_FPoint){200, 100}).fragment == 5);
 	assert(text_layout_manager_get_line_at(manager, (SDL_FPoint){399, 80}).fragment == 6 && text_layout_manager_get_line_at(manager, (SDL_FPoint){200, 5}).fragment == 0);

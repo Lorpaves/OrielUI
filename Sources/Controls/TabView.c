@@ -49,7 +49,16 @@ static void SDLCALL deinit_tab(View *view) {
 	tab->view = NULL;
 }
 
-static const ViewClass tab_class = {.deinit = deinit_tab};
+static void SDLCALL get_tab_accessibility(const View *view, AccessibilityElement *element) {
+	const TabView *tabs = get_tabs(view->parent);
+	int index = 0;
+	for (const View *other = tabs->pill.next_sibling; other && other != view; other = other->next_sibling) index++;
+	element->role = ACCESSIBILITY_ROLE_TAB;
+	element->label = label_get_text(&TO_VIEW(view, Tab)->label);
+	element->value = element->selected = index == tabs->selected_index;
+}
+
+static const ViewClass tab_class = {.get_accessibility = get_tab_accessibility, .deinit = deinit_tab};
 
 static bool SDLCALL layout_bar(View *view, LayoutStep step) {
 	TabView *tabs = get_tabs(view);
@@ -202,7 +211,7 @@ static const ViewResponder bar_responder = {
 static void update_tab(const TabView *tabs, Tab *tab) {
 	const ControlBezelMetrics *bezel = get_bezel(tabs);
 	tab->base.padding = (EdgeInset){.left = bezel->padding, .right = bezel->padding};
-	tab->base.min_height = bezel->height - BAR_INSET * 2;
+	tab->base.min_height = tab->base.max_height = bezel->height - BAR_INSET * 2; // 有的字体行高更大
 	label_set_font(&tab->label, bezel->font_size, FONT_WEIGHT_REGULAR);
 }
 

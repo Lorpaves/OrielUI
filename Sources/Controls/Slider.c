@@ -164,7 +164,10 @@ static void SDLCALL get_accessibility(const View *view, AccessibilityElement *el
 	element->enabled = slider->enabled;
 }
 
+static bool SDLCALL perform_accessibility_action(View *view, AccessibilityAction action);
+
 static const ViewClass slider_class = {
+	.perform_accessibility_action = perform_accessibility_action,
 	.fitting_size = fitting_size, .get_min_width = get_min_width, .get_min_height = get_min_height, .prepare_draw = prepare_draw,
 	.draw_content = draw_content, .get_drawn_bounds = view_draws_nearby, .focus_ring_mask_bounds = focus_ring_mask_bounds, .animatable = animatable,
 	.get_accessibility = get_accessibility
@@ -261,6 +264,15 @@ static bool SDLCALL press_began(View *view, const KeyPress *press) {
 		default: return false;
 	}
 	if (change(slider, value, ANIMATION_NONE)) send_change(slider);
+	return true;
+}
+
+static bool SDLCALL perform_accessibility_action(View *view, AccessibilityAction action) {
+	Slider *slider = TO_VIEW(view, Slider);
+	if (action == ACCESSIBILITY_ACTION_SHOW_MENU) return false;
+	if (action == ACCESSIBILITY_ACTION_PRESS || !slider->enabled || slider->tracking) return true; // 点正中间会改变数值
+	const double range = slider->max_value - slider->min_value, step = stops_at_ticks(slider) ? slider->tick_mark_count > 1 ? range / (slider->tick_mark_count - 1) : 0 : range * KEY_STEP;
+	if (change(slider, slider->value + (action == ACCESSIBILITY_ACTION_INCREMENT ? step : -step), ANIMATION_NONE)) send_change(slider);
 	return true;
 }
 

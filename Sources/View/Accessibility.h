@@ -1,35 +1,9 @@
 #pragma once
-#include <stdbool.h>
+#include "Foundation/AccessibilityRole.h"
+#include <SDL3/SDL.h>
 
-// 控件是什么、现在的数值，供 VoiceOver 等读屏软件使用，与 NSAccessibility 相同。现在只有控件提供，还没有交给系统。
-typedef enum AccessibilityRole {
-	ACCESSIBILITY_ROLE_NONE, // 读屏软件会跳过，如只用来排列的视图
-	ACCESSIBILITY_ROLE_BUTTON,
-	ACCESSIBILITY_ROLE_CHECK_BOX,
-	ACCESSIBILITY_ROLE_RADIO_BUTTON,
-	ACCESSIBILITY_ROLE_SWITCH,
-	ACCESSIBILITY_ROLE_SLIDER,
-	ACCESSIBILITY_ROLE_PROGRESS_INDICATOR,
-	ACCESSIBILITY_ROLE_BUSY_INDICATOR, // 转圈，不知道进度
-	ACCESSIBILITY_ROLE_POP_UP_BUTTON, // 下拉选择，label 为选中的一项
-	ACCESSIBILITY_ROLE_MENU_BUTTON,
-	ACCESSIBILITY_ROLE_RADIO_GROUP,   // 只能选一个的分段选择，label 和 value 为选中的一段
-	ACCESSIBILITY_ROLE_GROUP,
-	ACCESSIBILITY_ROLE_STEPPER,
-	ACCESSIBILITY_ROLE_TEXT_FIELD, // 输入框，label 为提示，text 为内容
-	ACCESSIBILITY_ROLE_TEXT_AREA,  // 多行输入框，text 为全部内容
-	ACCESSIBILITY_ROLE_SEARCH_FIELD,
-	ACCESSIBILITY_ROLE_SECURE_TEXT_FIELD, // 不提供内容
-	ACCESSIBILITY_ROLE_COMBO_BOX,
-	ACCESSIBILITY_ROLE_TAB_GROUP,          // 标签页，label 和 value 为选中的一页
-	ACCESSIBILITY_ROLE_DISCLOSURE_TRIANGLE, // 折叠的箭头，展开时 value 为 1
-	ACCESSIBILITY_ROLE_SPLIT_GROUP,
-	ACCESSIBILITY_ROLE_DATE_FIELD, // 日期选择，text 为显示的内容
-	ACCESSIBILITY_ROLE_CALENDAR,   // 月历，label 为显示的月份，value 为选中的日期从 1970 年开始的天数
-	ACCESSIBILITY_ROLE_COLOR_WELL,
-	ACCESSIBILITY_ROLE_TABLE,
-	ACCESSIBILITY_ROLE_OUTLINE     // 树形列表
-} AccessibilityRole;
+// 控件是什么、现在的数值，供 VoiceOver、Orca 和“讲述人”等读屏软件使用，与 NSAccessibility 相同。
+// 由视图树自动生成，控件和文字不需要设置。只有图标的按钮用 view_set_accessibility_label 说明用途，没有时使用它的提示。
 
 typedef struct AccessibilityElement {
 	AccessibilityRole role;
@@ -38,4 +12,25 @@ typedef struct AccessibilityElement {
 	double value;      // 复选框、单选按钮和开关为 0 或 1，半选为 2
 	double min_value, max_value; // 滑块、进度条和步进器的范围
 	bool enabled;
+	bool read_only;    // 输入框的内容可以选择，不能修改
+	bool selected;     // 行、标签、分段和日期是否选中
 } AccessibilityElement;
+
+typedef enum AccessibilityAction {
+	ACCESSIBILITY_ACTION_PRESS, // 没有处理时等于点击正中间
+	ACCESSIBILITY_ACTION_INCREMENT,
+	ACCESSIBILITY_ACTION_DECREMENT,
+	ACCESSIBILITY_ACTION_SHOW_MENU
+} AccessibilityAction;
+
+// 输入框中选中的部分，位置以字节为单位，相对于 AccessibilityElement 的 text。
+typedef struct View View;
+typedef struct AccessibilityText {
+	void (SDLCALL *get_selection)(const View *view, size_t *start, size_t *end);
+	void (SDLCALL *set_selection)(View *view, size_t start, size_t end);
+	SDL_FRect (SDLCALL *get_range_rect)(View *view, size_t start, size_t end); // 与 view 的 x、y 使用同一坐标，几行时为第一行的部分
+} AccessibilityText;
+
+// 代替控件自己的名称，与 setAccessibilityLabel: 相同，会复制一份。NULL 为恢复。普通的视图设置之后也会被读出来，成为一组。
+bool view_set_accessibility_label(View *view, const char *label);
+const char *view_get_accessibility_label(const View *view); // 没有设置时为 NULL

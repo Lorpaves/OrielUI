@@ -1159,6 +1159,7 @@ bool view_update(View *root, Uint64 now, Uint64 *next) {
 	if (view_root_is_alive()) changed |= view_update_dragging(root, now, next);
 	if (view_root_is_alive()) view_update_pointer(root);
 	if (view_root_is_alive()) view_update_tool_tip(root, now, next);
+	if (view_root_is_alive()) accessibility_update(root, now, next);
 	if (!view_unguard_root(&guard)) return true; // 回调中已经销毁
 	return view_take_needs_display(root) || changed;
 }

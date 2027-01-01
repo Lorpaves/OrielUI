@@ -144,7 +144,13 @@ bool label_set_font(Label *label, float size, FontWeight weight) {
 	return true;
 }
 
+static void SDLCALL get_accessibility(const View *view, AccessibilityElement *element) {
+	element->role = ACCESSIBILITY_ROLE_STATIC_TEXT;
+	element->label = label_get_text(TO_VIEW(view, Label));
+}
+
 static const ViewClass label_class = {
+	.get_accessibility = get_accessibility,
 	.fitting_size = fitting_size, .get_min_width = get_min_width, .layout_subviews = layout_subviews,
 	.draw_content = label_draw, .draws_single_layer = true, .get_drawn_bounds = view_draws_nearby,
 	.animatable = animatable, .deinit = deinit_view

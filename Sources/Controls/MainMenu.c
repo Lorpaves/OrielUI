@@ -83,10 +83,12 @@ static char *translate(char *english, char *chinese) {
 	return prefers_chinese() ? chinese : english;
 }
 
+#ifdef SDL_PLATFORM_APPLE
 static void add_command(Menu *menu, char *title, void (SDLCALL *action)(MenuItem *item), SDL_Keycode key, SDL_Keymod extra) {
 	MenuItem *item = menu_add_item(menu, title, action, key);
 	if (item) item->key_equivalent_modifiers |= extra;
 }
+#endif
 
 static void write_title(char *out, size_t size, char *english, char *chinese, const char *name) {
 	bool uses_chinese = prefers_chinese();

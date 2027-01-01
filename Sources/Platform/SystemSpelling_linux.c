@@ -1,5 +1,6 @@
 // 使用安装的 Enchant，与 GTK 程序相同，运行时才加载，没有安装时不检查拼写。
 #include "SystemSpellingInternal.h"
+#include <sys/types.h>
 
 typedef struct EnchantBroker EnchantBroker;
 typedef struct EnchantDict EnchantDict;

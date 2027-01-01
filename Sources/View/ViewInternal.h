@@ -35,6 +35,10 @@ void view_guard_root(RootGuard *guard, const View *root);
 bool view_unguard_root(RootGuard *guard); // 返回 root 是否仍然存在
 bool view_root_is_alive(void);            // 最里面的一层，没有时为 true
 bool view_is_tracking_touch(void);  // 正在处理按下，这时不滚动
+void accessibility_attach(SDL_Window *window);   // 让读屏软件读取窗口中的内容，见 AccessibilityTree.c
+const struct SystemAccessibilitySource *accessibility_get_source(void); // 供测试使用
+void accessibility_forget(const View *view);    // view 即将销毁
+void accessibility_update(View *root, Uint64 now, Uint64 *next); // 有读屏软件时，通知它变化
 void view_forget_events(View *view); // view 即将销毁，不再向它发送事件，并释放它的手势
 // 依次调用 method 时，view 可能在回调中销毁。返回 view 是否仍然存在，用法见 Responder.c。
 void view_guard(View *view);

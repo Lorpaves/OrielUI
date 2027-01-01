@@ -13,10 +13,13 @@ static SDL_FPoint get_character_point(const TextView *view, size_t offset) {
 }
 
 // 在 from 处按住 delay 毫秒，拖到 to 的左边松开。
+static SDL_Keymod drag_modifiers; // 按下之后再按住的键，如复制。其他平台上按住 Ctrl 点击为再选一处
+
 static void drag_text(View *root, const TextView *view, size_t from, const TextView *target, size_t to, int delay) {
 	const SDL_FPoint start = get_character_point(view, from), middle = get_character_point(target, to), end = {middle.x - 2, middle.y};
 	press_times(root, start.x, start.y, 1);
 	SDL_Delay((Uint32)delay);
+	SDL_SetModState(drag_modifiers);
 	drag_held(root, start.x + 5, start.y);
 	drag_held(root, end.x, end.y);
 	release_held(root, end.x, end.y);
@@ -59,11 +62,12 @@ static void test_text_drag(void) {
 	drag_text(&root, view, 5, view, 7, 160);
 	assert(SDL_strcmp(text_view_get_text(view), "one two three") == 0 && has_selected(view, 4, 8));
 	// 按住 Option 为复制，拖到另一个输入框也是复制。
-	SDL_SetModState(SDL_KMOD_LALT);
+	drag_modifiers = SDL_KMOD_LALT;
 #ifndef SDL_PLATFORM_APPLE
-	SDL_SetModState(SDL_KMOD_LCTRL);
+	drag_modifiers = SDL_KMOD_LCTRL;
 #endif
 	drag_text(&root, view, 5, view, 0, 160);
+	drag_modifiers = SDL_KMOD_NONE;
 	SDL_SetModState(SDL_KMOD_NONE);
 	assert(SDL_strcmp(text_view_get_text(view), "two one two three") == 0 && has_selected(view, 0, 4));
 	drag_text(&root, view, 1, other, 2, 160);
