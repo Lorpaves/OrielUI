@@ -56,6 +56,7 @@ typedef struct TextLineFragment {
 	float ascent;        // 顶部到基线的距离
 	float left, right;   // 这一行可以使用的范围，选中的底色铺满到这里
 	bool wraps;          // 自动换行，下一行仍然是这一段
+	bool right_to_left;  // 所在的段落从右向左
 } TextLineFragment;
 
 // 与 NSTextLayoutManagerSegmentType 相同。

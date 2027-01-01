@@ -79,7 +79,7 @@ SystemSpellingRange *system_spelling_find(const char *text, size_t length, const
 			SystemSpellingRange *grown = SDL_realloc(ranges, (size_t)(*count + 1) * sizeof *grown);
 			if (!grown) break;
 			ranges = grown;
-			ranges[(*count)++] = (SystemSpellingRange){(size_t)(start - text), (size_t)(last - start)};
+			ranges[(*count)++] = (SystemSpellingRange){(size_t)(start - text), (size_t)(last - start), false};
 		}
 		if (p == start) SDL_StepUTF8(&p, NULL);
 	}

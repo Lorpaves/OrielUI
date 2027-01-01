@@ -11,7 +11,7 @@ typedef struct ColorPaletteView ColorPaletteView;
 //	static const char *const names[] = {"主色", "背景"};
 //	color_palette_view_add_palette(palettes, "品牌", names, colors, 2);
 //
-// 大小固定为 226 × 243。
+// 默认为 226 × 243，可以指定更大的大小。
 struct ColorPaletteView {
 	View base;
 	void (SDLCALL *on_select)(ColorPaletteView *view, SDL_Color color); // 用户选择一种之后调用

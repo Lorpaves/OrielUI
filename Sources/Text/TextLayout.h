@@ -22,16 +22,17 @@ typedef struct TextLine {
 	bool hyphen;        // 单词从中间断开，在末尾绘制连字符，同样包括在 width 中
 	float indent, tail_indent; // 左右两侧的缩进
 	TextAlignment alignment;
+	bool right_to_left; // 所在的段落从右向左，由第一个有方向的字决定
 } TextLine;
 
-// 这一行怎样对齐，0 为左侧，1 为右侧。natural 为没有指定时使用的数值。
+// 这一行怎样对齐，0 为左侧，1 为右侧。natural 为没有指定时使用的数值，从右向左的段落改为靠右，与 NSTextAlignmentNatural 相同。
 static inline float text_line_get_alignment(const TextLine *line, float natural) {
 	switch (line->alignment) {
 		case TEXT_ALIGN_LEFT: return 0;
 		case TEXT_ALIGN_CENTER: return 0.5f;
 		case TEXT_ALIGN_RIGHT: return 1;
-		case TEXT_ALIGN_JUSTIFIED: return 0;
-		default: return natural;
+		case TEXT_ALIGN_JUSTIFIED: return line->right_to_left ? 1 : 0;
+		default: return line->right_to_left ? SDL_max(natural, 1 - natural) : natural;
 	}
 }
 
@@ -158,6 +159,7 @@ const char *text_layout_get_text(const TextLayout *layout); // 测量时的文�
 int text_layout_get_line_index(const TextLayout *layout, size_t offset, bool upstream);
 float text_layout_get_line_x(TextLayout *layout, int line, size_t offset); // offset 不在这一行时为它的开头或末尾
 size_t text_layout_get_line_offset(TextLayout *layout, int line, float x);
+bool text_layout_starts_right_to_left(const TextLayout *layout); // 第一段从右向左
 bool text_layout_is_right_to_left(const TextLayout *layout, size_t offset); // offset 处的字，在末尾时为最后一个
 int text_layout_get_line_spans(TextLayout *layout, int line, size_t start, size_t end, TextSpan *spans, int max);
 

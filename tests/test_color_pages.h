@@ -56,7 +56,7 @@ static void test_color_pencils(void) {
 	hover_at(&root, x + 28, y + 40);
 	assert(pencils->hovered == 1 && *label_get_text(&pencils->name));
 	for (int i = 0; i < 20; i++) advance(&root, 20);
-	assert(is_close(pencils->raised[1], 48.1f * 0.4f, 0.01f) && pencils->raised[0] == 0);
+	assert(is_close(pencils->raised[1], 1, 0.01f) && pencils->raised[0] == 0);
 	hover_at(&root, x + 10, y + 230);
 	for (int i = 0; i < 20; i++) advance(&root, 20);
 	assert(pencils->hovered == 36 && pencils->raised[1] == 0 && picked_color.count == 0);
@@ -243,6 +243,42 @@ static void test_color_picker_modes(void) {
 	color_picker_set_mode(picker, COLOR_PICKER_PALETTES);
 	assert(picker->palettes->table->selected_row == 0);
 	assert(color_picker_get_palette_view(picker) == picker->palettes && color_picker_get_image_view(picker) == picker->images);
+	// 变大时几页一起变大，不能比默认的小。
+	root.width = 400;
+	root.height = 600;
+	color_picker_set_page_size(picker, 360, 433);
+	view_layout(&root);
+	assert(picker->base.width == 360 && picker->pages.height == 433 && picker->wheel.width == 360 && picker->tracks[0].base.width == 360);
+	for (int mode = COLOR_PICKER_PALETTES; mode < COLOR_PICKER_MODE_COUNT; mode++) {
+		color_picker_set_mode(picker, (ColorPickerMode)mode);
+		view_layout(&root);
+		const View *const pages[] = {color_palette_view_as_view(picker->palettes), color_image_view_as_view(picker->images), color_pencil_view_as_view(picker->pencils)};
+		assert(pages[mode - COLOR_PICKER_PALETTES]->width == 360 && pages[mode - COLOR_PICKER_PALETTES]->height == 433 && picker->pages.height == 433);
+	}
+	picked_color.count = 0;
+	click_color(&root, picker->pencils->base.x + 355, picker->pencils->base.y + 425); // 最后一支
+	assert(picker->pencils->selected == PENCIL_COUNT - 1 && picked_color.count == 1);
+	color_picker_set_page_size(picker, 10, 10);
+	assert(picker->base.width == 226 && picker->pages.min_height == 243 && picker->wheel.width == 191);
+	view_destroy(&root);
+	// 收藏按宽度增加列数，变窄之后放不下的往下排。
+	init_box(&root, 322, 300);
+	ColorFavoritesView *favorites = color_favorites_view_create();
+	favorites->base.sizing_rule_horizontal = SIZING_RULE_GROW;
+	view_add_subview(&root, &favorites->base);
+	view_release(&favorites->base);
+	color_favorites_view_set_color(favorites, 60, (SDL_Color){1, 2, 3, 255});
+	favorites->on_select = pick_favorite;
+	picked_color.count = 0;
+	view_layout(&root);
+	assert(favorites->base.height == 74);
+	click_color(&root, favorites->base.x + 9 * 19 + 8, favorites->base.y + 3 * 19 + 8); // 每行 17 个
+	assert(picked_is(0x010203, 1));
+	root.width = 188;
+	view_layout(&root);
+	assert(favorites->base.height == 7 * 19 - 2);
+	click_color(&root, favorites->base.x + 8, favorites->base.y + 6 * 19 + 8);
+	assert(picked_is(0x010203, 2));
 	view_destroy(&root);
 	// 收藏可以在打开面板之前设置。
 	color_panel_set_favorites((const SDL_Color[]){{1, 2, 3, 255}}, 1);

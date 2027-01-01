@@ -30,6 +30,68 @@ static void test_text_search(void) {
 	printf("PASS: %s\n", __func__);
 }
 
+#define T(token) text_search_get_token(TEXT_SEARCH_##token)
+
+static bool replaces(const char *matched, const char *pattern, const char *replacement, const char *expected) {
+	char *text = text_search_create_replacement(matched, SDL_strlen(matched), pattern, (TextSearchOptions){0}, replacement);
+	const bool same = text && SDL_strcmp(text, expected) == 0;
+	if (!same) fprintf(stderr, "  得到 %s\n", text ? text : "NULL");
+	SDL_free(text);
+	return same;
+}
+
+static bool finds_first(const char *text, const char *pattern, size_t start, size_t length, int total) {
+	int count;
+	StringRange *ranges = text_search_find_all(text, SDL_strlen(text), pattern, (TextSearchOptions){0}, &count);
+	const bool same = count == total && (!count || (ranges[0].start == start && ranges[0].length == length));
+	if (!same) fprintf(stderr, "  得到 %d 处 %d+%d\n", count, count ? (int)ranges[0].start : 0, count ? (int)ranges[0].length : 0);
+	SDL_free(ranges);
+	return same;
+}
+
+static void test_text_search_tokens(void) {
+	char pattern[64], replacement[64];
+	assert(finds_first("ab 12 345", T(DIGITS), 3, 2, 2));
+	assert(finds_first("ab 中文_1, x", T(WORD), 0, 2, 3));
+	assert(finds_first("a \t b", T(WHITE_SPACE), 1, 3, 1));
+	assert(finds_first("a\tb\nc", T(TAB), 1, 1, 1));
+	assert(finds_first("a\tb\nc", T(PARAGRAPH_BREAK), 3, 1, 1));
+	assert(finds_first("x me.b@ex-a.com. y", T(EMAIL), 2, 13, 1));
+	assert(finds_first("x me@b y", T(EMAIL), 0, 0, 0));
+	assert(finds_first("see https://a.com/b?c=1#d now", T(URL), 4, 21, 1));
+	assert(finds_first("call (212) 555-0123 now", T(PHONE), 5, 14, 1));
+	assert(finds_first("call +1 212.555.0123", T(PHONE), 5, 15, 1));
+	assert(finds_first("no 12345", T(PHONE), 0, 0, 0));
+	SDL_snprintf(pattern, sizeof pattern, "a%sc", T(ANY)); // 尽量短，不跨行
+	assert(finds_first("abc abbc ac\na\nc", pattern, 0, 3, 2));
+	SDL_snprintf(pattern, sizeof pattern, "%scat", T(WORD_BREAK));
+	assert(finds_first("concat cat", pattern, 7, 3, 1));
+	SDL_snprintf(pattern, sizeof pattern, "%s5", T(DIGITS)); // 先取最长的，再退回
+	assert(finds_first("1255", pattern, 0, 4, 1));
+	assert(finds_first("123 45 5 65", pattern, 4, 2, 2));
+
+	SDL_snprintf(pattern, sizeof pattern, "%s-%s", T(DIGITS), T(DIGITS));
+	SDL_snprintf(replacement, sizeof replacement, "%s/%s%s", T(DIGITS), T(DIGITS), T(TAB));
+	assert(replaces("10-20", pattern, replacement, "10/20\t"));
+	SDL_snprintf(pattern, sizeof pattern, "%s %s", T(WORD_BREAK), T(DIGITS)); // 前面的文字不在找到的一处里
+	assert(replaces(" 123", pattern, T(DIGITS), "123"));
+
+	// 很长的一行也不会卡住。
+	enum { LONG = 300000 };
+	char *text = SDL_malloc(LONG + 1);
+	assert(text);
+	SDL_memset(text, 'a', LONG);
+	text[LONG] = 0;
+	const char *const first[] = {T(ANY), T(WORD)};
+	for (int i = 0; i < 2; i++) {
+		SDL_snprintf(pattern, sizeof pattern, "%sz", first[i]);
+		const Uint64 start = SDL_GetTicks();
+		assert(finds_first(text, pattern, 0, 0, 0) && SDL_GetTicks() - start < 10000);
+	}
+	SDL_free(text);
+	printf("PASS: %s\n", __func__);
+}
+
 static void advance(View *root, int milliseconds) {
 	static Uint64 now;
 	if (now < SDL_GetTicksNS()) now = SDL_GetTicksNS();
@@ -37,6 +99,73 @@ static void advance(View *root, int milliseconds) {
 	view_update(root, now, &next);
 	now += SDL_MS_TO_NS(milliseconds);
 	view_update(root, now, &next);
+}
+
+static MenuItem *find_item(Menu *menu, const char *chinese, const char *english) {
+	for (MenuItem *item = menu->first_item; item; item = item->next) {
+		const char *title = menu_item_get_title(item);
+		if (title && (SDL_strcmp(title, chinese) == 0 || SDL_strcmp(title, english) == 0)) return item;
+	}
+	return NULL;
+}
+
+// 插入匹配符：查找、替换时用找到的内容、整个删除、只需要撤销一次。
+static void test_find_bar_tokens(void) {
+	View root;
+	init_box(&root, 510, 300);
+	root.axis = AXIS_VERTICAL;
+	TextView *view = add_text_view(&root, "a1-22 b333-4");
+	FindBar *bar = find_bar_create(view);
+	view_insert_subview_left(&root, &bar->base, &view->base);
+	view_release(&bar->base);
+	view_layout(&root);
+	find_bar_show(bar, true);
+	view_layout(&root);
+	view_become_first_responder(&bar->search_field->base);
+	find_bar_set_search_string(bar, "");
+	Menu *menu = menu_create();
+	menu->userdata = bar->search_field;
+	bar->search_field->menu_needs_update(bar->search_field, menu);
+	MenuItem *patterns = find_item(menu, "插入匹配符", "Insert Pattern");
+	assert(patterns && patterns->submenu);
+	MenuItem *digits = find_item(patterns->submenu, "数字", "Digits");
+	assert(digits);
+	digits->action(digits);
+	type_text(&root, "-");
+	digits->action(digits);
+	assert(bar->match_count == 2 && bar->matches[0].start == 1 && bar->matches[0].length == 4 && bar->matches[1].start == 7 && bar->matches[1].length == 5);
+	view_become_first_responder(&bar->replace_field->base);
+	digits->action(digits);
+	type_text(&root, "+");
+	digits->action(digits);
+	text_calls.changes = 0;
+	assert(find_bar_replace_all(bar, false) == 2 && SDL_strcmp(text_view_get_text(view), "a1+22 b333+4") == 0 && text_calls.changes == 1);
+	view_become_first_responder(&view->base);
+	view_send_command(&root, COMMAND_UNDO);
+	assert(SDL_strcmp(text_view_get_text(view), "a1-22 b333-4") == 0);
+	// 一个删除键去掉整个匹配符，再按一次去掉普通的字。
+	view_become_first_responder(&bar->search_field->base);
+	text_field_select(&bar->search_field->field, bar->search_field->field.length, bar->search_field->field.length);
+	const size_t length = bar->search_field->field.length;
+	send_key(&root, SDLK_BACKSPACE, 0, false);
+	const size_t token = length - bar->search_field->field.length;
+	assert(token > 4 && length == token * 2 + 1);
+	send_key(&root, SDLK_BACKSPACE, 0, false);
+	assert(bar->search_field->field.length == token);
+	// 很多处也合成一次修改。
+	char *many = SDL_calloc(1, 200 * 3 + 1);
+	for (int i = 0; i < 200; i++) SDL_memcpy(many + i * 3, i % 2 ? "x1\n" : "x2\n", 3);
+	text_view_set_text(view, many);
+	char text[64];
+	SDL_snprintf(text, sizeof text, "x%s", bar->search_field->field.text);
+	find_bar_set_search_string(bar, text);
+	SDL_snprintf(text, sizeof text, "%sy", bar->search_field->field.text + 1);
+	find_bar_set_replacement(bar, text);
+	assert(find_bar_replace_all(bar, false) == 200 && SDL_strncmp(text_view_get_text(view), "2y\n1y\n2y\n", 9) == 0);
+	SDL_free(many);
+	menu_destroy(menu);
+	view_destroy(&root);
+	printf("PASS: %s\n", __func__);
 }
 
 static void test_find_bar(void) {

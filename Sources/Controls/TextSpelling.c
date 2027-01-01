@@ -8,8 +8,8 @@
 // 正在后台检查的，结果回来之前 TextSpelling 可能已经销毁，所以各持有一份引用。
 typedef struct SpellingRequest {
 	SDL_AtomicInt references, done;
-	StringRange *words;
-	int count;
+	StringRange *words, *grammar; // 同一块内存
+	int count, grammar_count;
 } SpellingRequest;
 
 typedef struct RangeList {
@@ -18,7 +18,8 @@ typedef struct RangeList {
 } RangeList;
 
 struct TextSpelling {
-	RangeList words, checked; // 拼错的词，以及已经检查过的范围
+	RangeList words, grammar, checked; // 拼错的词、语法问题，以及已经检查过的范围
+	bool checks_grammar;
 	SpellingRequest *request;
 	StringRange requested;    // 修改内容之后跟着移动，已经无效时长度为 0
 	int document;
@@ -128,8 +129,15 @@ static void release_request(SpellingRequest *request) {
 static void finish_request(void *context, const SystemSpellingRange *ranges, int count) {
 	SpellingRequest *request = context;
 	request->words = count ? SDL_malloc((size_t)count * sizeof *request->words) : NULL;
-	for (int i = 0; request->words && i < count; i++) request->words[i] = (StringRange){ranges[i].start, ranges[i].length};
-	request->count = request->words ? count : 0;
+	for (int pass = 0; request->words && pass < 2; pass++) { // 先是拼写，后面为语法
+		if (pass) request->grammar = request->words + request->count;
+		for (int i = 0; i < count; i++) {
+			if (ranges[i].is_grammar != (pass == 1)) continue;
+			const StringRange range = {ranges[i].start, ranges[i].length};
+			if (pass) request->grammar[request->grammar_count++] = range;
+			else request->words[request->count++] = range;
+		}
+	}
 	SDL_SetAtomicInt(&request->done, 1);
 	release_request(request);
 	wake_event_push();
@@ -143,7 +151,7 @@ static void send_request(TextSpelling *spelling, const TextContentStorage *stora
 		SDL_SetAtomicInt(&request->references, 2);
 		spelling->request = request;
 		spelling->requested = range;
-		if (!provider->request(attributed_text_get_string(text), attributed_text_get_length(text), style.attributes & TEXT_LANGUAGE ? style.language : NULL, spelling->document, finish_request, request)) {
+		if (!provider->request(attributed_text_get_string(text), attributed_text_get_length(text), style.attributes & TEXT_LANGUAGE ? style.language : NULL, spelling->document, spelling->checks_grammar, finish_request, request)) {
 			spelling->unavailable = true;
 			spelling->request = NULL;
 			release_request(request);
@@ -175,6 +183,15 @@ static bool take_request(TextSpelling *spelling, size_t caret) {
 			changed |= insert_range(&spelling->words, index++, word);
 		}
 		while (index < spelling->words.count && spelling->words.ranges[index].start < get_end(range)) remove_range(&spelling->words, index), changed = true;
+		// 语法问题跟着整句话变化，直接换掉这一部分。正在输入的一句不标出来。
+		const int before = spelling->grammar.count;
+		shift_ranges(&spelling->grammar, range, range, false);
+		changed |= spelling->grammar.count != before;
+		for (int i = 0; i < request->grammar_count; i++) {
+			const StringRange part = {range.start + request->grammar[i].start, request->grammar[i].length};
+			if (caret == spelling->typed && caret >= part.start && caret <= get_end(part)) continue;
+			changed |= insert_range(&spelling->grammar, find_index(&spelling->grammar, part.start), part);
+		}
 		add_range(&spelling->checked, range);
 	}
 	release_request(request);
@@ -238,6 +255,7 @@ bool text_spelling_update(TextSpelling *spelling, const TextContentStorage *stor
 // MARK: ---修改---
 void text_spelling_note_edit(TextSpelling *spelling, const TextContentStorage *storage, StringRange old, StringRange new) {
 	shift_ranges(&spelling->words, old, new, false);
+	shift_ranges(&spelling->grammar, old, new, false);
 	shift_ranges(&spelling->checked, old, new, true);
 	const StringRange first = text_content_storage_get_paragraph(storage, new.start).range, last = text_content_storage_get_paragraph(storage, get_end(new)).range;
 	subtract_range(&spelling->checked, (StringRange){first.start, get_end(last) - first.start}); // 修改过的段落重新检查
@@ -252,6 +270,18 @@ void text_spelling_note_edit(TextSpelling *spelling, const TextContentStorage *s
 const StringRange *text_spelling_get_words(const TextSpelling *spelling, int *count) {
 	*count = spelling->words.count;
 	return spelling->words.ranges;
+}
+
+const StringRange *text_spelling_get_grammar(const TextSpelling *spelling, int *count) {
+	*count = spelling->grammar.count;
+	return spelling->grammar.ranges;
+}
+
+void text_spelling_set_checks_grammar(TextSpelling *spelling, bool checks_grammar) {
+	if (spelling->checks_grammar == checks_grammar) return;
+	spelling->checks_grammar = checks_grammar;
+	spelling->grammar.count = spelling->checked.count = 0; // 重新检查
+	spelling->requested.length = 0;
 }
 
 StringRange text_spelling_get_word_at(const TextSpelling *spelling, size_t offset) {
@@ -291,6 +321,7 @@ void text_spelling_destroy(TextSpelling *spelling) {
 	release_request(spelling->request);
 	system_spelling_close_document(spelling->document);
 	SDL_free(spelling->words.ranges);
+	SDL_free(spelling->grammar.ranges);
 	SDL_free(spelling->checked.ranges);
 	SDL_free(spelling);
 }

@@ -75,7 +75,7 @@ SystemSpellingRange *system_spelling_find(const char *text, size_t length, const
 			ranges = grown;
 			bytes += (size_t)WideCharToMultiByte(CP_UTF8, 0, wide + at, (int)(start - at), NULL, 0, NULL, NULL);
 			const size_t word = (size_t)WideCharToMultiByte(CP_UTF8, 0, wide + start, (int)size, NULL, 0, NULL, NULL);
-			ranges[(*count)++] = (SystemSpellingRange){bytes, word};
+			ranges[(*count)++] = (SystemSpellingRange){bytes, word, false};
 			bytes += word;
 			at = start + size;
 		}

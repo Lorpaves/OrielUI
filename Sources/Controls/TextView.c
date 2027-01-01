@@ -3,9 +3,12 @@
 #include "ControlText.h"
 #include "FindBar.h"
 #include "TextEditing.h"
+#include "Platform/SystemApplication.h"
 #include "Platform/SystemSearch.h"
 #include "TextHistory.h"
 #include "TextSpelling.h"
+#include "TextSubstitution.h"
+#include "ColorPanel.h"
 #include "Foundation/utils.h"
 #include "Graphics/Renderer.h"
 #include "Platform/SystemClipboard.h"
@@ -997,10 +1000,20 @@ static View *get_root(View *view) {
 	return view;
 }
 
+// 记下刚刚输入的部分。空白和换行结束一个词，立即检查，否则停下来之后再检查。
+static void note_typed(TextView *view, const char *text) {
+	const size_t length = SDL_strlen(text), caret = get_primary(view)->caret;
+	if (!view->substitutions || view->selection_count != 1 || !length || caret < length) return;
+	const size_t start = caret - length;
+	const bool continues = view->typed.length && view->typed.start + view->typed.length == start;
+	view->typed = continues ? (StringRange){view->typed.start, view->typed.length + length} : (StringRange){start, length};
+	view->typed_time = (unsigned char)text[length - 1] <= ' ';
+}
+
 static void press_return(TextView *view) {
 	TextElement item;
 	if (is_at_item_start(view, &item) && !item.content_range.length) change_paragraphs(view, change_level, &(int){-1}); // 没有内容的一项，结束这一级
-	else replace_selections(view, "\n", NULL, TEXT_EDIT_TYPE, true);
+	else if (replace_selections(view, "\n", NULL, TEXT_EDIT_TYPE, true)) note_typed(view, "\n");
 }
 
 static void press_tab(TextView *view, bool backward) {
@@ -1113,8 +1126,10 @@ static void SDLCALL insert_typed_text(View *base, const char *text) {
 	if (!view->editable) return;
 	ViewGuard guard = {view, guards};
 	guards = &guard;
+	bool typed = view->mark_length;
 	if (view->mark_length) commit_marked(view, text);
-	else replace_selections(view, text, NULL, TEXT_EDIT_TYPE, true);
+	else typed = replace_selections(view, text, NULL, TEXT_EDIT_TYPE, true);
+	if (guard.view && typed) note_typed(view, text);
 	guards = guard.outer;
 	if (guard.view) finish_event(view);
 }
@@ -1582,25 +1597,43 @@ static bool SDLCALL draw_dots(void *context, StringRange range, SDL_FRect rect, 
 	return !draw->failed;
 }
 
-static bool draw_spelling(const TextView *view, ViewDrawContext *ctx) {
+static bool draw_marks(const TextView *view, const StringRange *ranges, int count, SDL_Color color, ViewDrawContext *ctx) {
 	const StringRange visible = text_layout_manager_get_viewport_range(view->manager);
-	SpellingDraw draw = {.view = view, .ctx = ctx, .color = ctx->dark ? (SDL_Color){255, 140, 140, 216} : (SDL_Color){255, 59, 48, 191}}; // textSpellingIndicatorColor
-	int count;
-	const StringRange *words = text_spelling_get_words(view->spelling, &count);
-	for (int i = SDL_max(text_search_get_index(words, count, visible.start) - 1, 0); i < count && words[i].start <= visible.start + visible.length && !draw.failed; i++) {
-		text_layout_manager_enumerate_segments(view->manager, words[i], TEXT_SEGMENT_STANDARD, draw_dots, &draw);
+	SpellingDraw draw = {.view = view, .ctx = ctx, .color = color};
+	for (int i = SDL_max(text_search_get_index(ranges, count, visible.start) - 1, 0); i < count && ranges[i].start <= visible.start + visible.length && !draw.failed; i++) {
+		text_layout_manager_enumerate_segments(view->manager, ranges[i], TEXT_SEGMENT_STANDARD, draw_dots, &draw);
 	}
 	return !draw.failed;
+}
+
+static bool draw_spelling(const TextView *view, ViewDrawContext *ctx) {
+	int count, grammar_count;
+	const StringRange *words = text_spelling_get_words(view->spelling, &count), *grammar = text_spelling_get_grammar(view->spelling, &grammar_count);
+	// 依次为 textSpellingIndicatorColor 和 textGrammarIndicatorColor。
+	return draw_marks(view, grammar, grammar_count, ctx->dark ? (SDL_Color){50, 215, 75, 216} : (SDL_Color){25, 175, 50, 191}, ctx) &&
+		draw_marks(view, words, count, ctx->dark ? (SDL_Color){255, 140, 140, 216} : (SDL_Color){255, 59, 48, 191}, ctx);
 }
 
 void text_view_set_checks_spelling(TextView *view, bool checks_spelling) {
 	view->checks_spelling = checks_spelling;
 	if (checks_spelling && !view->spelling) view->spelling = text_spelling_create();
+	if (view->spelling) text_spelling_set_checks_grammar(view->spelling, view->checks_grammar);
 	if (!checks_spelling) {
 		text_spelling_destroy(view->spelling);
 		view->spelling = NULL;
 	}
 	view_set_needs_display(&view->base);
+}
+
+void text_view_set_checks_grammar(TextView *view, bool checks_grammar) {
+	view->checks_grammar = checks_grammar;
+	if (view->spelling) text_spelling_set_checks_grammar(view->spelling, checks_grammar);
+	view_set_needs_display(&view->base);
+}
+
+void text_view_set_substitutions(TextView *view, Uint32 substitutions) {
+	view->substitutions = substitutions;
+	view->typed.length = 0;
 }
 
 // 与系统相同：点在选中的文字上时保留选择，否则选中点击处的词，再弹出菜单。
@@ -1946,6 +1979,9 @@ static float SDLCALL get_min_width(View *content) {
 }
 
 // MARK: ---更新---
+#define SUBSTITUTE_DELAY SDL_MS_TO_NS(300) // 停止输入之后多久替换，与检查拼写相同
+static void SDLCALL substitute(View *base);
+
 static bool SDLCALL update(View *base, Uint64 now, Uint64 *next) {
 	TextView *view = to_text(base);
 	bool changed = scroll_view_class.update(base, now, next);
@@ -1969,6 +2005,11 @@ static bool SDLCALL update(View *base, Uint64 now, Uint64 *next) {
 	if (view->spelling && view->editable && !view->mark_length) {
 		const bool typing = base->is_first_responder && text_selection_is_empty(get_primary(view));
 		changed |= text_spelling_update(view->spelling, view->storage, text_layout_manager_get_viewport_range(view->manager), typing ? get_primary(view)->caret : SIZE_MAX, now, next);
+	}
+	if (view->typed.length && !view->mark_length) {
+		if (!view->typed_time) view->typed_time = now + SUBSTITUTE_DELAY;
+		if (now >= view->typed_time) view_perform_after_update(base, substitute);
+		else view_request_update(next, view->typed_time);
 	}
 	if (view->may_drag && now < view->press_time + DRAG_DELAY) view_request_update(next, view->press_time + DRAG_DELAY);
 	if (!base->is_first_responder || !view->editable || !text_window_is_active(view->window)) return changed;
@@ -2151,10 +2192,12 @@ static AttributedText *create_like(const TextView *view, size_t offset, const ch
 }
 
 // 从第一处到最后一处换好之后的内容，中间的不变。
-static AttributedText *create_replaced(const TextView *view, const StringRange *ranges, int count, const char *text, size_t length) {
+static AttributedText *create_replaced(const TextView *view, const StringRange *ranges, int count, char *const *texts, int text_count) {
 	AttributedText *result = attributed_text_create(NULL);
 	size_t at = ranges[0].start;
 	for (int i = 0; result && i < count; i++) {
+		const char *text = texts[i % text_count];
+		const size_t length = SDL_strlen(text);
 		AttributedText *pieces[] = {
 			ranges[i].start > at ? text_content_storage_copy(view->storage, (StringRange){at, ranges[i].start - at}) : NULL,
 			length ? create_like(view, ranges[i].start, text, length) : NULL
@@ -2168,33 +2211,51 @@ static AttributedText *create_replaced(const TextView *view, const StringRange *
 	return result;
 }
 
-bool text_view_replace_ranges(TextView *view, const StringRange *ranges, int count, const char *text) {
-	size_t length;
-	char *clean = view->editable && count > 0 ? create_clean(text, &length) : NULL;
+// 有 text_count 段文字，依次用在每一处，为 1 时每一处都相同。
+static bool replace_each(TextView *view, const StringRange *ranges, int count, const char *const *texts, int text_count) {
+	char **clean = view->editable && count > 0 ? SDL_calloc((size_t)text_count, sizeof *clean) : NULL;
 	if (!clean) return false;
+	bool ok = true;
+	for (int i = 0; ok && i < text_count; i++) {
+		size_t length;
+		ok = (clean[i] = create_clean(texts[i], &length));
+	}
 	const size_t end = ranges[count - 1].start + ranges[count - 1].length;
 	ViewGuard guard = {view, guards};
 	guards = &guard;
-	finish_composition(view);
-	bool ok = true;
-	for (int i = 0; ok && i < count; i++) ok = should_change(view, ranges[i], clean);
-	ok = ok && guard.view && end <= get_length(view); // 询问时应用可能改变了内容
+	if (ok) finish_composition(view);
+	for (int i = 0; ok && i < count; i++) ok = should_change(view, ranges[i], clean[i % text_count]) && guard.view;
+	ok = ok && end <= get_length(view); // 询问时应用可能改变了内容
 	guards = guard.outer;
 	if (ok) {
 		text_history_end_step(view->history);
 		text_history_begin_group(view->history);
-		if (count > SEPARATE_LIMIT) edit_range(view, (StringRange){ranges[0].start, end - ranges[0].start}, create_replaced(view, ranges, count, clean, length), TEXT_EDIT_OTHER);
-		else for (int i = count - 1; i >= 0; i--) edit_range(view, ranges[i], length ? create_like(view, ranges[i].start, clean, length) : NULL, TEXT_EDIT_OTHER);
+		if (count > SEPARATE_LIMIT) edit_range(view, (StringRange){ranges[0].start, end - ranges[0].start}, create_replaced(view, ranges, count, clean, text_count), TEXT_EDIT_OTHER);
+		else for (int i = count - 1; i >= 0; i--) {
+			const char *text = clean[i % text_count];
+			edit_range(view, ranges[i], *text ? create_like(view, ranges[i].start, text, SDL_strlen(text)) : NULL, TEXT_EDIT_OTHER);
+		}
 		text_history_end_group(view->history);
 		view->reveals_caret = false;
 		view->selection_changed = true;
 	}
+	for (int i = 0; i < text_count; i++) SDL_free(clean[i]);
 	SDL_free(clean);
 	if (ok) finish_event(view);
 	return ok;
 }
 
+bool text_view_replace_ranges(TextView *view, const StringRange *ranges, int count, const char *text) {
+	return replace_each(view, ranges, count, &text, 1);
+}
+
+bool text_view_replace_ranges_with_texts(TextView *view, const StringRange *ranges, int count, const char *const *texts) {
+	return replace_each(view, ranges, count, texts, count);
+}
+
 // MARK: ---系统的右键菜单---
+#define SPELLING_ACTIONS (1u << SYSTEM_TEXT_ACTION_IGNORE_SPELLING | 1u << SYSTEM_TEXT_ACTION_LEARN_SPELLING)
+static void add_menu_states(const TextView *view, SystemTextMenu *menu);
 static struct { TextView *view; size_t start; } text_menu; // 交给系统的文字从哪里开始，view 销毁时清空
 
 // 选中的部分所在的段落，转换大小写会扩大到整个词。没有选中时为全部，用来共享和朗读。
@@ -2224,11 +2285,12 @@ static bool describe_menu(View *base, SystemTextMenu *menu) {
 	const TextStyle style = text_content_storage_get_style(view->storage, text_selection_get_start(primary), NULL);
 	const bool misspelled = spelling_menu.view == view && view->spelling;
 	*menu = (SystemTextMenu){
-		.text = string, .selections = selections, .selection_count = view->selection_count, .editable = view->editable, .can_check_spelling = view->editable, .checks_spelling = view->checks_spelling,
+		.text = string, .selections = selections, .selection_count = view->selection_count, .editable = view->editable, .rich = view->allows_editing_attributes && view->editable,
 		.misspelled = misspelled, .spelling_document = view->spelling ? text_spelling_get_document(view->spelling) : 0, .width = view->content.width,
 		.font_size = style.attributes & TEXT_SIZE ? style.size : TTF_GetFontSize(text_layout_manager_get_font(view->manager)),
-		.actions = text_get_available_actions(base) | (view->editable ? 1u << SYSTEM_TEXT_ACTION_TOGGLE_SPELLING : 0) | (misspelled ? 1u << SYSTEM_TEXT_ACTION_IGNORE_SPELLING | 1u << SYSTEM_TEXT_ACTION_LEARN_SPELLING : 0)
+		.supported = misspelled ? SPELLING_ACTIONS : 0, .actions = text_get_available_actions(base) | (misspelled ? SPELLING_ACTIONS : 0)
 	};
+	add_menu_states(view, menu);
 	text_menu.view = view;
 	text_menu.start = range.start;
 	return true;
@@ -2299,12 +2361,145 @@ static void apply_changes(TextView *view, const SystemTextChanges *changes) {
 	if (ok) finish_event(view);
 }
 
+// 替换刚刚输入的部分，每一处单独算一步，可以撤销。光标已经离开时不再替换。
+static void SDLCALL substitute(View *base) {
+	enum { LIMIT = 16 * 1024 }; // 更长的段落不检查
+	TextView *view = to_text(base);
+	const StringRange typed = view->typed;
+	const size_t end = typed.start + typed.length;
+	view->typed = (StringRange){0};
+	view->typed_time = 0;
+	if (!typed.length || !view->editable || view->mark_length || has_selection(view) || get_primary(view)->caret != end || end > get_length(view)) return;
+	const size_t start = text_content_storage_get_paragraph(view->storage, typed.start).range.start;
+	const StringRange last = text_content_storage_get_paragraph(view->storage, end).range;
+	AttributedText *text = last.start + last.length - start <= LIMIT ? text_content_storage_copy(view->storage, (StringRange){start, last.start + last.length - start}) : NULL;
+	if (!text) return;
+	SystemTextCheck *checks;
+	const char *string = attributed_text_get_string(text);
+	const int count = text_substitution_find(string, attributed_text_get_length(text), typed.start - start, end - start, view->substitutions, view->spelling ? text_spelling_get_document(view->spelling) : 0, &checks);
+	bool changed = false, ok = true;
+	ViewGuard guard = {view, guards};
+	guards = &guard;
+	for (int i = count - 1; i >= 0 && ok; i--) { // 从后往前，前面的位置不变
+		const SystemTextCheck *check = &checks[i];
+		const StringRange range = {start + check->start, check->length};
+		if (check->type == SYSTEM_TEXT_CHECK_CORRECTIONS && range.start + range.length == end) continue; // 这个词还没有输入完
+		const bool is_link = check->type == SYSTEM_TEXT_CHECK_LINKS;
+		if (is_link && text_content_storage_get_style(view->storage, range.start, NULL).attributes & TEXT_LINK) continue;
+		ok = is_link || should_change(view, range, check->text);
+		if (!guard.view || range.start + range.length > get_length(view)) break;
+		if (!ok) {
+			ok = true;
+			continue;
+		}
+		AttributedText *piece = is_link ? text_content_storage_copy(view->storage, range) : create_like(view, range.start, check->text, SDL_strlen(check->text));
+		if (is_link && piece) attributed_text_add(piece, STRING_RANGE_ALL, (TextStyle){TEXT_LINK, .link = check->text});
+		text_history_end_step(view->history);
+		changed |= piece && edit_range(view, range, piece, TEXT_EDIT_OTHER);
+		text_history_end_step(view->history);
+	}
+	guards = guard.outer;
+	text_substitution_free(checks, count);
+	attributed_text_destroy(text);
+	if (!guard.view || !changed) return;
+	view->selection_changed = true;
+	finish_event(view);
+}
+
+static void find_misspelled(TextView *view) {
+	AttributedText *text = text_content_storage_copy(view->storage, (StringRange){0, get_length(view)});
+	SystemSpellingRange word;
+	const size_t from = text_selection_get_end(get_primary(view));
+	if (text && system_spelling_find_next(attributed_text_get_string(text), attributed_text_get_length(text), from, view->spelling ? text_spelling_get_document(view->spelling) : 0, &word)) {
+		text_view_select(view, word.start, word.start + word.length);
+		text_view_scroll_range_to_visible(view, (StringRange){word.start, word.length});
+		view->selection_changed = true;
+		finish_event(view);
+	} else {
+		system_application_beep();
+	}
+	attributed_text_destroy(text);
+}
+
+// 修改样式之后通知应用，与按快捷键相同。
+static void apply_style(TextView *view, TextStyle style, Uint32 removed) {
+	change_style(view, style, removed);
+	finish_event(view);
+}
+
+// 文字为这种颜色，背景为同一种颜色的 15%，与 NSTextView 的高亮标记相同。已经有同样的高亮时去掉。
+static void toggle_highlight(TextView *view, SystemTextAction action) {
+	static const SystemColor colors[] = {SYSTEM_COLOR_ACCENT, SYSTEM_COLOR_PURPLE, SYSTEM_COLOR_PINK, SYSTEM_COLOR_ORANGE, SYSTEM_COLOR_MINT, SYSTEM_COLOR_BLUE};
+	const SDL_Color color = color_resolve(color_system(colors[action - SYSTEM_TEXT_ACTION_HIGHLIGHT_ACCENT]), view_is_dark(&view->base));
+	const TextStyle style = {TEXT_COLOR | TEXT_BACKGROUND, .color = color, .background = {color.r, color.g, color.b, 38}};
+	if (text_view_has_style(view, style)) apply_style(view, (TextStyle){0}, TEXT_COLOR | TEXT_BACKGROUND);
+	else apply_style(view, style, 0);
+}
+
+static void SDLCALL pick_color(SDL_Color color, void *context) {
+	TextView *view = context;
+	if (view->editable) apply_style(view, (TextStyle){TEXT_COLOR, .color = color}, 0);
+}
+
+static void show_colors(TextView *view) {
+	const TextStyle style = has_selection(view) ? text_content_storage_get_style(view->storage, text_selection_get_start(get_primary(view)), NULL) : text_view_get_typing_style(view);
+	const ColorPanelClient client = {.color = color_resolve(style.attributes & TEXT_COLOR ? style.color : view->text_color, view_is_dark(&view->base)), .on_change = pick_color, .context = view};
+	color_panel_show(&client);
+}
+
+static const struct { SystemTextAction action; Uint32 substitution; } toggles[] = {
+	{SYSTEM_TEXT_ACTION_TOGGLE_QUOTES, TEXT_SUBSTITUTE_QUOTES}, {SYSTEM_TEXT_ACTION_TOGGLE_DASHES, TEXT_SUBSTITUTE_DASHES}, {SYSTEM_TEXT_ACTION_TOGGLE_LINKS, TEXT_SUBSTITUTE_LINKS},
+	{SYSTEM_TEXT_ACTION_TOGGLE_REPLACEMENTS, TEXT_SUBSTITUTE_REPLACEMENTS}, {SYSTEM_TEXT_ACTION_TOGGLE_CORRECTIONS, TEXT_SUBSTITUTE_CORRECTIONS}
+};
+
+static void add_menu_states(const TextView *view, SystemTextMenu *menu) {
+	menu->supported |= TEXT_ACTIONS;
+	if (!view->editable) return;
+	Uint32 extra = 1u << SYSTEM_TEXT_ACTION_TOGGLE_SPELLING | 1u << SYSTEM_TEXT_ACTION_TOGGLE_GRAMMAR | 1u << SYSTEM_TEXT_ACTION_CHECK_SPELLING;
+	for (size_t i = 0; i < SDL_arraysize(toggles); i++) {
+		extra |= 1u << toggles[i].action;
+		if (view->substitutions & toggles[i].substitution) menu->checked |= 1u << toggles[i].action;
+	}
+	if (view->checks_spelling) menu->checked |= 1u << SYSTEM_TEXT_ACTION_TOGGLE_SPELLING;
+	if (view->checks_grammar) menu->checked |= 1u << SYSTEM_TEXT_ACTION_TOGGLE_GRAMMAR;
+	if (view->allows_editing_attributes) {
+		for (Uint32 action = SYSTEM_TEXT_ACTION_BOLD; action <= SYSTEM_TEXT_ACTION_SHOW_COLORS; action++) extra |= 1u << action;
+		if (text_view_has_style(view, (TextStyle){TEXT_WEIGHT, .weight = FONT_WEIGHT_BOLD})) menu->checked |= 1u << SYSTEM_TEXT_ACTION_BOLD;
+		if (text_view_has_style(view, (TextStyle){TEXT_ITALIC, .italic = true})) menu->checked |= 1u << SYSTEM_TEXT_ACTION_ITALIC;
+		if (text_view_has_style(view, (TextStyle){TEXT_UNDERLINE, .underline = TEXT_LINE_SINGLE})) menu->checked |= 1u << SYSTEM_TEXT_ACTION_UNDERLINE;
+	}
+	menu->supported |= extra;
+	menu->actions |= extra;
+}
+
 static void perform_action(View *base, SystemTextAction action, const SystemTextChanges *changes) {
 	TextView *view = to_text(base);
 	if (text_perform_action(base, action)) return;
-	if (action == SYSTEM_TEXT_ACTION_TOGGLE_SPELLING) text_view_set_checks_spelling(view, !view->checks_spelling);
-	if (action == SYSTEM_TEXT_ACTION_IGNORE_SPELLING || action == SYSTEM_TEXT_ACTION_LEARN_SPELLING) dismiss_word(action == SYSTEM_TEXT_ACTION_LEARN_SPELLING);
-	if (action == SYSTEM_TEXT_ACTION_EDIT && text_menu.view == view) apply_changes(view, changes);
+	if (action == SYSTEM_TEXT_ACTION_IGNORE_SPELLING || action == SYSTEM_TEXT_ACTION_LEARN_SPELLING) {
+		dismiss_word(action == SYSTEM_TEXT_ACTION_LEARN_SPELLING);
+		return;
+	}
+	if (!view->editable) return;
+	for (size_t i = 0; i < SDL_arraysize(toggles); i++) if (action == toggles[i].action) text_view_set_substitutions(view, view->substitutions ^ toggles[i].substitution);
+	if (action >= SYSTEM_TEXT_ACTION_HIGHLIGHT_ACCENT && action <= SYSTEM_TEXT_ACTION_HIGHLIGHT_BLUE) {
+		toggle_highlight(view, action);
+		return;
+	}
+	const CommandState enabled = COMMAND_ENABLED;
+	switch (action) {
+		case SYSTEM_TEXT_ACTION_TOGGLE_SPELLING: text_view_set_checks_spelling(view, !view->checks_spelling); break;
+		case SYSTEM_TEXT_ACTION_TOGGLE_GRAMMAR:
+			text_view_set_checks_grammar(view, !view->checks_grammar);
+			if (view->checks_grammar && !view->checks_spelling) text_view_set_checks_spelling(view, true); // 语法和拼写一起检查
+			break;
+		case SYSTEM_TEXT_ACTION_CHECK_SPELLING: find_misspelled(view); break;
+		case SYSTEM_TEXT_ACTION_BOLD: if (validate_command(base, COMMAND_BOLD, NULL) == enabled) perform_command(base, COMMAND_BOLD); break;
+		case SYSTEM_TEXT_ACTION_ITALIC: if (validate_command(base, COMMAND_ITALIC, NULL) == enabled) perform_command(base, COMMAND_ITALIC); break;
+		case SYSTEM_TEXT_ACTION_UNDERLINE: if (validate_command(base, COMMAND_UNDERLINE, NULL) == enabled) perform_command(base, COMMAND_UNDERLINE); break;
+		case SYSTEM_TEXT_ACTION_SHOW_COLORS: show_colors(view); break;
+		case SYSTEM_TEXT_ACTION_EDIT: if (text_menu.view == view) apply_changes(view, changes); break;
+		default: break;
+	}
 }
 
 static const TextMenuSource menu_source = {.describe = describe_menu, .perform = perform_action};
@@ -2489,6 +2684,7 @@ static void SDLCALL deinit_view(View *base) {
 	TextView *view = to_text(base);
 	text_close_edit_menu(base);
 	if (text_menu.view == view) text_menu.view = NULL;
+	color_panel_end(view);
 	if (spelling_menu.view == view) {
 		if (spelling_menu.menu->is_open) menu_cancel_tracking();
 		spelling_menu.view = NULL;

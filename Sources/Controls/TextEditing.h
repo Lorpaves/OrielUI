@@ -36,6 +36,8 @@ typedef struct TextMenuSource {
 // 默认的右键菜单，所有输入框共用。macOS 上由 source 改为系统的整份菜单，其他系统为搜索、剪切、拷贝、粘贴和全选。
 Menu *text_get_edit_menu(const TextMenuSource *source);
 Menu *text_get_secure_edit_menu(const TextMenuSource *source); // 密码框的，与 NSSecureTextField 相同
+#define TEXT_ACTIONS (1u << SYSTEM_TEXT_ACTION_CUT | 1u << SYSTEM_TEXT_ACTION_COPY | 1u << SYSTEM_TEXT_ACTION_PASTE | 1u << SYSTEM_TEXT_ACTION_PASTE_AND_MATCH_STYLE | \
+	1u << SYSTEM_TEXT_ACTION_DELETE | 1u << SYSTEM_TEXT_ACTION_SELECT_ALL) // 与命令对应的几项
 Uint32 text_get_available_actions(View *view); // SystemTextMenu 的 actions 中与命令对应的几项
 bool text_perform_action(View *view, SystemTextAction action); // 执行对应的命令，没有对应的返回 false
 CommandState text_validate_search(const char *selected, MenuItem *item); // selected 可以只有开头的一部分，没有选中时为 NULL

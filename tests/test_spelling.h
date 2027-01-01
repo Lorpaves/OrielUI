@@ -5,7 +5,7 @@
 // 代替系统的词典：含有 x 的词都是拼错的。
 static struct { int requests; char ignored[32], learned[32]; size_t checked; } spelling_calls;
 
-static bool check_stub(const char *text, size_t length, const char *language, int document, SystemSpellingHandler done, void *context) {
+static bool check_stub(const char *text, size_t length, const char *language, int document, bool grammar, SystemSpellingHandler done, void *context) {
 	(void)language, (void)document;
 	SystemSpellingRange ranges[32];
 	int count = 0;
@@ -16,7 +16,8 @@ static bool check_stub(const char *text, size_t length, const char *language, in
 		while (end < length && SDL_isalpha(text[end])) end++;
 		char word[32] = "";
 		SDL_strlcpy(word, text + at, SDL_min(end - at + 1, sizeof word));
-		if (SDL_strchr(word, 'x') && SDL_strcmp(word, spelling_calls.ignored) != 0 && SDL_strcmp(word, spelling_calls.learned) != 0 && count < 32) ranges[count++] = (SystemSpellingRange){at, end - at};
+		if (SDL_strchr(word, 'x') && SDL_strcmp(word, spelling_calls.ignored) != 0 && SDL_strcmp(word, spelling_calls.learned) != 0 && count < 32) ranges[count++] = (SystemSpellingRange){at, end - at, false};
+		if (grammar && SDL_strcmp(word, "are") == 0 && count < 32) ranges[count++] = (SystemSpellingRange){at, end - at, true}; // 代替语法问题
 		at = SDL_max(end, at + 1);
 	}
 	done(context, ranges, count);

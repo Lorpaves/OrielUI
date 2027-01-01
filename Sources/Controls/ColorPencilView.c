@@ -5,10 +5,10 @@
 #define WIDTH 226.0f
 #define HEIGHT 243.0f
 #define TOP 24.0f          // 上面为名称
-#define ROW_PITCH 48.1f    // (HEIGHT - TOP) / 4.55319
-#define RAISE (ROW_PITCH * 0.4f)
+#define ROW_COUNT 4.55319f // 高度相当于几行，最下面一行露出一部分
+#define RAISE_RATIO 0.4f   // 升高行距的多少
 #define RAISE_TIME 0.12f   // 秒
-#define PENCIL_WIDTH 19.0f
+#define PENCIL_WIDTH 19.0f // 以下为默认大小时的，随宽度放大
 #define TIP_HEIGHT 28.0f   // 笔尖和木头的部分
 #define CORNER_RADIUS 8.0f
 #define NAME_SIZE 11.0f
@@ -20,17 +20,21 @@ static ColorPencilView *to_pencils(const View *view) {
 }
 
 // MARK: ---位置---
+static float get_pitch(const View *view) {
+	return (view->height - TOP) / ROW_COUNT;
+}
+
 static SDL_FPoint get_tip(const ColorPencilView *pencils, int index) {
 	const View *view = &pencils->base;
 	const float column = (float)(index % COLUMN_COUNT), row = (float)(index / COLUMN_COUNT);
-	return (SDL_FPoint){view->x + SDL_roundf(column * WIDTH / COLUMN_COUNT), view->y + TOP + row * ROW_PITCH - pencils->raised[index]};
+	return (SDL_FPoint){view->x + SDL_roundf(column * view->width / COLUMN_COUNT), view->y + TOP + (row - pencils->raised[index] * RAISE_RATIO) * get_pitch(view)};
 }
 
 // 前面的一行盖住后面的。
 static int find_pencil(const ColorPencilView *pencils, SDL_FPoint point) {
 	const View *view = &pencils->base;
-	if (point.x < view->x || point.x >= view->x + WIDTH || point.y >= view->y + HEIGHT) return -1;
-	const int column = SDL_min((int)((point.x - view->x) * COLUMN_COUNT / WIDTH), COLUMN_COUNT - 1);
+	if (point.x < view->x || point.x >= view->x + view->width || point.y >= view->y + view->height) return -1;
+	const int column = SDL_min((int)((point.x - view->x) * COLUMN_COUNT / view->width), COLUMN_COUNT - 1);
 	for (int row = PENCIL_ROWS - 1; row >= 0; row--) {
 		const int index = row * COLUMN_COUNT + column;
 		if (point.y >= get_tip(pencils, index).y) return index;
@@ -46,7 +50,7 @@ static Size SDLCALL fitting_size(View *view, float width, float height) {
 static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 	View *name = &to_pencils(view)->name.base;
 	if (step != LAYOUT_POSITION) return true;
-	view_layout_in(name, (SDL_FRect){view->x + (WIDTH - name->width) / 2, view->y, name->width, name->height});
+	view_layout_in(name, (SDL_FRect){view->x + (view->width - name->width) / 2, view->y, name->width, name->height});
 	return true;
 }
 
@@ -68,11 +72,12 @@ static bool draw_pencil(ColorPencilView *pencils, int index, ViewDrawContext *ct
 	static const SDL_Color wood = {230, 213, 176, 255}, shadow = {120, 90, 40, 46};
 	const SDL_Color color = named_color_get_color(&pencil_colors[index]);
 	const SDL_FPoint tip = get_tip(pencils, index);
-	const SDL_FRect rect = {tip.x, tip.y, PENCIL_WIDTH, TIP_HEIGHT};
-	const float top = tip.y + TIP_HEIGHT - 1.5f;
+	const float scale = pencils->base.width / WIDTH;
+	const SDL_FRect rect = {tip.x, tip.y, PENCIL_WIDTH * scale, TIP_HEIGHT * scale};
+	const float top = tip.y + rect.h - 1.5f * scale;
 	// 圆柱的明暗，绘制时按地址区分，不能使用局部变量。
 	pencils->bodies[index] = (Gradient){.end = {1, 0}, .stop_count = 5, .stops = {{shade(color, -0.45f), 0}, {shade(color, -0.1f), 0.3f}, {shade(color, 0.25f), 0.62f}, {shade(color, 0), 0.75f}, {shade(color, -0.35f), 1}}};
-	const View body = {.x = tip.x, .y = top, .width = PENCIL_WIDTH, .height = pencils->base.y + HEIGHT - top, .opacity = 1, .background = background_gradient(&pencils->bodies[index])};
+	const View body = {.x = tip.x, .y = top, .width = rect.w, .height = SDL_max(pencils->base.y + pencils->base.height - top, 0), .opacity = 1, .background = background_gradient(&pencils->bodies[index])};
 	const SDL_Color colors[] = {color, wood, shadow};
 	if (!view_draw_background(&body, ctx)) return false;
 	for (int i = 0; i < 3; i++) if (!control_draw_symbol(&symbols[i], rect, colors[i], &pencils->caches[i], ctx)) return false;
@@ -82,7 +87,7 @@ static bool draw_pencil(ColorPencilView *pencils, int index, ViewDrawContext *ct
 static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	ColorPencilView *pencils = to_pencils(view);
 	ViewDrawContext inner = *ctx;
-	const View area = {.x = view->x, .y = view->y, .width = WIDTH, .height = HEIGHT, .opacity = 1, .corner_radius = {0, 0, CORNER_RADIUS, CORNER_RADIUS}};
+	const View area = {.x = view->x, .y = view->y, .width = view->width, .height = view->height, .opacity = 1, .corner_radius = {0, 0, CORNER_RADIUS, CORNER_RADIUS}};
 	if (!view_clip_to_bounds(&area, &inner)) return false;
 	for (int i = 0; i < PENCIL_COUNT; i++) if (!draw_pencil(pencils, i, &inner)) return false;
 	return true;
@@ -94,7 +99,7 @@ static bool SDLCALL update(View *view, Uint64 now, Uint64 *next) {
 	const float elapsed = pencils->update_time && now > pencils->update_time ? SDL_min((float)(now - pencils->update_time) / SDL_NS_PER_SECOND, 0.05f) : 1 / 120.0f;
 	bool moving = false;
 	for (int i = 0; i < PENCIL_COUNT; i++) {
-		const float target = i == pencils->hovered || i == pencils->selected ? RAISE : 0, step = RAISE / RAISE_TIME * elapsed, before = pencils->raised[i];
+		const float target = i == pencils->hovered || i == pencils->selected ? 1 : 0, step = elapsed / RAISE_TIME, before = pencils->raised[i];
 		pencils->raised[i] = before < target ? SDL_min(before + step, target) : SDL_max(before - step, target);
 		moving |= pencils->raised[i] != before;
 	}

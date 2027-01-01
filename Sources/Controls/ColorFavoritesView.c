@@ -9,18 +9,32 @@
 #define CELL_RADIUS 4.0f
 #define DRAG_DISTANCE 3.0f
 
-enum { ROW_COUNT = COLOR_FAVORITE_COUNT / COLOR_FAVORITE_COLUMNS };
+enum { MIN_COLUMNS = 10, MIN_ROWS = 4 };
 
 static ColorFavoritesView *to_favorites(const View *view) {
 	return TO_VIEW(view, ColorFavoritesView);
 }
 
+// 越宽每行越多，与系统相同。
+static int get_columns(float width) {
+	return (int)SDL_clamp((width + CELL_PITCH - CELL_SIZE) / CELL_PITCH, 1.0f, (float)(COLOR_FAVORITE_COUNT / MIN_ROWS)); // 计算尺寸时 width 可能没有限制
+}
+
+// 至少四行，变窄之后放不下的收藏再往下排。
+static int get_count(const ColorFavoritesView *favorites, int columns) {
+	int count = COLOR_FAVORITE_COUNT;
+	while (count && !favorites->colors[count - 1].a) count--;
+	return SDL_min(SDL_max((count + columns - 1) / columns, MIN_ROWS) * columns, COLOR_FAVORITE_COUNT);
+}
+
 static SDL_FRect get_cell(const View *view, int index) {
-	return (SDL_FRect){view->x + (float)(index % COLOR_FAVORITE_COLUMNS) * CELL_PITCH, view->y + (float)(index / COLOR_FAVORITE_COLUMNS) * CELL_PITCH, CELL_SIZE, CELL_SIZE};
+	const int columns = get_columns(view->width), column = index % columns, row = index / columns;
+	return (SDL_FRect){view->x + (float)column * CELL_PITCH, view->y + (float)row * CELL_PITCH, CELL_SIZE, CELL_SIZE};
 }
 
 static int find_cell(const View *view, SDL_FPoint point) {
-	for (int i = 0; i < COLOR_FAVORITE_COUNT; i++) {
+	const int count = get_count(to_favorites(view), get_columns(view->width));
+	for (int i = 0; i < count; i++) {
 		const SDL_FRect cell = get_cell(view, i);
 		if (SDL_PointInRectFloat(&point, &cell)) return i;
 	}
@@ -28,13 +42,15 @@ static int find_cell(const View *view, SDL_FPoint point) {
 }
 
 static Size SDLCALL fitting_size(View *view, float width, float height) {
-	(void)view, (void)width, (void)height;
-	return (Size){CELL_PITCH * COLOR_FAVORITE_COLUMNS - 2, CELL_PITCH * ROW_COUNT - 2};
+	(void)height;
+	const int columns = view->sizing_rule_horizontal == SIZING_RULE_GROW && width > 0 ? get_columns(width) : MIN_COLUMNS, rows = (get_count(to_favorites(view), columns) + columns - 1) / columns;
+	return (Size){CELL_PITCH * MIN_COLUMNS - 2, CELL_PITCH * (float)rows - 2};
 }
 
 static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 	const ColorFavoritesView *favorites = to_favorites(view);
-	for (int i = 0; i < COLOR_FAVORITE_COUNT; i++) {
+	const int count = get_count(favorites, get_columns(view->width));
+	for (int i = 0; i < count; i++) {
 		const SDL_FRect cell = get_cell(view, i);
 		const bool marked = i == favorites->target || (i == favorites->selected && view->is_first_responder);
 		const View swatch = {
@@ -51,10 +67,12 @@ static const ViewClass favorites_class = {.fitting_size = fitting_size, .draw_co
 void color_favorites_view_set_color(ColorFavoritesView *favorites, int index, SDL_Color color) {
 	if (index < 0 || index >= COLOR_FAVORITE_COUNT) return;
 	favorites->colors[index] = color;
+	view_set_needs_layout(&favorites->base); // 行数可能改变
 	view_set_needs_display(&favorites->base);
 }
 
 static void send_change(ColorFavoritesView *favorites) {
+	view_set_needs_layout(&favorites->base);
 	view_set_needs_display(&favorites->base);
 	if (favorites->on_change) favorites->on_change(favorites);
 }

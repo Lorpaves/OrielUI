@@ -174,6 +174,37 @@ static void test_popover_interruption(void) {
 }
 
 // 里面的输入框开始接收键盘，关闭后回到原来的视图。
+// 系统要求减少动画时只淡入淡出，不缩放，用 0.25 秒。途中也可以关闭。
+static void test_popover_reduced_motion(void) {
+	SDL_SetHint("CVIEW_REDUCE_MOTION", "1");
+	assert(animation_prefers_reduced_motion());
+	View root, *content;
+	init_box(&root, 400, 300);
+	View *anchor = add_anchor(&root, 180, 140);
+	Popover *popover = make_popover(&content);
+	popover->animates = true;
+	popover_show(popover, anchor, NULL, POPOVER_EDGE_BOTTOM);
+	view_layout(&root);
+	View *base = get_popover_base(content), *frame = content->parent->parent;
+	Uint64 next, now = SDL_GetTicksNS();
+	view_update(&root, now, &next);
+	view_update(&root, now + SDL_MS_TO_NS(125), &next);
+	assert(is_close(base->opacity, 0.5f, 0.01f) && frame->transform.scale_x == 1);
+	popover_close(popover);
+	now += SDL_MS_TO_NS(130);
+	view_update(&root, now, &next);
+	view_update(&root, now + SDL_MS_TO_NS(125), &next);
+	assert(base->opacity < 0.3f && base->opacity > 0 && frame->transform.scale_x == 1);
+	view_update(&root, now + SDL_MS_TO_NS(260), &next);
+	assert(root.last_child == anchor);
+	popover_release(popover);
+	view_destroy(&root);
+	SDL_SetHint("CVIEW_REDUCE_MOTION", "0");
+	assert(!animation_prefers_reduced_motion());
+	SDL_ResetHint("CVIEW_REDUCE_MOTION");
+	printf("PASS: %s\n", __func__);
+}
+
 static void test_popover_focus(void) {
 	View root;
 	Uint64 now = SDL_NS_PER_SECOND * 10, next = 0;

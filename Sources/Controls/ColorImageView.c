@@ -184,8 +184,8 @@ static Size SDLCALL fitting_size(View *view, float width, float height) {
 static bool SDLCALL layout_subviews(View *base, LayoutStep step) {
 	ColorImageView *view = TO_VIEW(base, ColorImageView);
 	if (step != LAYOUT_POSITION) return true;
-	view_layout_in(&view->groups->base, (SDL_FRect){base->x, base->y, WIDTH, view->groups->base.height});
-	view_layout_in(&view->canvas, (SDL_FRect){base->x, base->y + CANVAS_Y, WIDTH, HEIGHT - CANVAS_Y});
+	view_layout_in(&view->groups->base, (SDL_FRect){base->x, base->y, base->width, view->groups->base.height});
+	view_layout_in(&view->canvas, (SDL_FRect){base->x, base->y + CANVAS_Y, base->width, SDL_max(base->height - CANVAS_Y, 0)});
 	return true;
 }
 

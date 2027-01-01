@@ -139,10 +139,18 @@ static bool draw_marker(FragmentDraw *draw, int index, TextLayout *text, const T
 	const TextRun *runs = text && text_lines ? text_layout_get_runs(text, text_lines, &count) : NULL;
 	if (runs && count && !runs[0].is_attachment) font = runs[0].style->font;
 	write_marker(marker, sizeof marker, style.list_marker, text_layout_manager_get_list_number(manager, index));
+	const size_t length = SDL_strlen(marker);
+	if (line.right_to_left && style.list_marker >= TEXT_LIST_DECIMAL) {
+		SDL_memmove(marker + 1, marker, length);
+		marker[0] = '.';
+		marker[length] = 0;
+	}
 	TextLayout *layout = text_layout_measure(NULL, marker, NULL, font, NULL);
 	if (!layout) return false;
 	const TextLine *lines = text_layout_wrap(layout, 1000, 0, 0, &count, &height);
-	const SDL_FRect rect = {draw->origin.x + line.left - TEXT_LIST_INDENT + TEXT_LIST_MARKER, draw->origin.y + line.y + line.ascent - lines[0].ascent, 1000, height};
+	// 从右向左时在文字的右边，编号的点在左边。
+	const float x = line.right_to_left ? line.right + TEXT_LIST_INDENT - TEXT_LIST_MARKER - lines[0].width : line.left - TEXT_LIST_INDENT + TEXT_LIST_MARKER;
+	const SDL_FRect rect = {draw->origin.x + x, draw->origin.y + line.y + line.ascent - lines[0].ascent, 1000, height};
 	static const ViewClass view_class;
 	const View box = {.x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h, .opacity = 1, .view_class = &view_class};
 	const TextBlock block = {

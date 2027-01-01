@@ -6,7 +6,7 @@
 typedef struct ColorPencilView ColorPencilView;
 
 // 一盒 48 支彩色铅笔，与 NSColorPanel 的“铅笔”相同。指针移到上面时升高，并显示颜色的名称，点击或按住滑动来选择。
-// 为第一响应者时用方向键移动。大小固定为 226 × 243。
+// 为第一响应者时用方向键移动。默认为 226 × 243，可以指定更大的大小。
 struct ColorPencilView {
 	View base;
 	int selected; // 只读，选中的一支，没有时为 -1，颜色见 ColorNames.h
@@ -15,7 +15,7 @@ struct ColorPencilView {
 	// 以下由 ColorPencilView 管理。
 	int hovered;
 	Label name;
-	float raised[PENCIL_COUNT]; // 每一支升高了多少
+	float raised[PENCIL_COUNT]; // 每一支升高的程度，0–1
 	Uint64 update_time;
 	Gradient bodies[PENCIL_COUNT];
 	struct PathCache *caches[3]; // 笔尖、木头和它的暗面

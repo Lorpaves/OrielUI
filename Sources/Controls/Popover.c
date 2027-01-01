@@ -16,6 +16,7 @@
 #define OPEN_ANIMATION ANIMATION_SPRING(0.32f, 0.2f)
 #define CLOSE_ANIMATION ANIMATION_SPRING(0.35f, 0.15f)
 #define SETTLE_TIME 0.5 // 打开时，之后看不出变化
+#define FADE_ANIMATION ANIMATION_LINEAR(0.25f) // 系统设置为减弱动态效果时，只淡入淡出，不缩放
 #define SMALLEST_SCALE 0.001f
 #define OVERSHOOT 0.0153f // 打开时最多比原来大多少，小窗口需要留出这些地方
 
@@ -45,6 +46,7 @@ typedef struct PopoverPanel {
 	float from, progress; // 动画开始时和现在打开了多少，1 为完全打开，中间会超过一些
 	Uint64 start;         // 动画开始的时间，0 为还没有开始
 	bool moving, closing, was_key, takes_key;
+	bool fades;           // 这次动画只淡入淡出
 } PopoverPanel;
 
 static View *get_root(View *view) {
@@ -312,10 +314,14 @@ static void SDLCALL follow_anchor(View *view) {
 	if (panel->popover) move_panel(panel);
 }
 
+static float get_scale(const PopoverPanel *panel) {
+	return panel->fades ? 1 : SDL_max(panel->progress, SMALLEST_SCALE);
+}
+
 static void set_progress(PopoverPanel *panel, float progress) {
 	if (progress == panel->progress) return;
 	panel->progress = progress;
-	const float alpha = SDL_clamp(progress, 0.0f, 1.0f), scale = SDL_max(progress, SMALLEST_SCALE);
+	const float alpha = SDL_clamp(progress, 0.0f, 1.0f), scale = get_scale(panel);
 	const SDL_FPoint tip = get_tip(panel);
 	if (panel->window) {
 		SDL_SetWindowOpacity(panel->window->handle, alpha);
@@ -332,6 +338,7 @@ static void set_progress(PopoverPanel *panel, float progress) {
 // 从现在的大小开始，所以随时可以打断。不保留速度，否则点了关闭还会再长大一些。
 static void start_moving(PopoverPanel *panel, float from) {
 	panel->from = from;
+	panel->fades = animation_prefers_reduced_motion();
 	panel->start = 0;
 	panel->moving = true;
 }
@@ -340,8 +347,8 @@ static void start_moving(PopoverPanel *panel, float from) {
 static bool advance(PopoverPanel *panel, Uint64 now) {
 	if (!panel->start) panel->start = now;
 	const double seconds = now > panel->start ? (double)(now - panel->start) / SDL_NS_PER_SECOND : 0;
-	const float target = panel->closing ? 0 : 1, done = animation_get_progress(panel->closing ? CLOSE_ANIMATION : OPEN_ANIMATION, seconds);
-	panel->moving = panel->closing ? done < 1 : seconds < SETTLE_TIME; // 缩到 0 之后已经看不见
+	const float target = panel->closing ? 0 : 1, done = animation_get_progress(panel->fades ? FADE_ANIMATION : panel->closing ? CLOSE_ANIMATION : OPEN_ANIMATION, seconds);
+	panel->moving = panel->closing || panel->fades ? done < 1 : seconds < SETTLE_TIME; // 缩到 0 之后已经看不见
 	set_progress(panel, panel->moving ? panel->from + (target - panel->from) * done : target);
 	return !panel->moving;
 }
@@ -448,7 +455,7 @@ static const ViewResponder frame_responder = {.touch_began = absorb_touch, .acce
 // 还没有完全打开时，小窗口比看到的大，旁边空着的地方不算弹出框。
 static bool is_covered(const PopoverPanel *panel, SDL_FPoint point) {
 	const SDL_FPoint tip = get_tip(panel);
-	const float scale = SDL_max(panel->progress, SMALLEST_SCALE);
+	const float scale = get_scale(panel);
 	const SDL_FPoint origin = {panel->margin.left + tip.x * (1 - scale), panel->margin.top + tip.y * (1 - scale)};
 	return SDL_PointInRectFloat(&point, &(SDL_FRect){origin.x, origin.y, panel->rect.w * scale, panel->rect.h * scale});
 }

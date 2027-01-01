@@ -50,7 +50,7 @@ static void test_text_menu_fields(void) {
 	SystemTextMenu menu;
 	// 右键选中一个词，修改之后仍然选中，只需要撤销一次。
 	const TextMenuSource *source = open_text_menu(views[0], (SDL_FPoint){views[0]->x + 15, views[0]->y + 10}, &menu);
-	assert(menu_selects(&menu, 0, "hello") && menu.editable && !menu.can_check_spelling && menu.actions & 1u << SYSTEM_TEXT_ACTION_COPY && validate_search(views[0]) == COMMAND_ENABLED);
+	assert(menu_selects(&menu, 0, "hello") && menu.editable && !(menu.supported & 1u << SYSTEM_TEXT_ACTION_TOGGLE_SPELLING) && menu.actions & 1u << SYSTEM_TEXT_ACTION_COPY && validate_search(views[0]) == COMMAND_ENABLED);
 	free_menu_text(&menu);
 	edit_from_menu(source, views[0], 0, 5, "HELLO");
 	assert(SDL_strcmp(field->text, "HELLO world") == 0 && field->anchor == 0 && field->caret == 5);
@@ -88,7 +88,7 @@ static void test_text_menu(void) {
 	view_layout(&root);
 	// 只有选中的段落，位置从这一段算起。
 	const TextMenuSource *source = open_text_menu(&view->base, get_character_point(view, 13), &menu);
-	assert(menu_selects(&menu, 0, "second") && SDL_strncmp(menu.text, "second", 6) == 0 && menu.can_check_spelling && !menu.checks_spelling && !menu.misspelled);
+	assert(menu_selects(&menu, 0, "second") && SDL_strncmp(menu.text, "second", 6) == 0 && menu.supported & 1u << SYSTEM_TEXT_ACTION_TOGGLE_SPELLING && !menu.checked && !menu.misspelled);
 	free_menu_text(&menu);
 	// 字数不变时保留每个字的样式，包括跨段落的。
 	text_view_select(view, 6, 15);

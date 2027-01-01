@@ -857,8 +857,11 @@ const TextLine *text_layout_wrap_with(TextLayout *layout, const TextWrapOptions 
 			segment = 0;
 			row_height = 0;
 		}
-		const float indent = segment ? 0 : options->indent + (paragraph_start ? paragraph->first_line_indent : paragraph->indent);
-		const float left = segments[segment].left + indent, tail = options->width - segments[segment].right + paragraph->tail_indent;
+		// 从右向左时先用右边的一段，列表的缩进也在右边。段落自己的缩进不分方向，与 NSParagraphStyle 相同。
+		const bool right_to_left = units[start].paragraph_rtl;
+		const TextSpan *area = &segments[right_to_left ? segment_count - 1 - segment : segment];
+		const float own = segment ? 0 : paragraph_start ? paragraph->first_line_indent : paragraph->indent, leading = segment ? 0 : options->indent;
+		const float left = area->left + own + (right_to_left ? 0 : leading), tail = options->width - area->right + paragraph->tail_indent + (right_to_left ? leading : 0);
 		const float available = SDL_max(0, options->width - left - tail);
 		bool hyphen;
 		int end = find_line_end(layout, start, available, options, &hyphen), mark_width = 0; // 末尾的省略号或连字符
@@ -894,7 +897,7 @@ const TextLine *text_layout_wrap_with(TextLayout *layout, const TextWrapOptions 
 			.draw_length = units[draw_end].offset - units[start].offset,
 			.width = (float)(units[draw_end].x - units[start].x + mark_width),
 			.y = y, .height = line_height, .ascent = (float)ascent + extra, .ellipsis = ellipsis, .hyphen = hyphen,
-			.indent = left, .tail_indent = tail, .alignment = paragraph->alignment
+			.indent = left, .tail_indent = tail, .alignment = paragraph->alignment, .right_to_left = right_to_left
 		};
 		row_height = SDL_max(row_height, line_height);
 		const bool ended = units[end - (end > start)].class == BREAK_NEWLINE;
@@ -1235,6 +1238,10 @@ static void get_line_units(const TextLayout *layout, int line, int *first, int *
 	*first = find_unit(layout, found->start_index);
 	*end = find_unit(layout, found->start_index + found->length);
 	if (*end > *first && layout->units[*end - 1].class == BREAK_NEWLINE) --*end;
+}
+
+bool text_layout_starts_right_to_left(const TextLayout *layout) {
+	return layout->count && layout->units[0].paragraph_rtl;
 }
 
 bool text_layout_is_right_to_left(const TextLayout *layout, size_t offset) {

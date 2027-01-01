@@ -110,9 +110,10 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `MainMenu` | 主菜单，快捷键随时有效，显示在菜单栏中：macOS 在屏幕顶部，Windows 在窗口顶部。标准的应用菜单、“编辑”和“窗口”菜单，以及退出、最小化等动作 |
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
-| `TextView` | 多行输入框，用法与 `UITextView` 和 `NSTextView` 相同，在 `ScrollView` 的基础上实现。支持富文本、列表、表格、图片和视图附件、断字、两端对齐、几处同时编辑、拖动选中的文字，可以与其他应用互相粘贴 RTF 和 HTML。表格可以拖动列宽，也可以放在另一个表格的格子里。很长时只排版看得见的部分，其余的在另一条线程测量。内容为 `TextContentStorage`，由 `TextLayoutManager` 排版 |
-| `TextSpelling` | 多行输入框的拼写检查：什么时候检查，以及右键菜单中的建议。由 `TextView` 使用 |
-| `FindBar` | 查找和替换，用法与 `NSTextFinder` 相同，放在 `TextView` 的上面，其中有 `SearchField`、`TextField`、`SegmentedControl` 和 `Button` |
+| `TextView` | 多行输入框，用法与 `UITextView` 和 `NSTextView` 相同，在 `ScrollView` 的基础上实现。支持富文本、列表、表格、图片和视图附件、断字、两端对齐、几处同时编辑、拖动选中的文字，从右向左的文字自动靠右，可以与其他应用互相粘贴 RTF 和 HTML。表格可以拖动列宽，也可以放在另一个表格的格子里。很长时只排版看得见的部分，其余的在另一条线程测量。内容为 `TextContentStorage`，由 `TextLayoutManager` 排版 |
+| `TextSpelling` | 多行输入框的拼写和语法检查：什么时候检查，以及右键菜单中的建议。由 `TextView` 使用 |
+| `TextSubstitution` | 输入时自动替换：智能引号、破折号、文本替换、链接和纠正拼写。由 `TextView` 使用，默认关闭 |
+| `FindBar` | 查找和替换，用法与 `NSTextFinder` 相同，可以插入匹配符，如任何数字。放在 `TextView` 的上面，其中有 `SearchField`、`TextField`、`SegmentedControl` 和 `Button` |
 | `SecureTextField` | 密码框，用法与 `NSSecureTextField` 相同，在 `TextField` 的基础上实现 |
 | `SearchField` | 搜索框，用法与 `NSSearchField` 相同，停止输入后自动搜索，可以有最近的搜索，在 `TextField` 的基础上实现，菜单为 `Menu` |
 | `ComboBox` | 组合框，用法与 `NSComboBox` 相同，可以输入，也可以从列表中选择，在 `TextField` 的基础上实现，列表为 `TableView`，可以超出窗口 |
@@ -125,7 +126,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `CalendarView` | 月历，可以选择一天或者一段日期，与 `NSDatePicker` 的月历样式相同，日期为 `Label` |
 | `ClockView` | 时钟，拖动三根针选择时间，与 `NSDatePicker` 的时钟样式相同，可以放在 `CalendarView` 旁边，数字为 `Label` |
 | `ColorWell` | 颜色井，用法与 `NSColorWell` 相同，用 `Popover` 弹出 `ColorGrid`，或者打开 `ColorPanel`。颜色可以拖出和拖入 |
-| `ColorPanel` | 选择颜色的窗口，整个应用共用一个，与 `NSColorPanel` 相同，上面为 `ColorPicker`，下面为当前的颜色、吸管和 `ColorFavoritesView` |
+| `ColorPanel` | 选择颜色的窗口，可以改变大小，整个应用共用一个，与 `NSColorPanel` 相同，上面为 `ColorPicker`，下面为当前的颜色、吸管和 `ColorFavoritesView` |
 | `ColorPicker` | 色轮、滑块、`ColorPaletteView`、`ColorImageView` 和 `ColorPencilView` 五页，用 `SegmentedControl` 切换，数值为 `TextField` |
 | `ColorPaletteView` | 按名称选择颜色，可以搜索，可以加上自己的，其中有 `PopUpButton`、`SearchField` 和 `TableView` |
 | `ColorImageView` | 从光谱或者图片上取颜色，图片可以拖进来，用 `PopUpButton` 切换 |
@@ -166,7 +167,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `ViewDraw` | 背景、毛玻璃、边框、阴影和内阴影、混合模式、按圆角或任意形状裁剪、按渐变淡出、滤镜，以及跳过屏幕以外的视图 |
 | `ViewCapture` | 把视图存成图片，与 `NSView` 的 `cacheDisplayInRect:toBitmapImageRep:` 相同 |
 | `ViewInternal.h` | 只供以上几个文件和 `Animation` 使用 |
-| `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同 |
+| `Animation` | 动画，用法与 SwiftUI 的 `withAnimation` 相同。用户打开“减弱动态效果”时 `animation_prefers_reduced_motion` 返回 `true` |
 | `ImageDraw` | 在视图中画一张图片，由 `Image`、`Shape` 和富文本共用 |
 | `PathDraw` | 在视图中使用 `Path`，由 `Shape` 和 `clip_path` 共用 |
 | `TextDraw` | 在视图中画文字，由 `Label`、`AttributedLabel` 和 `TextLayoutDraw` 共用 |
@@ -205,7 +206,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `TextLayoutManager` | 按段落排版很长的富文本，与 `NSTextLayoutManager`、`NSTextContainer`、`NSTextLayoutFragment` 和 `NSTextViewportLayoutController` 相同，支持环绕、列表、表格和渲染属性 |
 | `TextLayoutWorker` | 在另一条线程测量段落的高度，由 `TextLayoutManager` 使用 |
 | `TextTable` | 表格，与 `NSTextTable` 和 `NSTextTableBlock` 相同，支持跨行跨列、增删行列、合并和拆分，格子里可以再放表格 |
-| `TextSearch` | 在文字中查找和替换，可以不区分大小写和全角半角、只找完整的词，与 `NSTextFinder` 的规则相同。只有计算 |
+| `TextSearch` | 在文字中查找和替换，可以不区分大小写和全角半角、只找完整的词，可以有匹配符，与 `NSTextFinder` 的规则相同。只有计算 |
 | `TextFormats` | 读写 HTML 和 RTF，与 `NSAttributedString` 的 `initWithHTML:` 和 `RTFFromRange:` 用途相同，不访问网络 |
 | `TextSelection` | 移动光标、按词和段落选择、删除的范围，与 `NSTextSelection` 和 `NSTextSelectionNavigation` 相同 |
 | `TextBoundary` | 词和句子的边界 |
@@ -223,7 +224,9 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemText` | 系统字体、分词、断字、旧的文字编码 | `_mac.c` | `_linux.c`、`_icu.c` | `_windows.c`、`_icu.c` |
 | `SystemDate` | 日期和时间的格式，月份和星期的名称 | `_mac.c` | `_linux.c` | `_windows.c` |
 | `SystemClipboard` | 剪贴板中的 HTML 和 RTF，以及应用之间共用的查找文字（只有 macOS 有） | `.m` | `.c` | `_windows.c` |
-| `SystemSpelling` | 拼写检查，在另一条线程使用系统的词典。Linux 使用 Enchant，没有安装时不检查 | `.m` | `_linux.c` | `_windows.c` |
+| `SystemSpelling` | 拼写检查，在另一条线程使用系统的词典，macOS 上还可以检查语法。Linux 使用 Enchant，没有安装时不检查 | `.m` | `_linux.c` | `_windows.c` |
+| `SystemTextCheck` | 输入时自动替换的内容 | `.m` | `.c`，只有引号、破折号和链接 | `.c`，只有引号、破折号和链接 |
+| `SystemMotion` | 系统的“减弱动态效果” | `.m` | `.c`，没有这项设置 | `.c` |
 | `SystemColorSampler` | 取屏幕上任何地方的颜色，Linux 上没有 | `.m` | `.c`，没有 | `.c` |
 | `Hyphenation` | 断字，读取 `hyph_*.dic` 词典，放在系统的文件夹或者程序旁边的 `hyphen` 文件夹 | 使用系统的 | `.c` | `.c` |
 | `FontAccess` | 打开和关闭字体，后台排版时加锁 | `.c` | `.c` | `.c` |
@@ -236,7 +239,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemMenu` | 系统的菜单和菜单栏，用键盘打开右键菜单的键 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
 | `SystemMouse` | 窗口没有激活时的第一次点击，双击的时间 | `.m` | `.c` | `.c` |
 | `SystemPanel` | 显示窗口但不激活，工具面板，应用是否激活，点击时只有输入框接收键盘 | `.m` | `.c`，Wayland 由系统决定顺序，点击总是接收键盘 | `.c`，点击总是接收键盘 |
-| `SystemTextMenu` | 系统为文字准备的整份右键菜单，包括查询、翻译、共享、转换和语音 | `.m` | 没有，由 `Controls/TextEditing` 列出 | 没有，由 `Controls/TextEditing` 列出 |
+| `SystemTextMenu` | 系统为文字准备的整份右键菜单，包括查询、翻译、共享、字体、替换、转换和语音 | `.m` | 没有，由 `Controls/TextEditing` 列出 | 没有，由 `Controls/TextEditing` 列出 |
 | `SystemSearch` | 在浏览器中搜索选中的文字 | `.m`，系统设置的搜索引擎 | `.c`，必应 | `.c`，必应 |
 | `SystemPopup` | 小窗口的圆角和阴影，以及带箭头的形状 | `.m` | `.c`，只有直角 | `.c`，需要 Windows 11，没有箭头 |
 | `SystemApplication` | 点击程序坞中的图标，提示音 | `.m` | 没有 | 没有 |

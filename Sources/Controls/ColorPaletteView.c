@@ -188,10 +188,10 @@ static bool SDLCALL layout_subviews(View *view, LayoutStep step) {
 	View *const views[] = {&palettes->groups->base, &palettes->search->base};
 	float y = view->y;
 	for (int i = 0; i < 2; i++) {
-		view_layout_in(views[i], (SDL_FRect){view->x, y, WIDTH, views[i]->height});
+		view_layout_in(views[i], (SDL_FRect){view->x, y, view->width, views[i]->height});
 		y += views[i]->height + ROW_GAP;
 	}
-	view_layout_in(&palettes->table->base, (SDL_FRect){view->x, y, WIDTH, view->y + HEIGHT - y});
+	view_layout_in(&palettes->table->base, (SDL_FRect){view->x, y, view->width, SDL_max(view->y + view->height - y, 0)});
 	return true;
 }
 

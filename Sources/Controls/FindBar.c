@@ -74,16 +74,66 @@ static void update_buttons(FindBar *bar) {
 	}
 }
 
+// MARK: ---匹配符---
+// 在输入框中写成 ⟨数字⟩，可以直接输入。名称与系统相同，没有分页符，因为 TextView 的内容中不会有。
+static const struct { TextSearchToken token; const char *chinese, *english; } tokens[] = {
+	{TEXT_SEARCH_ANY, "任何字符", "Any Characters"}, {TEXT_SEARCH_WORD, "任何字词的字符", "Any Word Characters"}, {TEXT_SEARCH_WORD_BREAK, "词内换行符", "Word Break"},
+	{TEXT_SEARCH_WHITE_SPACE, "空白", "White Space"}, {TEXT_SEARCH_DIGITS, "数字", "Digits"}, {TEXT_SEARCH_TAB, "制表符", "Tab"}, {TEXT_SEARCH_PARAGRAPH_BREAK, "分段符", "Paragraph Break"},
+	{TEXT_SEARCH_LINE_BREAK, "换行符", "Line Break"}, {TEXT_SEARCH_EMAIL, "电子邮件地址", "Email Address"},
+	{TEXT_SEARCH_URL, "网址", "Web Address"}, {TEXT_SEARCH_PHONE, "电话号码", "Phone Number"}
+};
+#define TOKEN_OPEN "⟨"
+#define TOKEN_CLOSE "⟩"
+
+static void write_token(char *out, size_t size, int index) {
+	SDL_snprintf(out, size, TOKEN_OPEN "%s" TOKEN_CLOSE, translate(tokens[index].chinese, tokens[index].english));
+}
+
+// text 开头的匹配符，返回它的字节数，没有时返回 0。两种语言都可以，最近的搜索可能是另一种语言时留下的。
+static size_t read_token(const char *text, int *index) {
+	const size_t open = sizeof TOKEN_OPEN - 1;
+	if (SDL_strncmp(text, TOKEN_OPEN, open) != 0) return 0;
+	for (size_t i = 0; i < SDL_arraysize(tokens); i++) {
+		const char *const names[] = {tokens[i].chinese, tokens[i].english};
+		for (int k = 0; k < 2; k++) {
+			const size_t length = SDL_strlen(names[k]);
+			if (SDL_strncmp(text + open, names[k], length) != 0 || SDL_strncmp(text + open + length, TOKEN_CLOSE, sizeof TOKEN_CLOSE - 1) != 0) continue;
+			*index = (int)i;
+			return open + length + sizeof TOKEN_CLOSE - 1;
+		}
+	}
+	return 0;
+}
+
+// 把其中的匹配符换成 TextSearch 使用的，用 SDL_free 释放。
+static char *create_pattern(const char *text) {
+	char *pattern = SDL_strdup(text), *out = pattern; // 只会变短
+	while (pattern && *text) {
+		int index;
+		const size_t length = read_token(text, &index);
+		if (length) out += SDL_strlcpy(out, text_search_get_token(tokens[index].token), 5), text += length;
+		else *out++ = *text++;
+	}
+	if (pattern) *out = 0;
+	return pattern;
+}
+
+static bool has_tokens(const char *text) {
+	int index;
+	for (; (text = SDL_strstr(text, TOKEN_OPEN)); text++) if (read_token(text, &index)) return true;
+	return false;
+}
+
 // MARK: ---查找---
 // 自定义来源的内容不在一起，一段一段查找。
-static void find_in_paragraphs(FindBar *bar, const TextContentStorage *storage) {
+static void find_in_paragraphs(FindBar *bar, const TextContentStorage *storage, const char *pattern) {
 	const size_t length = text_content_storage_get_length(storage);
 	int capacity = 0;
 	for (size_t at = 0; at < length;) {
 		const TextElement element = text_content_storage_get_paragraph(storage, at);
 		const TextSlice slice = text_content_storage_get_slice(storage, element.range.start);
 		int count;
-		StringRange *found = text_search_find_all(slice.string + (element.range.start - slice.origin), element.content_range.length, bar->search_field->field.text, bar->options, &count);
+		StringRange *found = text_search_find_all(slice.string + (element.range.start - slice.origin), element.content_range.length, pattern, bar->options, &count);
 		if (bar->match_count + count > capacity) {
 			capacity = SDL_max(bar->match_count + count, capacity * 2);
 			StringRange *grown = SDL_realloc(bar->matches, (size_t)capacity * sizeof *grown);
@@ -109,8 +159,10 @@ static void update_matches(FindBar *bar) {
 	if (bar->is_valid || !bar->text_view) return;
 	clear_matches(bar);
 	const TextContentStorage *storage = bar->text_view->storage;
-	if (text_content_storage_has_source(storage)) find_in_paragraphs(bar, storage);
-	else bar->matches = text_search_find_all(text_content_storage_get_string(storage), text_content_storage_get_length(storage), bar->search_field->field.text, bar->options, &bar->match_count);
+	char *pattern = create_pattern(bar->search_field->field.text);
+	if (pattern && text_content_storage_has_source(storage)) find_in_paragraphs(bar, storage, pattern);
+	else if (pattern) bar->matches = text_search_find_all(text_content_storage_get_string(storage), text_content_storage_get_length(storage), pattern, bar->options, &bar->match_count);
+	SDL_free(pattern);
 	bar->is_valid = true;
 }
 
@@ -279,10 +331,29 @@ typedef struct BarGuard {
 } BarGuard;
 static BarGuard *guards;
 
+// 替换的文字中有匹配符时，每一处换成的内容不同。
+static bool replace_with_tokens(FindBar *bar, const StringRange *ranges, int count) {
+	char *pattern = create_pattern(bar->search_field->field.text), *replacement = create_pattern(bar->replace_field->text);
+	char **texts = SDL_calloc((size_t)count, sizeof *texts);
+	bool ok = pattern && replacement && texts;
+	for (int i = 0; ok && i < count; i++) {
+		AttributedText *matched = text_content_storage_copy(bar->text_view->storage, ranges[i]);
+		if (matched) texts[i] = text_search_create_replacement(attributed_text_get_string(matched), attributed_text_get_length(matched), pattern, bar->options, replacement);
+		attributed_text_destroy(matched);
+		ok = texts[i];
+	}
+	ok = ok && text_view_replace_ranges_with_texts(bar->text_view, ranges, count, (const char *const *)texts); // 里面可能销毁 bar
+	for (int i = 0; texts && i < count; i++) SDL_free(texts[i]);
+	SDL_free(texts);
+	SDL_free(pattern);
+	SDL_free(replacement);
+	return ok;
+}
+
 static bool replace_ranges(FindBar *bar, const StringRange *ranges, int count) {
 	BarGuard guard = {bar, guards};
 	guards = &guard;
-	const bool ok = text_view_replace_ranges(bar->text_view, ranges, count, bar->replace_field->text);
+	const bool ok = has_tokens(bar->replace_field->text) ? replace_with_tokens(bar, ranges, count) : text_view_replace_ranges(bar->text_view, ranges, count, bar->replace_field->text);
 	guards = guard.outer;
 	return ok && guard.bar;
 }
@@ -295,8 +366,9 @@ bool find_bar_replace(FindBar *bar, bool finds_next) {
 	// 选中的不是要找的，先找到一处。
 	if (index == bar->match_count || bar->matches[index].start != range.start || bar->matches[index].length != range.length) return finds_next && find_bar_find_next(bar, false);
 	const bool searches = bar->is_searching;
-	const size_t length = bar->replace_field->length;
-	if (!replace_ranges(bar, &range, 1)) return false;
+	const size_t before = text_view_get_length(bar->text_view);
+	if (!replace_ranges(bar, &range, 1) || !bar->text_view) return false;
+	const size_t length = text_view_get_length(bar->text_view) + range.length - before;
 	text_view_select(bar->text_view, range.start, range.start + length);
 	update_matches(bar);
 	if (searches) {
@@ -449,10 +521,22 @@ static const ViewResponder bar_responder = {.press_began = press_began, .validat
 // 搜索框中的 Esc 原来是清空，在这里是关闭查找栏。
 static const ViewResponder *search_super, *replace_super;
 
+static void select_token_before(TextField *field) {
+	int index;
+	for (const char *p = field->text; (p = SDL_strstr(p, TOKEN_OPEN)) && (size_t)(p - field->text) < field->caret; p++) {
+		const size_t start = (size_t)(p - field->text), length = read_token(p, &index);
+		if (length && start + length == field->caret) {
+			text_field_select(field, start, start + length);
+			return;
+		}
+	}
+}
+
 static bool SDLCALL field_press_began(View *view, const KeyPress *press) {
 	const TextField *field = TO_VIEW(view, TextField);
 	FindBar *bar = to_bar(view->parent);
 	if (!field->mark_length && (press->key == SDLK_ESCAPE || find_bar_get_command(press))) return press_began(view->parent, press);
+	if (press->key == SDLK_BACKSPACE && !field->mark_length && field->anchor == field->caret && !press->modifiers) select_token_before(TO_VIEW(view, TextField)); // 整个匹配符一起删除
 	return (view == &bar->search_field->base ? search_super : replace_super)->press_began(view, press);
 }
 
@@ -538,6 +622,33 @@ static void SDLCALL choose_full_word(MenuItem *item) {
 	find_bar_set_options(bar, (TextSearchOptions){bar->options.matches_case, TEXT_MATCH_FULL_WORD});
 }
 
+// 放进正在使用的输入框，没有时为查找的。
+static void SDLCALL insert_token(MenuItem *item) {
+	FindBar *bar = item->menu->userdata;
+	char text[64];
+	write_token(text, sizeof text, (int)(intptr_t)item->userdata);
+	View *field = bar->replace_field->base.is_first_responder ? &bar->replace_field->base : &bar->search_field->base;
+	view_become_first_responder(field);
+	field->responder->insert_text(field, text);
+}
+
+static void add_tokens(FindBar *bar, Menu *menu) {
+	Menu *submenu = menu_create();
+	menu_add_separator(menu);
+	MenuItem *parent = submenu ? menu_add_item(menu, translate("插入匹配符", "Insert Pattern"), NULL, 0) : NULL;
+	if (!parent) {
+		menu_destroy(submenu);
+		return;
+	}
+	parent->submenu = submenu;
+	submenu->userdata = bar;
+	for (size_t i = 0; i < SDL_arraysize(tokens); i++) {
+		if (tokens[i].token == TEXT_SEARCH_TAB || tokens[i].token == TEXT_SEARCH_EMAIL) menu_add_separator(submenu);
+		MenuItem *item = menu_add_item(submenu, translate(tokens[i].chinese, tokens[i].english), insert_token, 0);
+		if (item) item->userdata = (void *)(intptr_t)i;
+	}
+}
+
 static void SDLCALL add_options(SearchField *search, Menu *menu) {
 	const FindBar *bar = to_bar(search->base.parent);
 	const struct { const char *chinese, *english; void (SDLCALL *action)(MenuItem *item); bool is_on; } items[] = {
@@ -549,6 +660,7 @@ static void SDLCALL add_options(SearchField *search, Menu *menu) {
 		MenuItem *item = items[i].action ? menu_add_item(menu, translate(items[i].chinese, items[i].english), items[i].action, 0) : menu_add_separator(menu);
 		if (item && items[i].is_on) item->state = MENU_ITEM_ON;
 	}
+	add_tokens(to_bar(search->base.parent), menu);
 }
 
 // MARK: ---动画---

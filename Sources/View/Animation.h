@@ -53,6 +53,9 @@ typedef struct Animation {
 #define ANIMATION_EASE_IN_OUT(seconds) ANIMATION_CURVE(seconds, 0.42f, 0, 0.58f, 1)
 
 // 与以上几个宏相同，用于看不到宏的其他语言。
+// 用户在系统设置中要求减少动画，与 SwiftUI 的 accessibilityReduceMotion 相同。与系统一样，animation_begin 不会自动改变，
+// 大幅移动和缩放的动画由应用判断，改为淡入淡出或者不使用动画。控件已经按系统的做法处理，如弹出框只淡入淡出。
+bool animation_prefers_reduced_motion(void);
 static inline Animation animation_none(void) { return ANIMATION_NONE; }
 static inline Animation animation_spring(float seconds, float bounce) { return ANIMATION_SPRING(seconds, bounce); }
 static inline Animation animation_default(void) { return ANIMATION_DEFAULT; }

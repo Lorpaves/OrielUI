@@ -4,7 +4,7 @@
 typedef struct ColorImageView ColorImageView;
 
 // 从图片上取颜色，与 NSColorPanel 的“图像调板”相同。开始时为光谱，把图片文件拖进来，或者由应用加上自己的图片，之后在上面切换。
-// 按住滑动来选择，十字为取颜色的位置。大小固定为 226 × 243。
+// 按住滑动来选择，十字为取颜色的位置。默认为 226 × 243，可以指定更大的大小。
 struct ColorImageView {
 	View base;
 	void (SDLCALL *on_select)(ColorImageView *view, SDL_Color color); // 用户选择之后调用，滑动时连续调用

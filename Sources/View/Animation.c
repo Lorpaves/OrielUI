@@ -1,5 +1,6 @@
 #include "Animation.h"
 #include "View.h"
+#include "Platform/SystemMotion.h"
 #include "ViewInternal.h"
 #include "Foundation/utils.h"
 
@@ -793,6 +794,10 @@ void animation_shift_start(View *view, float dy) {
 	if (!animator || !animator->tracked) return;
 	animator->target[FIELD_Y] += dy;
 	animator->origin_y += dy;
+}
+
+bool animation_prefers_reduced_motion(void) {
+	return system_prefers_reduced_motion();
 }
 
 void animation_begin(View *view, Animation animation) {

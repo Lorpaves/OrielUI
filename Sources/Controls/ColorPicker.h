@@ -39,6 +39,8 @@ void color_picker_set_color(ColorPicker *picker, SDL_Color color);
 void color_picker_set_shows_alpha(ColorPicker *picker, bool shows_alpha);
 
 typedef enum ColorPickerMode { COLOR_PICKER_WHEEL, COLOR_PICKER_SLIDERS, COLOR_PICKER_PALETTES, COLOR_PICKER_IMAGE, COLOR_PICKER_PENCILS, COLOR_PICKER_MODE_COUNT } ColorPickerMode;
+// 改变几页共同的大小，默认也是最小的为 226 × 243，不包括上面的切换和下面的不透明度。色轮尽量大，滑块变长，列表和图片变大。
+void color_picker_set_page_size(ColorPicker *picker, float width, float height);
 void color_picker_set_mode(ColorPicker *picker, ColorPickerMode mode);
 // 加上应用自己的颜色和图片，见 ColorPaletteView.h 和 ColorImageView.h。内存不足时为 NULL。
 struct ColorPaletteView *color_picker_get_palette_view(ColorPicker *picker);

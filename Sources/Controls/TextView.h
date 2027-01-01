@@ -6,6 +6,17 @@
 
 typedef struct TextView TextView;
 
+// 一边输入一边替换的内容，用 | 组合，与 NSTextView 的 automaticQuoteSubstitutionEnabled 等相同。结束一个词，或者停下来之后替换，
+// 单独算一步，撤销之后不会再换。macOS 使用系统的规则和文本替换；其他系统没有文本替换和自动纠正。
+typedef enum TextSubstitution {
+	TEXT_SUBSTITUTE_NONE = 0,
+	TEXT_SUBSTITUTE_QUOTES = 1 << 0,       // " 和 ' 换成弯引号
+	TEXT_SUBSTITUTE_DASHES = 1 << 1,       // -- 换成破折号
+	TEXT_SUBSTITUTE_REPLACEMENTS = 1 << 2, // 系统设置中的文本替换，如 omw
+	TEXT_SUBSTITUTE_LINKS = 1 << 3,        // 网址和邮箱变成链接
+	TEXT_SUBSTITUTE_CORRECTIONS = 1 << 4   // 纠正常见的拼写错误
+} TextSubstitution;
+
 // 多行输入框，用法与 UITextView 和 NSTextView 相同，自己可以滚动。默认外观、选择和键盘操作与 macOS 的一致，
 // 支持输入法、复制粘贴、撤销和富文本，很长的文字也可以使用。
 //
@@ -39,6 +50,8 @@ struct TextView {
 	bool selectable;   // 默认开启。关闭后也不能编辑
 	bool inserts_tabs; // 按 Tab 输入制表符，默认开启，与 NSTextView 相同，这时用 Ctrl-Tab 切换到下一个控件。关闭后 Tab 用来切换
 	bool checks_spelling;           // 一边输入一边检查拼写，拼错的词下面有红色的点，右键菜单中有建议。用 text_view_set_checks_spelling 修改，默认关闭
+	bool checks_grammar;            // 检查拼写时也检查语法，下面为绿色的点，只有 macOS 支持。用 text_view_set_checks_grammar 修改
+	Uint32 substitutions;           // TextSubstitution 的组合，用 text_view_set_substitutions 修改，默认都关闭。用户可以在右键菜单中改变
 	bool allows_editing_attributes; // 用户可以修改样式，与 UITextView 的同名属性相同，默认关闭，这时粘贴的内容使用光标处的样式
 
 	// 以下回调里可以增删视图，也可以销毁输入框自己。
@@ -92,6 +105,9 @@ struct TextView {
 	int attachment_count;
 	Uint32 attachment_version;
 
+	StringRange typed;    // 刚刚输入、还没有检查是否需要替换的部分
+	Uint64 typed_time;    // 什么时候检查，0 为下次更新时重新计时，1 为立即
+
 	Uint64 blink_start;
 	float caret_alpha;
 	SDL_WindowID window;
@@ -121,6 +137,7 @@ bool text_view_insert_attributed_text(TextView *view, const AttributedText *text
 // 与用户修改相同：把几处都换成 text，每一处使用原来第一个字的样式，只需要撤销一次。先询问 should_change，之后调用 on_change。
 // ranges 从前到后排列，互相不重叠。不能编辑，或者应用不允许时返回 false。
 bool text_view_replace_ranges(TextView *view, const StringRange *ranges, int count, const char *text);
+bool text_view_replace_ranges_with_texts(TextView *view, const StringRange *ranges, int count, const char *const *texts); // 每一处换成不同的文字，texts 有 count 项
 
 // MARK: ---选择---
 // 选中 [start, end)，光标位于 end。以字节为单位，超出范围时停在末尾。不会滚动。
@@ -160,6 +177,8 @@ void text_view_set_hyphenation_factor(TextView *view, float factor);
 void text_view_set_wraps_lines(TextView *view, bool wraps_lines);       // 关闭后不自动换行，可以横向滚动，适合代码。默认开启
 // 使用系统的词典，自动判断语言，与 continuousSpellCheckingEnabled 相同。Linux 上需要安装 Enchant，没有时不起作用。
 void text_view_set_checks_spelling(TextView *view, bool checks_spelling);
+void text_view_set_checks_grammar(TextView *view, bool checks_grammar); // 打开检查拼写之后才起作用
+void text_view_set_substitutions(TextView *view, Uint32 substitutions); // 适合写文章，代码等不要打开
 void text_view_set_editable(TextView *view, bool editable);
 void text_view_set_selectable(TextView *view, bool selectable);
 void text_view_set_text_color(TextView *view, SDL_Color text_color);

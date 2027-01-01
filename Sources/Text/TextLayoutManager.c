@@ -1049,6 +1049,7 @@ TextLineFragment text_layout_manager_get_line(TextLayoutManager *manager, int in
 		result.y += line->y;
 		result.height = line->height;
 		result.width = line->width;
+		result.right_to_left = line->right_to_left;
 		result.ascent = line->ascent;
 	} else {
 		const TextStyle own = text_content_storage_get_style(manager->storage, paragraph->start, NULL);
@@ -1222,9 +1223,12 @@ void text_layout_manager_enumerate_segments(TextLayoutManager *manager, StringRa
 		const size_t from = SDL_max(range.start, line.start), to = SDL_min(end, line.end);
 		const float baseline = line.y + line.ascent;
 		if (type == TEXT_SEGMENT_SELECTION && end > line.end) {
-			const float left = range.start <= line.start ? line.left : text_layout_manager_get_x(manager, &line, range.start);
+			// 后面还有内容时一直到边缘，从右向左时为左边缘。
+			const bool whole = range.start <= line.start;
+			const float first = whole ? line.left : text_layout_manager_get_x(manager, &line, range.start);
+			const float left = line.right_to_left ? line.left : first, right = line.right_to_left && !whole ? first : line.right;
 			const float bottom = line.wraps ? line.y + line.height : (float)manager->paragraphs[line.fragment].y + get_offset(&manager->paragraphs[line.fragment]) + manager->paragraphs[line.fragment].height;
-			if (!body(context, (StringRange){from, line.end - SDL_min(from, line.end)}, (SDL_FRect){left, line.y, SDL_max(line.right - left, 0), bottom - line.y}, baseline)) return;
+			if (!body(context, (StringRange){from, line.end - SDL_min(from, line.end)}, (SDL_FRect){left, line.y, SDL_max(right - left, 0), bottom - line.y}, baseline)) return;
 			continue;
 		}
 		TextSpan spans[SPAN_COUNT];

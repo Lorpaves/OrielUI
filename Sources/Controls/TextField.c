@@ -158,7 +158,8 @@ static float get_visible_width(const TextField *field) {
 // 内容开头的横坐标，与 base.x 使用同一坐标。
 static float get_origin(TextField *field, TextLayout *layout) {
 	float extra = get_visible_width(field) - (layout ? get_text_width(field, layout) : 0);
-	float aligned = extra > 0 ? extra * field->base.alignment_x : 0;
+	const bool right_to_left = layout && !hides_text(field) && text_layout_starts_right_to_left(layout);
+	float aligned = extra > 0 ? extra * (right_to_left ? SDL_max(field->base.alignment_x, 1 - field->base.alignment_x) : field->base.alignment_x) : 0; // 从右向左的文字靠右
 	return field->base.x + field->base.padding.left + aligned - field->scroll;
 }
 
@@ -167,7 +168,8 @@ static void reveal_caret(TextField *field) {
 	TextLayout *layout = get_layout(field);
 	float visible = get_visible_width(field), width = layout ? get_text_width(field, layout) : 0;
 	if (!field->base.is_first_responder || width <= visible || field->shows_start) {
-		field->scroll = 0;
+		// 显示开头，从右向左时在右边。
+		field->scroll = layout && width > visible && !hides_text(field) && text_layout_starts_right_to_left(layout) ? width - visible : 0;
 		return;
 	}
 	float x = get_text_x(field, layout, field->caret);
@@ -669,7 +671,7 @@ static bool describe_menu(View *view, SystemTextMenu *menu) {
 	}
 	*selection = (SystemTextRange){get_start(field), get_end(field) - get_start(field)};
 	*menu = (SystemTextMenu){
-		.text = text, .selections = selection, .selection_count = 1, .actions = text_get_available_actions(view), .editable = field->enabled, .width = 100000, // 只有一行
+		.text = text, .selections = selection, .selection_count = 1, .supported = TEXT_ACTIONS, .actions = text_get_available_actions(view), .editable = field->enabled, .width = 100000, // 只有一行
 		.font_size = field->label.font ? TTF_GetFontSize(field->label.font) : metrics[field->control_size].font_size
 	};
 	return true;
@@ -780,6 +782,7 @@ static bool draw_rect(ViewDrawContext *ctx, SDL_FRect rect, SDL_Color color, flo
 }
 
 enum { SPAN_COUNT = 32 };
+#define TEXT_SLACK 8.0f // 绘制时多留出的宽度，放得下全部内容，不会收紧字距
 
 static bool draw_border(const TextField *field, ViewDrawContext *ctx) {
 	const View *base = &field->base;
@@ -852,9 +855,11 @@ static bool SDLCALL draw_content(const View *view, ViewDrawContext *ctx) {
 
 	Label text = field->label;
 	if (!layout) text.text_color = field->placeholder_color;
-	text.base.x = origin;
+	const float width = text.line_nums ? text.lines[0].width : 0;
+	const bool right_to_left = text.line_nums && text.lines[0].right_to_left; // 提示的方向由它自己决定
+	text.base.x = (!layout && right_to_left ? view->x + view->padding.left + SDL_max(get_visible_width(field) - width, 0) : origin) - (right_to_left ? TEXT_SLACK : 0);
 	text.base.y = top + (line_height - text.text_height) / 2;
-	text.base.width = (text.line_nums ? text.lines[0].width : 0) + 8; // 放得下全部内容，不会收紧字距
+	text.base.width = width + TEXT_SLACK;
 	text.base.height = text.text_height;
 	if (layout && hides_text(field)) {
 		if (!draw_dots(field, layout, origin, top + line_height / 2, &inner)) return false;

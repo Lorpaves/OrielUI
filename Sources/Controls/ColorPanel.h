@@ -26,7 +26,7 @@ void *color_panel_get_context(void);          // 现在的使用者的 context�
 void color_panel_set_color(SDL_Color color);  // 改变显示的颜色，不调用 on_change
 void color_panel_end(const void *context);    // context 的使用者不再使用，如即将销毁。面板仍然显示，不调用 did_end
 
-// 收藏的颜色，最多 40 种，a 为 0 时是空的。只在内存中，需要下次打开应用时还在的，由应用在 on_change 中保存，启动时恢复。
+// 收藏的颜色，最多 76 种，a 为 0 时是空的。只在内存中，需要下次打开应用时还在的，由应用在 on_change 中保存，启动时恢复。
 void color_panel_set_favorites(const SDL_Color *colors, int count); // 不调用 on_change
 const SDL_Color *color_panel_get_favorites(int *count);
 void color_panel_set_favorites_handler(void (SDLCALL *on_change)(void *context), void *context);

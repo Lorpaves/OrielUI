@@ -19,6 +19,7 @@
 #define LABEL_SIZE 11.0f
 #define CHECK_COUNT 3 // 透明的格子有几行
 #define PAGE_HEIGHT 243.0f // 几种方式一样高，切换时窗口的大小不变
+#define WHEEL_MARGIN (PAGE_HEIGHT - WHEEL_SIZE) // 亮度滑块和空白占的高度
 
 enum { TRACK_BRIGHTNESS, TRACK_RED, TRACK_GREEN, TRACK_BLUE, TRACK_ALPHA, TRACK_COUNT };
 enum { FIELD_RED, FIELD_GREEN, FIELD_BLUE, FIELD_HEX, FIELD_ALPHA, FIELD_COUNT };
@@ -329,9 +330,15 @@ static void SDLCALL pick_from_pencils(ColorPencilView *view, SDL_Color color) {
 	change_rgb(find_picker(&view->base), color);
 }
 
+static void set_page_size(const ColorPicker *picker, View *page) {
+	page->sizing_rule_horizontal = page->sizing_rule_vertical = SIZING_RULE_FIXED;
+	view_set_size(page, picker->base.width, picker->pages.min_height);
+}
+
 static void add_page(ColorPicker *picker, View *page) {
 	if (!page) return;
 	page->hidden = true;
+	set_page_size(picker, page);
 	view_add_subview(&picker->pages, page);
 	view_release(page); // 由 picker 持有
 }
@@ -392,6 +399,20 @@ static View *create_mode_icon(int mode) {
 	icon->stroke_color = COLOR_LABEL;
 	icon->stroke = (StrokeStyle){.width = 1.2f, .cap = LINE_CAP_ROUND, .join = LINE_JOIN_ROUND, .trim_end = 1};
 	return &icon->base;
+}
+
+void color_picker_set_page_size(ColorPicker *picker, float width, float height) {
+	width = SDL_max(width, WIDTH);
+	height = SDL_max(height, PAGE_HEIGHT);
+	if (width == picker->base.width && height == picker->pages.min_height) return;
+	picker->base.width = width;
+	picker->pages.min_height = height;
+	picker->wheel.width = picker->wheel.height = SDL_min(width, height - WHEEL_MARGIN);
+	for (int i = 0; i < TRACK_COUNT; i++) picker->tracks[i].base.width = i == TRACK_BRIGHTNESS ? width : width - FIELD_WIDTH - FIELD_GAP;
+	View *const pages[] = {color_palette_view_as_view(picker->palettes), color_image_view_as_view(picker->images), color_pencil_view_as_view(picker->pencils)};
+	for (int i = 0; i < 3; i++) if (pages[i]) set_page_size(picker, pages[i]);
+	view_set_needs_layout(&picker->base);
+	view_set_needs_display(&picker->base);
 }
 
 // MARK: ---LifeCycle---

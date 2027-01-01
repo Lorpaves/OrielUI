@@ -3,10 +3,11 @@
 
 typedef struct ColorFavoritesView ColorFavoritesView;
 
-enum { COLOR_FAVORITE_COUNT = 40, COLOR_FAVORITE_COLUMNS = 10 };
+enum { COLOR_FAVORITE_COUNT = 76 }; // 颜色面板最宽时的 19 列 × 4 行
 
 // 收藏的颜色，与 NSColorPanel 下面的格子相同。把颜色拖进一格保存，点击使用。拖到另一格为移动，按住 Option（其他平台为 Ctrl）为复制，
-// 点击之后按删除键去掉。大小固定为 188 × 74。
+// 点击之后按删除键去掉。默认为 10 列 4 行，188 × 74。base 的 sizing_rule_horizontal 为 SIZING_RULE_GROW 时按宽度增加列数，
+// 变窄之后放不下的排到更多行，这时放在 ScrollView 里。
 struct ColorFavoritesView {
 	View base;
 	SDL_Color colors[COLOR_FAVORITE_COUNT]; // 只读，用 color_favorites_view_set_color 修改，a 为 0 时是空的

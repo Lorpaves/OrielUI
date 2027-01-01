@@ -53,6 +53,8 @@
 #include "test_find_bar.h"
 #include "test_spelling.h"
 #include "test_text_menu.h"
+#include "test_text_rtl.h"
+#include "test_substitutions.h"
 #include "test_clock_view.h"
 #include "test_color_pages.h"
 
@@ -333,6 +335,7 @@ void test(){
 	test_popover_position();
 	test_popover_closing();
 	test_popover_interruption();
+	test_popover_reduced_motion();
 	test_popover_focus();
 	test_popover_window();
 	test_date_math();
@@ -376,10 +379,14 @@ void test(){
 	test_nested_table_paste();
 	test_column_resize();
 	test_text_search();
+	test_text_search_tokens();
+	test_find_bar_tokens();
 	test_find_bar();
 	test_spelling();
 	test_spelling_random();
 	test_text_menu();
+	test_right_to_left();
+	test_substitutions();
 	test_clock_view();
 	test_date_first_mouse();
 	test_color_pencils();

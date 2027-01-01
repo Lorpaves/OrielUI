@@ -70,7 +70,8 @@ static int SDLCALL run_job(void *data) {
 	return 0;
 }
 
-bool system_spelling_request(const char *text, size_t length, const char *language, int document, SystemSpellingHandler done, void *context) {
+bool system_spelling_request(const char *text, size_t length, const char *language, int document, bool grammar, SystemSpellingHandler done, void *context) {
+	(void)grammar;
 	if (!system_spelling_is_available()) return false;
 	SpellingJob *job = SDL_calloc(1, sizeof *job);
 	if (!job) return false;
@@ -90,4 +91,9 @@ char **system_spelling_copy_guesses(const char *word, const char *language, int 
 	(void)document;
 	*count = 0;
 	return system_spelling_is_available() ? system_spelling_suggest(word, language, count) : NULL;
+}
+
+bool system_spelling_find_next(const char *text, size_t length, size_t from, int document, SystemSpellingRange *word) {
+	(void)text, (void)length, (void)from, (void)document, (void)word;
+	return false;
 }

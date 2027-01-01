@@ -1120,10 +1120,18 @@ static TextView *add_text_view(View *parent, const char *text, float height) {
 	return view;
 }
 
+static void SDLCALL note_link(TextView *view, const char *link) {
+	(void)view;
+	SDL_snprintf(demo.info_text, sizeof demo.info_text, "点击了链接 %s", link);
+	update_info();
+}
+
 static void create_text_views(View *panel) {
 	panel->spacing = 12;
 	TextView *notes = add_text_view(panel, "多行输入框可以输入很多行，放不下时自动换行，再多就可以滚动。\n\n支持输入法、复制粘贴和撤销 👍\n\t制表符\t对齐\n\t名称\t数量\nThe quick brown fox jumps over the lazy dog.", 190);
 	notes->on_change = notes->on_selection_change = note_text;
+	text_view_set_substitutions(notes, TEXT_SUBSTITUTE_QUOTES | TEXT_SUBSTITUTE_DASHES | TEXT_SUBSTITUTE_REPLACEMENTS | TEXT_SUBSTITUTE_LINKS | TEXT_SUBSTITUTE_CORRECTIONS);
+	notes->on_link = note_link;
 	button_set_action(add_button(panel, "载入五万行", -1, IMAGE_POSITION_LEADING), load_long_text, notes, NULL);
 	TextView *message = add_text_view(panel, NULL, 0);
 	View *base = text_view_as_view(message);
@@ -1159,12 +1167,6 @@ static void SDLCALL perform_style(Button *button, void *context) {
 	else if (text_view_has_style(view, action->style)) text_view_remove_attributes(view, action->style.attributes);
 	else text_view_add_style(view, action->style);
 	view_become_first_responder(text_view_as_view(view));
-}
-
-static void SDLCALL note_link(TextView *view, const char *link) {
-	(void)view;
-	SDL_snprintf(demo.info_text, sizeof demo.info_text, "点击了链接 %s", link);
-	update_info();
 }
 
 static AttributedText *create_article(void) {
@@ -1259,7 +1261,7 @@ static void create_text_tables(View *panel) {
 
 // MARK: ---查找和拼写---
 static void create_finders(View *panel) {
-	static const char paragraph[] = "This sentense has a mispelled word. The quick brown fox jumps over the lazy dog, then the other fox follows.\n中文也可以查找，全角的 ＦＯＸ 和半角的一样。\n";
+	static const char paragraph[] = "These is a bad sentence. This sentense has a mispelled word. The quick brown fox jumps over the lazy dog, then the other fox follows.\n中文也可以查找，全角的 ＦＯＸ 和半角的一样。\n";
 	panel->spacing = 0;
 	TextView *editor = add_text_view(panel, NULL, 320);
 	char *text = SDL_calloc(20, sizeof paragraph);
@@ -1267,6 +1269,7 @@ static void create_finders(View *panel) {
 	text_view_set_text(editor, text);
 	SDL_free(text);
 	text_view_set_checks_spelling(editor, true);
+	text_view_set_checks_grammar(editor, true);
 	editor->on_change = editor->on_selection_change = note_text;
 	FindBar *find = find_bar_create(editor);
 	view_insert_subview_left(panel, find_bar_as_view(find), text_view_as_view(editor)); // 放在上面
@@ -1284,6 +1287,7 @@ static void create_articles(View *panel) {
 	base->border = (Border){.width = 1, .color = COLOR_SEPARATOR};
 	base->padding = (EdgeInset){12, 12, 12, 12};
 	AttributedText *text = attributed_text_create(NULL);
+	attributed_text_append(text, "مرحبا بالعالم، هذه فقرة باللغة العربية تبدأ من اليمين.\nשלום עולם, הפסקה הזאת מתחילה מימין.\n", (TextStyle){TEXT_SIZE, .size = 14});
 	for (int i = 0; i < 12; i++) {
 		attributed_text_append(text, i % 2 ? "Justified paragraphs stretch the spaces between words, so that both edges of the column line up, except for the last line of each paragraph.\n"
 			: "两端对齐的段落把多出的宽度分到字与字之间，左右两边都整齐。中文没有空格，所以每两个字之间都拉开一点，最后一行保持原样。\n", (TextStyle){TEXT_SIZE, .size = 14});
@@ -1356,27 +1360,27 @@ static const ControlPage pages[] = {
 	{"box", "分组框", "操作：看第一个有标题的、第二个没有标题的，以及最下面一行。",
 		"应看到：标题在框的上面，字小一些。第二个框里每项之间有横线，最下面一行之间是竖线。", create_boxes, false},
 	{"popover", "弹出框", "操作：点前四个按钮，再点旁边空白处或按 Esc 关闭。打开“里面有输入框”，直接打字，试试中文输入法。把窗口移到屏幕边缘再打开。打开“慢放”，在动画途中关闭和再次打开。",
-		"应看到：箭头指着按钮，打开时从箭头的尖端放大，关闭时缩回去，可以超出窗口。输入框自动开始输入。放不下时换到另一边。动画途中可以随时关闭或者再打开，从现在的大小继续。“由应用关闭”点外面不会关闭。", create_popovers, true},
+		"应看到：箭头指着按钮，打开时从箭头的尖端放大，关闭时缩回去，可以超出窗口。输入框自动开始输入。放不下时换到另一边。动画途中可以随时关闭或者再打开，从现在的大小继续。“由应用关闭”点外面不会关闭。系统设置中打开“减弱动态效果”后不再放大和缩小，只有淡入淡出。", create_popovers, true},
 	{"date", "日期选择", "操作：点年、月、日，输入数字，按上下左右键，点步进器。点第二个的日期弹出月历。",
 		"应看到：点到的一段变成强调色。12 月 31 日加一天变成 1 月 1 日。月历里选的日期立即显示在上面，弹出时仍然可以直接输入。顺序与系统设置相同。", create_date_pickers, false},
 	{"calendar", "月历和时钟", "操作：点一天，按方向键，点右上角的箭头和圆点。在第二个里拖动选择几天，再按住 Shift 点另一天。拖动时钟的三根针，转过 12 点，再点“上午”。",
 		"应看到：有焦点时选中的日期为强调色，否则为灰色。今天的数字为强调色。圆点回到选中的月份。选中的几天连成一片。时针跟着分针慢慢移动，转过 12 点时进位，“上午”变成“下午”。", create_calendars, false},
-	{"color", "颜色选择", "操作：点每一个颜色，在色板上滑动，点“显示颜色…”。在颜色面板里依次切换五页：拖动色轮，输入数值，搜索名称，在光谱上滑动，再把一张图片拖进去，指针划过铅笔。点吸管，点屏幕上任何地方。把左下角的颜色拖进右边的格子，拖到另一格，选中后按删除键。把一个颜色拖到另一个颜色上。打开面板后点色轮，再直接打字。",
-		"应看到：指针下面的颜色外面有一圈白边。拖动时颜色立即变化。使用颜色面板时，第一个的外圈变成强调色。几页一样高。指针下面的铅笔升高，上面显示名称。收藏的颜色点一下就能使用。面板一直在最前面，只有点里面的输入框时才接收键盘。", create_color_wells, false},
+	{"color", "颜色选择", "操作：点每一个颜色，在色板上滑动，点“显示颜色…”。在颜色面板里依次切换五页：拖动色轮，输入数值，搜索名称，在光谱上滑动，再把一张图片拖进去，指针划过铅笔。点吸管，点屏幕上任何地方。把左下角的颜色拖进右边的格子，拖到另一格，选中后按删除键。把一个颜色拖到另一个颜色上。打开面板后点色轮，再直接打字。拖动面板的边缘，在每一页都试一次。",
+		"应看到：指针下面的颜色外面有一圈白边。拖动时颜色立即变化。使用颜色面板时，第一个的外圈变成强调色。几页一样高。指针下面的铅笔升高，上面显示名称。收藏的颜色点一下就能使用。面板一直在最前面，只有点里面的输入框时才接收键盘。面板变大时色轮、滑块和铅笔跟着变大，收藏的格子变多。", create_color_wells, false},
 	{"table", "多列表格", "操作：点标题排序，拖动标题换位置，拖动分隔线改变宽度，双击分隔线。按住 Command 或 Shift 选择几行，双击一行。",
 		"应看到：排序的一列有箭头，标题加粗。拖动时其他列平滑地让开。选中的几行连在一起。两千行滚动流畅。", create_tables, false},
 	{"outline", "树形列表", "操作：点三角展开和收起，按住 Option 再点。选中一行后按左右方向键。",
 		"应看到：展开时下面的行平滑地让开。收起再展开，里面还是原来的样子。左方向键先收起，再到外层。", create_outlines, true},
-	{"text", "多行输入框", "操作：在第一个里打字，试试中文输入法。按上下键经过空行，双击选词再拖动，三击选一段，拖到边缘之外。载入五万行后滚动和输入。在第二个里打很多行，再按回车。选中几个字，按住一会儿再拖到别处，也拖到第二个里，再按住 Option 拖一次。右键点一个词，依次试查询、翻译、共享，以及“转换”和“语音”中的各项，转换之后撤销。",
-		"应看到：选中几行时底色铺满到右边。光标总是看得见。五万行滚动和输入都流畅。拖动时指针下面是选中的文字，放下的地方有光标，在自己里面为移动，按住 Option 为复制，按一次撤销就能恢复。右键菜单与系统的输入框相同，弹出的内容指着选中的文字。转换大小写保留样式，按一次撤销就能恢复。第二个的高度跟随内容，五行之后才滚动。最后一个可以选择，不能修改。", create_text_views, false},
-	{"richtext", "富文本", "操作：选中几个字，点上面的按钮，或者按 Command-B、I、U。在列表里回车、按 Tab。点链接和开关，把它们删掉再撤销。按住 Command 再选几处，按住 Option 拖动，然后打字。在下面的代码里打 return。",
+	{"text", "多行输入框", "操作：在第一个里打字，试试中文输入法。按上下键经过空行，双击选词再拖动，三击选一段，拖到边缘之外。载入五万行后滚动和输入。在第二个里打很多行，再按回车。选中几个字，按住一会儿再拖到别处，也拖到第二个里，再按住 Option 拖一次。右键点一个词，依次试查询、翻译、共享，以及“转换”和“语音”中的各项，转换之后撤销。在第一个里依次打 \"你好\"、a -- b、www.apple.com、I recieve it，每次后面打一个空格，再到右键菜单的“替换”和“拼写和语法”里关掉几项。",
+		"应看到：选中几行时底色铺满到右边。光标总是看得见。五万行滚动和输入都流畅。拖动时指针下面是选中的文字，放下的地方有光标，在自己里面为移动，按住 Option 为复制，按一次撤销就能恢复。右键菜单与系统的输入框相同，弹出的内容指着选中的文字。转换大小写保留样式，按一次撤销就能恢复。打完空格后引号变成弯的，-- 变成破折号，网址变成链接，拼错的词改正，按一次撤销就能换回来。第二个的高度跟随内容，五行之后才滚动。最后一个可以选择，不能修改。", create_text_views, false},
+	{"richtext", "富文本", "操作：选中几个字，点上面的按钮，或者按 Command-B、I、U，再试右键菜单“字体”里的高亮标记和显示颜色。在列表里回车、按 Tab。点链接和开关，把它们删掉再撤销。按住 Command 再选几处，按住 Option 拖动，然后打字。在下面的代码里打 return。",
 		"应看到：样式立即改变，可以撤销。列表自动编号，空的一项再回车时结束。几处同时输入。代码的关键字有颜色，不换行，可以横向滚动。", create_rich_texts, false},
 	{"texttable", "表格和断字", "操作：在表格中打字、按 Tab 和上下方向键，选中几格后删除，点上面的按钮，再撤销。拖动格子之间的线。点一格，再点“插入”，在里面的表格中打字。从网页、Word、备忘录或 Excel 拷贝一段，粘贴进来，再拷贝到其他应用。",
 		"应看到：表格随内容变高，删除时格子保留。指针在线上时变成左右箭头，只有两边的两列改变宽度。格子里的表格让这一行变高，Tab 依次经过里外的每一格。粘贴后样式、列表、表格和图片都在，按 Command-Option-Shift-V 时只有文字。下面的英文单词在行尾断开，带连字符。", create_text_tables, false},
-	{"find", "查找和拼写", "操作：点一下文字，按 Command-F，输入 fox，按回车和 Shift-回车，点放大镜换选项，按 Esc。再按 Command-G。按 Command-Option-F，换成 cat，点“替换”和“全部”，再撤销。右键点有红点的词，选一个建议。在末尾打一个拼错的词，再按空格。",
-		"应看到：边输入边查找，其他文字变暗，当前的一处为黄色，放大一下再缩回，右边显示一共几处。到末尾之后中间出现箭头，从头继续。关闭之后当前的一处被选中。全部替换只需要撤销一次。拼错的词下面有红点，离开这个词之后才出现。", create_finders, false},
+	{"find", "查找和拼写", "操作：点一下文字，按 Command-F，输入 fox，按回车和 Shift-回车，点放大镜换选项，按 Esc。再按 Command-G。按 Command-Option-F，换成 cat，点“替换”和“全部”，再撤销。点放大镜里的“插入匹配符”，选“任何字词的字符”，前面打 the 和空格。右键点有红点的词，选一个建议。在末尾打一个拼错的词，再按空格。",
+		"应看到：边输入边查找，其他文字变暗，当前的一处为黄色，放大一下再缩回，右边显示一共几处。到末尾之后中间出现箭头，从头继续。关闭之后当前的一处被选中。全部替换只需要撤销一次。匹配符写成 ⟨任何字词的字符⟩，按一次删除键整个去掉。拼错的词下面有红点，语法有问题的为绿点，离开这个词之后才出现。", create_finders, false},
 	{"article", "文章", "操作：点一下文字，按上下方向键，再按住不放。按 PageDown、End 和 Home，按住 Option 或 Command 再按上下。滚动的途中转动滚轮。",
-		"应看到：每按一次平滑地移动一小段，按住时匀速滚动，松开后慢慢停下，到头时轻轻弹一下。滚轮立即接管。每一段的左右两边都对齐，最后一行除外。", create_articles, false}
+		"应看到：每按一次平滑地移动一小段，按住时匀速滚动，松开后慢慢停下，到头时轻轻弹一下。滚轮立即接管。每一段的左右两边都对齐，最后一行除外。最上面的阿拉伯文和希伯来文靠右。", create_articles, false}
 };
 
 static void SDLCALL toggle_slow(Button *button, void *context) {

@@ -3,6 +3,7 @@
 #include "ColorDrag.h"
 #include "ColorFavoritesView.h"
 #include "ColorPicker.h"
+#include "ScrollView.h"
 #include "Shape.h"
 #include "Foundation/utils.h"
 #include "Platform/SystemColorSampler.h"
@@ -17,11 +18,17 @@
 #define SAMPLER_SIZE 21.0f
 #define FAVORITES_GAP 5.0f
 #define DRAG_DISTANCE 3.0f
+#define MIN_PAGE_WIDTH 226.0f
+#define MIN_PAGE_HEIGHT 243.0f
+#define MAX_WIDTH 454.0f
+#define MAX_HEIGHT 768.0f
+#define FAVORITES_HEIGHT 74.0f // 四行，更多的滚动
 
 static Window *window; // 关闭后只是隐藏，可以再次显示
 static ColorPicker *picker; // 由 window 持有，以下也是
 static View *current; // 当前的颜色
 static ColorFavoritesView *favorites_view;
+static float chrome_height; // 除了选择颜色的几页，其他内容的高度
 static ColorPanelClient client;
 static SDL_Color favorites[COLOR_FAVORITE_COUNT];
 static struct { void (SDLCALL *on_change)(void *context); void *context; } favorites_handler;
@@ -168,10 +175,12 @@ static void add(View *parent, View *view) {
 
 static bool create_bottom(View *parent) {
 	View *row = view_create(), *column = view_create();
+	ScrollView *scroll = scroll_view_create();
 	current = create_current();
 	favorites_view = color_favorites_view_create();
-	if (!row || !column || !current || !favorites_view) {
+	if (!row || !column || !scroll || !current || !favorites_view) {
 		view_release(row);
+		view_release(scroll_view_as_view(scroll));
 		view_release(column);
 		view_release(current);
 		view_release(color_favorites_view_as_view(favorites_view));
@@ -189,7 +198,14 @@ static bool create_bottom(View *parent) {
 	add(column, current);
 	if (system_color_sampler_is_available()) add(column, create_sampler());
 	add(row, column);
-	add(row, &favorites_view->base);
+	favorites_view->base.sizing_rule_horizontal = SIZING_RULE_GROW;
+	View *list = scroll_view_as_view(scroll);
+	list->sizing_rule_horizontal = SIZING_RULE_GROW;
+	list->sizing_rule_vertical = SIZING_RULE_FIXED;
+	list->height = FAVORITES_HEIGHT;
+	add(list, &favorites_view->base);
+	add(row, list);
+	row->sizing_rule_horizontal = SIZING_RULE_GROW;
 	add(parent, row);
 	return true;
 }
@@ -208,8 +224,15 @@ static void SDLCALL forget_window(void *context) {
 	favorites_view = NULL;
 }
 
+// 拖动窗口的边缘时，先让几页占满剩下的地方，再按平常的方式排列。
+static bool SDLCALL layout_content(View *view, LayoutStep step) {
+	if (step == LAYOUT_PREPARE && chrome_height > 0 && picker) color_picker_set_page_size(picker, view->width - PADDING * 2, view->height - chrome_height);
+	return false;
+}
+
 static bool create_window(void) {
-	window = window_create(prefers_chinese() ? "颜色" : "Colors", 266, 340, WINDOW_STYLE_TITLED | WINDOW_STYLE_UTILITY);
+	static const ViewClass content_class = {.layout_subviews = layout_content};
+	window = window_create(prefers_chinese() ? "颜色" : "Colors", 266, 340, WINDOW_STYLE_TITLED | WINDOW_STYLE_UTILITY | WINDOW_STYLE_RESIZABLE);
 	if (!window) return false;
 	static const WindowDelegate delegate = {.will_close = will_close};
 	window_set_delegate(window, &delegate, window, forget_window);
@@ -219,6 +242,8 @@ static bool create_window(void) {
 	if (!picker) return false;
 	picker->on_change = change_color;
 	View *content = window->content_view, *line = view_create();
+	content->view_class = &content_class;
+	chrome_height = 0;
 	content->padding = (EdgeInset){PADDING, PADDING, PADDING, PADDING};
 	content->spacing = SECTION_GAP;
 	add(content, &picker->base);
@@ -242,9 +267,18 @@ bool color_panel_show(const ColorPanelClient *next) {
 	client = *next;
 	color_picker_set_shows_alpha(picker, next->shows_alpha);
 	color_picker_set_color(picker, next->color);
-	if (view_layout_if_needed(window->content_view)) view_set_needs_display(window->content_view); // 可能正在显示
-	const View *bottom = window->content_view->last_child;
-	window_set_content_size(window, picker->base.width + PADDING * 2, bottom->y + bottom->height - picker->base.y + PADDING * 2);
+	// 大小由几页决定，保留用户调整过的。有没有不透明度时，其他内容的高度不同。
+	View *content = window->content_view;
+	const float page_width = picker->base.width, page_height = picker->pages.min_height;
+	chrome_height = 0;
+	view_set_needs_layout(content);
+	view_layout(content);
+	const View *bottom = content->last_child;
+	chrome_height = bottom->y + bottom->height - picker->base.y + PADDING * 2 - page_height;
+	window_set_content_min_size(window, MIN_PAGE_WIDTH + PADDING * 2, MIN_PAGE_HEIGHT + chrome_height);
+	window_set_content_max_size(window, MAX_WIDTH, MAX_HEIGHT);
+	window_set_content_size(window, page_width + PADDING * 2, page_height + chrome_height);
+	view_set_needs_display(content); // 可能正在显示
 	view_set_needs_display(current);
 	window_order_front(window);
 	return true;
