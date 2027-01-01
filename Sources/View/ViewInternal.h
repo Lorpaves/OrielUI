@@ -45,7 +45,7 @@ void view_guard(View *view);
 bool view_is_guarded(void);
 
 // SDL 的窗口的属性，每次激活时增加，数值最大的在最上面。
-#define VIEW_WINDOW_ORDER_PROPERTY "cview.order"
+#define VIEW_WINDOW_ORDER_PROPERTY "orielui.order"
 void view_attach_window(View *root, SDL_Window *window); // root 成为窗口最外层的视图，代替原来的
 void view_forget_window(const View *view); // view 不再是窗口最外层的视图
 

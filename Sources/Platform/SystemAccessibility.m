@@ -5,23 +5,23 @@
 static const SystemAccessibilitySource *source;
 static bool active; // 读取过内容
 
-@interface CViewAccessibilityElement : NSAccessibilityElement
+@interface OrielUIAccessibilityElement : NSAccessibilityElement
 @property(nonatomic) const void *node; // 销毁之后为 NULL
 @end
 
-static NSMapTable<id, CViewAccessibilityElement *> *elements; // 由 node 找到，相同的元素始终是同一个对象
+static NSMapTable<id, OrielUIAccessibilityElement *> *elements; // 由 node 找到，相同的元素始终是同一个对象
 
 static NSWindow *get_window(SDL_Window *window) {
 	return window ? (__bridge NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL) : nil;
 }
 
-static CViewAccessibilityElement *get_element(const void *node) {
+static OrielUIAccessibilityElement *get_element(const void *node) {
 	if (!node) return nil;
 	if (!elements) elements = [NSMapTable strongToStrongObjectsMapTable];
 	NSValue *key = [NSValue valueWithPointer:node];
-	CViewAccessibilityElement *element = [elements objectForKey:key];
+	OrielUIAccessibilityElement *element = [elements objectForKey:key];
 	if (element) return element;
-	element = [CViewAccessibilityElement new];
+	element = [OrielUIAccessibilityElement new];
 	element.node = node;
 	[elements setObject:element forKey:key];
 	return element;
@@ -104,7 +104,7 @@ static size_t get_offset(NSString *string, NSUInteger index) {
 }
 
 // MARK: ---元素---
-@implementation CViewAccessibilityElement
+@implementation OrielUIAccessibilityElement
 - (SystemAccessibilityNode)describe {
 	SystemAccessibilityNode description = {0};
 	active = true;
@@ -183,7 +183,7 @@ static size_t get_offset(NSString *string, NSUInteger index) {
 
 - (NSArray *)rowsSelected:(BOOL)selected {
 	NSMutableArray *rows = [NSMutableArray new];
-	for (CViewAccessibilityElement *child in self.accessibilityChildren) {
+	for (OrielUIAccessibilityElement *child in self.accessibilityChildren) {
 		const SystemAccessibilityNode node = [child describe];
 		if (node.role == ACCESSIBILITY_ROLE_ROW && (!selected || node.selected)) [rows addObject:child];
 	}
@@ -363,7 +363,7 @@ void system_accessibility_forget(const void *node) {
 	if (!elements.count) return;
 	@autoreleasepool {
 		NSValue *key = [NSValue valueWithPointer:node];
-		CViewAccessibilityElement *element = [elements objectForKey:key];
+		OrielUIAccessibilityElement *element = [elements objectForKey:key];
 		if (!element) return;
 		element.node = NULL;
 		[elements removeObjectForKey:key];

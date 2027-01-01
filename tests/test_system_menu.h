@@ -117,11 +117,11 @@ static void test_system_menu(void) {
 	menu_cancel_tracking();
 	assert(!menu->is_open && close_count == 2);
 
-	SDL_SetHint("CVIEW_SYSTEM_MENU", "0"); // 总是自己画
+	SDL_SetHint("ORIELUI_SYSTEM_MENU", "0"); // 总是自己画
 	menu_pop_up(menu, &root, (SDL_FPoint){10, 10});
 	assert(menu->is_open && get_menu_panel(&root, 0));
 	menu_cancel_tracking();
-	SDL_ResetHint("CVIEW_SYSTEM_MENU");
+	SDL_ResetHint("ORIELUI_SYSTEM_MENU");
 
 	menu_pop_up(menu, &root, (SDL_FPoint){10, 10});
 	root.menu = NULL;

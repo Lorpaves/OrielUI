@@ -5,7 +5,7 @@
 #include "ViewInternal.h"
 #include <stdlib.h>
 
-#define WINDOW_PROPERTY "cview.window" // SDL 的窗口的属性
+#define WINDOW_PROPERTY "orielui.window" // SDL 的窗口的属性
 // 以下由 NSWindow 的 cascadeTopLeftFromPoint: 和 center 得到。
 #define CASCADE_DISTANCE 29.0f
 #define CASCADE_LEFT 14.0f // 放不下时回到屏幕左上角

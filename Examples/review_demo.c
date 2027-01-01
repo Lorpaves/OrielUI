@@ -1752,7 +1752,7 @@ static void SDLCALL drag_card(GestureRecognizer *pan) {
 		.within_application = DRAG_OPERATION_MOVE | DRAG_OPERATION_COPY, .outside_application = DRAG_OPERATION_COPY, .ended = drag_finished
 	};
 	int index = (int)(pan->view - current->boxes);
-	DraggingItem items[] = {{.text = "从 CView 拖出的文字"}, {.url = "https://www.libsdl.org/"}, {.file = drag_photo}};
+	DraggingItem items[] = {{.text = "从 OrielUI 拖出的文字"}, {.url = "https://www.libsdl.org/"}, {.file = drag_photo}};
 	if (index == 2) { // 拖动时才生成图片
 		const char *folder = SDL_GetBasePath();
 		SDL_snprintf(drag_photo, sizeof drag_photo, "%sdragged.png", folder ? folder : "");

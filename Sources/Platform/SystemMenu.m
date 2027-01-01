@@ -3,11 +3,11 @@
 #import "SystemWindow.h"
 #import <objc/runtime.h>
 
-@class CViewMenu;
+@class OrielUIMenu;
 
 static const SystemMenuSource *source;
-static CViewMenu *bar;
-static NSMenu *popup; // 没有时为 nil，CViewMenu 或者系统为文字准备的
+static OrielUIMenu *bar;
+static NSMenu *popup; // 没有时为 nil，OrielUIMenu 或者系统为文字准备的
 static bool checking; // SDL 的窗口也会收到这次按键
 static bool cancelled; // 弹出的菜单已经取消，之后的选择不算
 
@@ -39,12 +39,12 @@ static NSEventModifierFlags get_modifiers(SDL_Keymod modifiers) {
 		(modifiers & SDL_KMOD_SHIFT ? NSEventModifierFlagShift : 0) | (modifiers & SDL_KMOD_GUI ? NSEventModifierFlagCommand : 0);
 }
 
-@interface CViewMenu : NSMenu <NSMenuDelegate>
+@interface OrielUIMenu : NSMenu <NSMenuDelegate>
 - (instancetype)initWithSource:(const void *)menu inBar:(bool)inBar;
 - (void)reload;
 @end
 
-@implementation CViewMenu {
+@implementation OrielUIMenu {
 	const void *_source; // NULL 为最上面一级
 	bool _inBar;
 	NSArray<NSMenuItem *> *_items; // 由 source 创建的，其余的由系统添加
@@ -71,7 +71,7 @@ static NSEventModifierFlags get_modifiers(SDL_Keymod modifiers) {
 	} else if (info->role == MENU_ROLE_SERVICES) {
 		if (_inBar) item.submenu = NSApp.servicesMenu = [[NSMenu alloc] initWithTitle:@""];
 	} else {
-		CViewMenu *submenu = [[CViewMenu alloc] initWithSource:info->submenu inBar:_inBar];
+		OrielUIMenu *submenu = [[OrielUIMenu alloc] initWithSource:info->submenu inBar:_inBar];
 		if (_inBar && info->role == MENU_ROLE_WINDOWS) NSApp.windowsMenu = submenu;
 		if (_inBar && info->role == MENU_ROLE_HELP) NSApp.helpMenu = submenu;
 		item.submenu = submenu;
@@ -95,7 +95,7 @@ static void set_properties(NSMenuItem *item, const SystemMenuItem *info) {
 - (bool)canReuse:(NSMenuItem *)item for:(const SystemMenuItem *)info {
 	if (item.isSeparatorItem || info->is_separator) return item.isSeparatorItem && info->is_separator;
 	if (info->role == MENU_ROLE_SERVICES) return _inBar ? item.submenu && item.submenu == NSApp.servicesMenu : !item.submenu;
-	const void *submenu = [item.submenu isKindOfClass:CViewMenu.class] ? ((CViewMenu *)item.submenu)->_source : NULL;
+	const void *submenu = [item.submenu isKindOfClass:OrielUIMenu.class] ? ((OrielUIMenu *)item.submenu)->_source : NULL;
 	return submenu == info->submenu && !item.submenu == !info->submenu;
 }
 
@@ -196,7 +196,7 @@ bool system_menu_show(const SystemMenuSource *new_source) {
 			}
 			source = new_source;
 			follow_tracking();
-			bar = [[CViewMenu alloc] initWithSource:NULL inBar:true];
+			bar = [[OrielUIMenu alloc] initWithSource:NULL inBar:true];
 			[bar reload];
 			NSApp.mainMenu = bar;
 		} else if (bar) {
@@ -246,7 +246,7 @@ static void open_popup(NSMenu *menu, NSView *owner, NSWindow *window, SystemMenu
 	if (menu != popup) return; // 已经取消
 	NSView *view = window.contentView;
 	NSPoint location = {placement.point.x, view.bounds.size.height - placement.point.y};
-	CViewMenu *own = [menu isKindOfClass:CViewMenu.class] ? (CViewMenu *)menu : nil;
+	OrielUIMenu *own = [menu isKindOfClass:OrielUIMenu.class] ? (OrielUIMenu *)menu : nil;
 	[own reload];
 	if (!menu.numberOfItems) {
 		// 没有内容时不弹出
@@ -279,7 +279,7 @@ bool system_menu_pop_up(const SystemMenuSource *new_source, SDL_Window *window, 
 		follow_tracking();
 		NSView *view = owner.contentView;
 		NSMenu *created = placement->text ? system_text_menu_create(placement->text, owner, new_source->choose_text, &view) : nil;
-		if (!created) created = [[CViewMenu alloc] initWithSource:menu inBar:false];
+		if (!created) created = [[OrielUIMenu alloc] initWithSource:menu inBar:false];
 		popup = created;
 		created.appearance = [NSAppearance appearanceNamed:placement->dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
 		const SystemMenuPlacement copy = *placement;

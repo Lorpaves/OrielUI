@@ -12,7 +12,7 @@
 
 static const SystemAccessibilitySource *source;
 static bool active;
-static const wchar_t original_property[] = L"CViewAccessibilityProc";
+static const wchar_t original_property[] = L"OrielUIAccessibilityProc";
 
 // 每个接口在结构体中各占一个指针，方法中由它找回元素。
 typedef struct Element {
@@ -218,7 +218,7 @@ static HRESULT STDMETHODCALLTYPE get_property(IRawElementProviderSimple *self, P
 		case UIA_IsPasswordPropertyId: set_bool(out, node.role == ACCESSIBILITY_ROLE_SECURE_TEXT_FIELD); break;
 		case UIA_IsControlElementPropertyId:
 		case UIA_IsContentElementPropertyId: set_bool(out, true); break;
-		case UIA_FrameworkIdPropertyId: text = "CView"; break;
+		case UIA_FrameworkIdPropertyId: text = "OrielUI"; break;
 		default: break;
 	}
 	if (!text) return S_OK;

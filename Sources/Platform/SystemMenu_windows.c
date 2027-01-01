@@ -4,7 +4,7 @@
 
 // 菜单的句柄中保存 SystemMenuSource 使用的指针，每一项保存 SystemMenuItem 的 item。
 enum { FIRST_COMMAND = 0x1000, LAST_COMMAND = 0xefff, TICK_TIMER = 0x4356, TICK_INTERVAL = 16 };
-static const wchar_t original_property[] = L"CViewMenuOriginalProc";
+static const wchar_t original_property[] = L"OrielUIMenuOriginalProc";
 
 static const SystemMenuSource *source;
 static bool shows_bar;
@@ -157,7 +157,7 @@ static LRESULT CALLBACK handle_message(HWND window, UINT message, WPARAM wparam,
 static HWND attach(SDL_Window *window) {
 	HWND handle = window ? (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
 	if (!handle || GetPropW(handle, original_property)) return handle;
-	if (!open_message) open_message = RegisterWindowMessageW(L"CViewOpenMenu");
+	if (!open_message) open_message = RegisterWindowMessageW(L"OrielUIOpenMenu");
 	LONG_PTR original = GetWindowLongPtrW(handle, GWLP_WNDPROC);
 	if (!open_message || !original || !SetPropW(handle, original_property, (HANDLE)original)) return NULL;
 	SetWindowLongPtrW(handle, GWLP_WNDPROC, (LONG_PTR)handle_message);

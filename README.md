@@ -1,4 +1,4 @@
-# CView
+# OrielUI
 
 用 C 编写的界面库，基于 SDL3，支持 macOS、Linux 和 Windows。用法与 UIKit、AppKit 相近。
 
@@ -13,7 +13,7 @@ cmake -S . -B build && cmake --build build --parallel
 最小的应用，完整的例子见 `Examples/window_demo.c`：
 
 ```c
-#include "CView.h"
+#include "OrielUI.h"
 
 static void SDLCALL clicked(Button *button, void *context) {
 	(void)context;
@@ -48,11 +48,11 @@ int main(void) {
 Swift 用 `Package.swift`，需要先安装 SDL3、SDL3_ttf 和 SDL3_image（macOS 为 `brew install sdl3 sdl3_ttf sdl3_image`）。完整的例子见 `Examples/SwiftDemo`，用 `swift run SwiftDemo` 运行：
 
 ```swift
-dependencies: [.package(path: "../c_view")], // 或者仓库的地址
-targets: [.executableTarget(name: "应用", dependencies: [.product(name: "CView", package: "c_view"), .product(name: "CViewMainActor", package: "c_view")])]
+dependencies: [.package(path: "../c_view")], // 或者仓库的地址。下面的 package 为文件夹或仓库的名称
+targets: [.executableTarget(name: "应用", dependencies: [.product(name: "OrielUI", package: "c_view"), .product(name: "OrielUIMainActor", package: "c_view")])]
 ```
 
-`import CView` 之后就是 `CView.h` 中的全部接口。同时引入 AppKit 时，重名的写成 `CView.Size`、`CView.Button`。
+`import OrielUI` 之后就是 `OrielUI.h` 中的全部接口。同时引入 AppKit 时，重名的写成 `OrielUI.Size`、`OrielUI.Button`。
 
 C 和 C++ 先安装，再在 CMake 中使用：
 
@@ -61,8 +61,8 @@ cmake --install build --prefix 安装的路径
 ```
 
 ```cmake
-find_package(cview REQUIRED) # 用 CMAKE_PREFIX_PATH 指定安装的路径
-target_link_libraries(应用 cview::cview)
+find_package(OrielUI REQUIRED) # 用 CMAKE_PREFIX_PATH 指定安装的路径
+target_link_libraries(应用 OrielUI::OrielUI)
 ```
 
 ## 视图和控件的所有权
@@ -73,7 +73,7 @@ target_link_libraries(应用 cview::cview)
 - `label_set_text`、`button_set_title`、`text_field_set_placeholder` 和菜单、组合框、分段标题接口都会复制 UTF-8 文字。读取的字符串由控件持有，修改后应重新获取。影响布局或绘制的属性优先使用 `view_set_*` 和 `slider_set_*` 等设置函数，不需要再手动标记。
 - 设置函数会复制渐变、滤镜、材质、玻璃、提示、拖放设置和网格的布局，路径、富文本、菜单和图片则多持有一份引用（`path_retain` 和 `path_destroy` 等成对使用），返回之后调用者可以立即释放自己的。直接修改结构体中的字段时仍然是借用，适合 `static` 的数据。
 - 用 `button_set_action` 注册动作及其上下文；`button_set_radio_group` 单独指定同一父视图中的互斥组，未设置时不分组。`window_set_delegate` 复制代理方法表。传了上下文释放函数时，每次设置都交给控件一份所有权，替换、清除或销毁时归还。避免上下文再强持有控件自身。菜单、菜单项和手势用 `menu_set_context`、`menu_item_set_context` 和 `gesture_set_context`，`event_add_local_monitor` 和 `animation_on_complete` 直接传入，规则相同，回调途中替换或销毁时等到它返回才释放。
-- 视图和窗口只能在主线程使用。其他线程用 `application_perform_on_main_thread` 回到主线程。主循环休眠时改变视图会自动唤醒它，如 macOS 上 GCD 的主队列和 Swift 的 `MainActor` 中的代码。Linux 和 Windows 的主循环不执行这两种任务，Swift 中在 `application_run` 之前调用 `CViewMainActor` 的 `MainActorExecutor.install()`，C 中自己转交给上面的函数。
+- 视图和窗口只能在主线程使用。其他线程用 `application_perform_on_main_thread` 回到主线程。主循环休眠时改变视图会自动唤醒它，如 macOS 上 GCD 的主队列和 Swift 的 `MainActor` 中的代码。Linux 和 Windows 的主循环不执行这两种任务，Swift 中在 `application_run` 之前调用 `OrielUIMainActor` 的 `MainActorExecutor.install()`，C 中自己转交给上面的函数。
 
 ## 读屏软件
 
@@ -83,13 +83,13 @@ target_link_libraries(应用 cview::cview)
 
 输入框的右键菜单等由系统提供的文字，按应用声明支持的语言显示，没有声明时为英文。在 `Info.plist` 的 `CFBundleLocalizations` 中列出，没有打包成 `.app` 的程序可以在链接时放进去，见 `Examples/Info.plist` 和 `CMakeLists.txt`。
 
-程序放在 iCloud 云盘里运行时，翻译和共享的弹出框是空的：内容由系统的扩展显示，而系统不允许扩展服务读取云盘里的程序。编译到别的文件夹就可以，如 `cmake -S . -B ~/Library/Caches/cview && cmake --build ~/Library/Caches/cview --parallel`。
+程序放在 iCloud 云盘里运行时，翻译和共享的弹出框是空的：内容由系统的扩展显示，而系统不允许扩展服务读取云盘里的程序。编译到别的文件夹就可以，如 `cmake -S . -B ~/Library/Caches/orielui && cmake --build ~/Library/Caches/orielui --parallel`。
 
 ## 目录
 
 ```
-Sources/          库本身，编译为 cview
-  CView.h         包含全部公开的接口，使用时只需要这一个
+Sources/          库本身，编译为 orielui
+  OrielUI.h         包含全部公开的接口，使用时只需要这一个
   Controls/       按钮、文字、图片、列表等控件  ≈ UIKit、AppKit 中的控件
   View/           应用、窗口、视图、布局、事件、动画  ≈ NSApplication、NSWindow、NSView
   Graphics/       GPU 绘制、矢量图形、图片解码  ≈ Core Graphics、Metal、Image I/O
@@ -300,7 +300,7 @@ Controls → View → Graphics → Text → Platform → Foundation
 
 ## 添加新的功能
 
-- **控件**：放在 `Controls/`，第一个成员为 `View base`，并添加到 `CView.h`。不需要修改 `View/`，怎样排列和绘制写成一份 `ViewClass`，怎样响应点击、按键和滚动写成一份 `ViewResponder`。在已有控件的基础上修改时使用 `view_class_inherit`。
+- **控件**：放在 `Controls/`，第一个成员为 `View base`，并添加到 `OrielUI.h`。不需要修改 `View/`，怎样排列和绘制写成一份 `ViewClass`，怎样响应点击、按键和滚动写成一份 `ViewResponder`。在已有控件的基础上修改时使用 `view_class_inherit`。
 - **需要系统接口**：在 `Platform/` 添加，三个系统都要有实现。
 - **源文件**：添加到 `CMakeLists.txt`。
 - **测试**：放在 `tests/`，在 `tests/tests.h` 中调用。

@@ -4,20 +4,20 @@
 
 // 完全透明的输入框，位置和内容与正在使用的相同，系统根据它准备菜单，弹出的内容也指着它。不响应点击，也不接收键盘。
 // 修改先记下来，回到主循环之后再由真正的输入框执行。
-@interface CViewMenuText : NSTextView
+@interface OrielUIMenuText : NSTextView
 @property(nonatomic) NSInteger document;
 @property(nonatomic) void (*choose)(SystemTextAction action);
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *edits;
 @end
 
 // 剪切、拷贝等由真正的输入框执行。
-@interface CViewMenuTarget : NSObject <NSMenuItemValidation>
+@interface OrielUIMenuTarget : NSObject <NSMenuItemValidation>
 @property(nonatomic) void (*choose)(SystemTextAction action);
 @property(nonatomic) Uint32 actions, checked;
 @end
 
-static CViewMenuText *shown; // 弹出的内容、朗读和服务在菜单关闭之后还需要它，保留到下一次
-static CViewMenuTarget *target;
+static OrielUIMenuText *shown; // 弹出的内容、朗读和服务在菜单关闭之后还需要它，保留到下一次
+static OrielUIMenuTarget *target;
 
 static size_t get_bytes(NSString *string, NSRange range) {
 	return [[string substringWithRange:range] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
@@ -27,7 +27,7 @@ static SystemTextRange get_range(NSString *string, NSRange range) {
 	return (SystemTextRange){get_bytes(string, NSMakeRange(0, range.location)), get_bytes(string, range)};
 }
 
-@implementation CViewMenuText
+@implementation OrielUIMenuText
 - (NSView *)hitTest:(NSPoint)point {
 	(void)point;
 	return nil;
@@ -60,7 +60,7 @@ static SystemTextRange get_range(NSString *string, NSRange range) {
 }
 @end
 
-@implementation CViewMenuTarget
+@implementation OrielUIMenuTarget
 static SystemTextAction find_highlight(id scheme) {
 	static NSString *const names[] = {@"Default", @"Purple", @"Pink", @"Orange", @"Mint", @"Blue"};
 	for (int i = 0; i < 6 && [scheme isKindOfClass:NSString.class]; i++) if ([scheme hasSuffix:names[i]]) return SYSTEM_TEXT_ACTION_HIGHLIGHT_ACCENT + i;
@@ -214,7 +214,7 @@ NSMenu *system_text_menu_create(const SystemTextMenu *info, NSWindow *window, vo
 	NSMenu *menu;
 	[shown removeFromSuperview];
 	shown = nil;
-	target = [CViewMenuTarget new];
+	target = [OrielUIMenuTarget new];
 	target.choose = choose;
 	target.actions = info->actions;
 	target.checked = info->checked;
@@ -224,7 +224,7 @@ NSMenu *system_text_menu_create(const SystemTextMenu *info, NSWindow *window, vo
 		NSString *string = [NSString stringWithUTF8String:info->text];
 		if (!string || !info->selection_count) return nil;
 		const CGFloat width = MAX(info->width, 50);
-		CViewMenuText *text = [[CViewMenuText alloc] initWithFrame:NSMakeRect(0, 0, width + BLANK_WIDTH, info->rect.h)];
+		OrielUIMenuText *text = [[OrielUIMenuText alloc] initWithFrame:NSMakeRect(0, 0, width + BLANK_WIDTH, info->rect.h)];
 		text.verticallyResizable = text.horizontallyResizable = NO;
 		text.textContainer.widthTracksTextView = NO;
 		text.textContainer.size = NSMakeSize(width, CGFLOAT_MAX);

@@ -4,7 +4,7 @@
 
 // 盖住整个窗口、看不见也不响应鼠标的视图，只用来接收拖放和开始拖动。
 // 放在 SDL 的 Metal 视图下面，系统仍然能找到它，而且比窗口自己优先。
-@interface CViewDragView : NSView <NSDraggingSource>
+@interface OrielUIDragView : NSView <NSDraggingSource>
 @property(nonatomic) SDL_WindowID windowID;
 @property(nonatomic) SystemDragHandler handler;
 @property(nonatomic) DragOperation withinApplication, outsideApplication;
@@ -12,7 +12,7 @@
 @end
 
 // 没有文字、网址和文件的内容，只能放到自己的其他窗口中。每一项至少需要一种类型，否则系统会抛出异常。
-static NSPasteboardType const private_type = @"cview.private-item";
+static NSPasteboardType const private_type = @"orielui.private-item";
 
 static DragTypes get_types(NSPasteboard *pasteboard) {
 	DragTypes types = 0;
@@ -50,10 +50,10 @@ static bool read_color(NSPasteboardItem *item, SDL_Color *color) {
 
 // 从自己的窗口拖出，包括其他窗口。
 static bool is_own(id<NSDraggingInfo> info) {
-	return [info.draggingSource isKindOfClass:CViewDragView.class];
+	return [info.draggingSource isKindOfClass:OrielUIDragView.class];
 }
 
-@implementation CViewDragView {
+@implementation OrielUIDragView {
 	NSTimer *_timer;
 	__weak NSDraggingSession *_session;
 	bool _ignored; // 这次拖动交给 SDL
@@ -180,9 +180,9 @@ static NSImage *create_image(SDL_Surface *surface, NSSize size) {
 	if (!session) return NO;
 	session.draggingFormation = NSDraggingFormationNone;
 	_session = session;
-	__weak CViewDragView *weak = self;
+	__weak OrielUIDragView *weak = self;
 	_timer = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *timer) {
-		CViewDragView *view = weak;
+		OrielUIDragView *view = weak;
 		if (view) [view send:(SystemDragEvent){.phase = SYSTEM_DRAG_TICK, .local = true}];
 		else [timer invalidate];
 	}];
@@ -224,13 +224,13 @@ static void unpremultiply(SDL_Surface *surface) {
 }
 
 // MARK: ---Public---
-static CViewDragView *find_view(SDL_Window *window, bool creates) {
+static OrielUIDragView *find_view(SDL_Window *window, bool creates) {
 	static const char key;
 	NSWindow *owner = (__bridge NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
 	if (!owner) return nil;
-	CViewDragView *view = objc_getAssociatedObject(owner, &key);
+	OrielUIDragView *view = objc_getAssociatedObject(owner, &key);
 	if (view || !creates) return view;
-	view = [[CViewDragView alloc] initWithFrame:owner.contentView.bounds];
+	view = [[OrielUIDragView alloc] initWithFrame:owner.contentView.bounds];
 	view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 	view.windowID = SDL_GetWindowID(window);
 	[view registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString, NSPasteboardTypeRTF, NSPasteboardTypeHTML, NSPasteboardTypeColor, private_type]];
@@ -241,7 +241,7 @@ static CViewDragView *find_view(SDL_Window *window, bool creates) {
 
 bool system_drag_attach(SDL_Window *window, SystemDragHandler handler) {
 	@autoreleasepool {
-		CViewDragView *view = window ? find_view(window, true) : nil;
+		OrielUIDragView *view = window ? find_view(window, true) : nil;
 		view.handler = handler;
 		return view != nil;
 	}
@@ -250,7 +250,7 @@ bool system_drag_attach(SDL_Window *window, SystemDragHandler handler) {
 bool system_drag_begin(SDL_Window *window, const DraggingItem *items, int count, SDL_FPoint location,
 		DragOperation within_application, DragOperation outside_application, bool ignores_modifier_keys) {
 	@autoreleasepool {
-		CViewDragView *view = window ? find_view(window, false) : nil;
+		OrielUIDragView *view = window ? find_view(window, false) : nil;
 		if (!view) return false;
 		view.withinApplication = within_application;
 		view.outsideApplication = outside_application;

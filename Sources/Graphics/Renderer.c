@@ -400,7 +400,7 @@ static bool init_own(Renderer *r) {
 	return ensure_capacity(r);
 }
 
-#define RENDERER_PROPERTY "cview.renderer"
+#define RENDERER_PROPERTY "orielui.renderer"
 
 Renderer *renderer_find(SDL_Window *window) {
 	return window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), RENDERER_PROPERTY, NULL) : NULL;

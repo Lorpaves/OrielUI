@@ -152,7 +152,7 @@ bool menu_source_show_main(const MainMenuSource *source, bool shown) {
 
 bool menu_source_uses_system(void) {
 	// 设置为 0 时总是自己画，用来在 macOS 和 Windows 上检查 Linux 的菜单。
-	return SDL_GetHintBoolean("CVIEW_SYSTEM_MENU", true);
+	return SDL_GetHintBoolean("ORIELUI_SYSTEM_MENU", true);
 }
 
 // 选中的第一行在窗口中的范围。

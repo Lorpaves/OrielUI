@@ -1,6 +1,6 @@
 // 用 Swift 写的最小的应用：swift run SwiftDemo
-import CView
-import CViewMainActor
+import OrielUI
+import OrielUIMainActor
 
 @main @MainActor enum SwiftDemo {
 	private static var counter: CounterWindow?

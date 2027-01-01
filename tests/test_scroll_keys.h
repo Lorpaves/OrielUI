@@ -1,5 +1,5 @@
 #pragma once
-#include "../Sources/CView.h"
+#include "../Sources/OrielUI.h"
 
 static void run_scroll(View *root, double seconds) {
 	static Uint64 now = 1000 * SDL_NS_PER_SECOND;

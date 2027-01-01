@@ -1,4 +1,4 @@
-import CView
+import OrielUI
 
 /// 一个窗口和一个按钮，只显示 viewModel 的内容，把点击转交给它。
 @MainActor final class CounterWindow {

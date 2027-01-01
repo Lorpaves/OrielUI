@@ -150,8 +150,8 @@ void view_forget_events(View *view) {
 	while (view->gestures) view_remove_gesture(view, view->gestures);
 }
 
-#define ROOT_PROPERTY "cview.root" // SDL 的窗口的属性，最外层的视图
-#define ATTACHED_PROPERTY "cview.attached"
+#define ROOT_PROPERTY "orielui.root" // SDL 的窗口的属性，最外层的视图
+#define ATTACHED_PROPERTY "orielui.attached"
 
 void view_forget_window(const View *view) {
 	SDL_Window *window = view->internal.window && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetWindowFromID(view->internal.window) : NULL;

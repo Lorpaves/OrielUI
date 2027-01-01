@@ -176,7 +176,7 @@ static void test_popover_interruption(void) {
 // 里面的输入框开始接收键盘，关闭后回到原来的视图。
 // 系统要求减少动画时只淡入淡出，不缩放，用 0.25 秒。途中也可以关闭。
 static void test_popover_reduced_motion(void) {
-	SDL_SetHint("CVIEW_REDUCE_MOTION", "1");
+	SDL_SetHint("ORIELUI_REDUCE_MOTION", "1");
 	assert(animation_prefers_reduced_motion());
 	View root, *content;
 	init_box(&root, 400, 300);
@@ -199,9 +199,9 @@ static void test_popover_reduced_motion(void) {
 	assert(root.last_child == anchor);
 	popover_release(popover);
 	view_destroy(&root);
-	SDL_SetHint("CVIEW_REDUCE_MOTION", "0");
+	SDL_SetHint("ORIELUI_REDUCE_MOTION", "0");
 	assert(!animation_prefers_reduced_motion());
-	SDL_ResetHint("CVIEW_REDUCE_MOTION");
+	SDL_ResetHint("ORIELUI_REDUCE_MOTION");
 	printf("PASS: %s\n", __func__);
 }
 

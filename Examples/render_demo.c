@@ -1,4 +1,4 @@
-#include "CView.h"
+#include "OrielUI.h"
 #include "render_demo.h"
 #include "review_demo.h"
 #include <SDL3/SDL.h>
@@ -1568,7 +1568,7 @@ int render_demo(DemoMode mode, const char *argument) {
 		return 1;
 	}
 	int result = 1;
-	SDL_Window *window = SDL_CreateWindow("c_view  |  Arrows: transform, Tab: switch, Space: press, Return: reset", 480, 300,
+	SDL_Window *window = SDL_CreateWindow("OrielUI  |  Arrows: transform, Tab: switch, Space: press, Return: reset", 480, 300,
 		SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	Renderer *r = renderer_create();
 	Label title = {0};

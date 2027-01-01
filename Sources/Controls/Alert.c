@@ -292,7 +292,7 @@ static void SDLCALL present(void *context) {
 		.suppression = !alert->has_suppression ? NULL : alert->suppression ? alert->suppression : "", .style = (SystemAlertStyle)alert->style,
 		.tick = view_refresh_windows, .completion = finish_system, .context = alert
 	};
-	const char *hint = SDL_GetHint("CVIEW_SYSTEM_ALERT"); // "0" 为自己画，用于查看其他系统上的样子
+	const char *hint = SDL_GetHint("ORIELUI_SYSTEM_ALERT"); // "0" 为自己画，用于查看其他系统上的样子
 	if (!(hint && SDL_strcmp(hint, "0") == 0) && system_alert_show(window ? window->handle : NULL, &info)) return;
 	if (!show_panel(alert, window)) finish(alert, ALERT_CLOSED);
 }

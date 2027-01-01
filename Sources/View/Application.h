@@ -5,7 +5,7 @@
 //
 //	static void SDLCALL launch(void *context) {
 //		(void)context;
-//		Window *window = window_create("CView", 480, 300, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
+//		Window *window = window_create("OrielUI", 480, 300, WINDOW_STYLE_TITLED | WINDOW_STYLE_RESIZABLE);
 //		view_add_subview(window->content_view, &button.base);
 //		window_make_key_and_order_front(window);
 //	}

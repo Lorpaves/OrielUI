@@ -6,9 +6,9 @@ static bool is_cocoa(void) {
 	return driver && SDL_strcmp(driver, "cocoa") == 0;
 }
 
-// 测试时设置环境变量 CVIEW_SYSTEM_FIND=0，不与其他应用共用。
+// 测试时设置环境变量 ORIELUI_SYSTEM_FIND=0，不与其他应用共用。
 static bool shares_find_string(void) {
-	const char *value = SDL_getenv("CVIEW_SYSTEM_FIND");
+	const char *value = SDL_getenv("ORIELUI_SYSTEM_FIND");
 	return is_cocoa() && !(value && SDL_strcmp(value, "0") == 0);
 }
 

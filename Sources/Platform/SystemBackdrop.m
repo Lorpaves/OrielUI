@@ -6,7 +6,7 @@
 // 每个窗口的最底层都有一个只负责取景的 CABackdropLayer，AppKit 用它一次取得窗口后面的画面。
 // 我们的图层加入同一组，取得的就是窗口后面的内容，而不是窗口自己的底色，系统的标题栏和阴影也不受影响。
 // CABackdropLayer、CAFilter 和 CAChameleonLayer 没有公开，所以都按名称查找，找不到时视为不支持。
-@interface NSObject (CViewFilter)
+@interface NSObject (OrielUIFilter)
 + (id)filterWithType:(NSString *)type;
 @end
 
@@ -44,14 +44,14 @@ static CALayer *find_capture(NSWindow *window) {
 // 提交的画面要排队，会比图层晚几帧才显示。移动时图层盖住最近几帧经过的范围，多出来的部分被窗口的内容挡住，看不见。
 enum { TRAIL_COUNT = 4 };
 
-@interface CViewBackdropItem : NSObject
+@interface OrielUIBackdropItem : NSObject
 @property(nonatomic, readonly) CALayer *layer;
 @property(nonatomic, readonly) bool settled;
 - (void)moveTo:(CGRect)target;
 - (void)settle;
 @end
 
-@implementation CViewBackdropItem {
+@implementation OrielUIBackdropItem {
 	CALayer *_capture, *_fill, *_tone, *_wallpaper;
 	SystemBackdrop _values;
 	CGRect _trail[TRAIL_COUNT]; // 从新到旧，还没有时为空
@@ -121,12 +121,12 @@ enum { TRAIL_COUNT = 4 };
 @end
 
 // MARK: ---一个窗口---
-@interface CViewBackdrops : NSObject
+@interface OrielUIBackdrops : NSObject
 @end
 
-@implementation CViewBackdrops {
+@implementation OrielUIBackdrops {
 	__weak NSWindow *_window;
-	NSMutableArray<CViewBackdropItem *> *_items;
+	NSMutableArray<OrielUIBackdropItem *> *_items;
 	CALayer *_base; // 铺满窗口的颜色，图层还没有跟上时不会露出黑色
 	NSUInteger _count; // 正在使用的，其余的等画面换掉之后再移除
 	Uint64 _generation;
@@ -169,7 +169,7 @@ enum { TRAIL_COUNT = 4 };
 	for (NSUInteger i = 0; i < count; i++) {
 		const SDL_FRect *frame = &backdrops[i].frame;
 		if (i == _items.count) {
-			[_items addObject:[[CViewBackdropItem alloc] initWithCapture:source]];
+			[_items addObject:[[OrielUIBackdropItem alloc] initWithCapture:source]];
 			[content.layer addSublayer:_items[i].layer];
 		} else if (i >= _count) {
 			[_items[i] settle]; // 上次用完之后还没有移除，不需要盖住原来的位置
@@ -183,7 +183,7 @@ enum { TRAIL_COUNT = 4 };
 	_count = count;
 	Uint64 generation = ++_generation;
 	if (settled) return;
-	__weak CViewBackdrops *weak = self;
+	__weak OrielUIBackdrops *weak = self;
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
 		[weak settle:generation];
 	});
@@ -198,7 +198,7 @@ enum { TRAIL_COUNT = 4 };
 		[_items.lastObject.layer removeFromSuperlayer];
 		[_items removeLastObject];
 	}
-	for (CViewBackdropItem *item in _items) [item settle];
+	for (OrielUIBackdropItem *item in _items) [item settle];
 	if (!_count) {
 		[_base removeFromSuperlayer];
 		self.metalLayer.opaque = YES;
@@ -208,10 +208,10 @@ enum { TRAIL_COUNT = 4 };
 @end
 
 // MARK: ---Public---
-@interface CViewTransparencyObserver : NSObject
+@interface OrielUITransparencyObserver : NSObject
 @end
 
-@implementation CViewTransparencyObserver
+@implementation OrielUITransparencyObserver
 - (void)settingsChanged:(NSNotification *)notification {
 	SDL_Event event = {.type = SDL_EVENT_SYSTEM_THEME_CHANGED};
 	SDL_PushEvent(&event);
@@ -220,9 +220,9 @@ enum { TRAIL_COUNT = 4 };
 
 bool system_backdrop_is_available(SDL_Window *window) {
 	@autoreleasepool {
-		static CViewTransparencyObserver *observer;
+		static OrielUITransparencyObserver *observer;
 		if (!observer) {
-			observer = [CViewTransparencyObserver new];
+			observer = [OrielUITransparencyObserver new];
 			[NSWorkspace.sharedWorkspace.notificationCenter addObserver:observer selector:@selector(settingsChanged:)
 				name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
 		}
@@ -236,10 +236,10 @@ void system_backdrop_update(SDL_Window *window, const SystemBackdrop *backdrops,
 	@autoreleasepool {
 		NSWindow *owner = window ? get_window(window) : nil;
 		if (!owner) return;
-		CViewBackdrops *state = objc_getAssociatedObject(owner, &key);
+		OrielUIBackdrops *state = objc_getAssociatedObject(owner, &key);
 		if (!state) {
 			if (count <= 0) return;
-			state = [[CViewBackdrops alloc] initWithWindow:owner];
+			state = [[OrielUIBackdrops alloc] initWithWindow:owner];
 			objc_setAssociatedObject(owner, &key, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 		}
 		[state update:backdrops count:(NSUInteger)SDL_max(count, 0)];

@@ -1415,7 +1415,7 @@ static void show_alert(Window *window, DialogKind kind) {
 	if (!alert) return;
 	for (int i = 0; i < 3; i++) if (alerts[index].buttons[i]) alert_add_button(alert, alerts[index].buttons[i], alerts[index].roles[i]);
 	if (kind == DIALOG_REMOVE) alert_set_style(alert, ALERT_STYLE_CRITICAL), alert_set_shows_suppression(alert, NULL);
-	SDL_SetHint("CVIEW_SYSTEM_ALERT", kind == DIALOG_DRAWN ? "0" : "1");
+	SDL_SetHint("ORIELUI_SYSTEM_ALERT", kind == DIALOG_DRAWN ? "0" : "1");
 	alert_show(alert, kind == DIALOG_FREE ? NULL : window, note_alert, NULL, NULL);
 	alert_release(alert);
 }

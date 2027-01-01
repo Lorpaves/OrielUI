@@ -1,7 +1,7 @@
-#include "CViewMainQueue.h"
+#include "OrielUIMainQueue.h"
 
 #ifdef __APPLE__
-_Bool cview_main_queue_start(void) {
+_Bool orielui_main_queue_start(void) {
 	return 1;
 }
 #else
@@ -56,10 +56,10 @@ static int SDLCALL watch(void *context) {
 	return 0;
 }
 
-_Bool cview_main_queue_start(void) {
+_Bool orielui_main_queue_start(void) {
 	if (drained) return true;
 	drained = SDL_CreateSemaphore(0);
-	SDL_Thread *thread = drained ? SDL_CreateThread(watch, "cview.main-queue", NULL) : NULL;
+	SDL_Thread *thread = drained ? SDL_CreateThread(watch, "orielui.main-queue", NULL) : NULL;
 	if (thread) SDL_DetachThread(thread); // 一直运行到程序结束
 	return thread != NULL;
 }

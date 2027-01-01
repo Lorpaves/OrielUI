@@ -1,4 +1,4 @@
-module CView {
-	header "CView.h"
+module OrielUI {
+	header "OrielUI.h"
 	export *
 }

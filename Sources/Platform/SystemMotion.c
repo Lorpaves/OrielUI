@@ -4,7 +4,7 @@
 #endif
 
 bool system_prefers_reduced_motion(void) {
-	const char *hint = SDL_GetHint("CVIEW_REDUCE_MOTION");
+	const char *hint = SDL_GetHint("ORIELUI_REDUCE_MOTION");
 	if (hint) return SDL_strcmp(hint, "0") != 0;
 #ifdef SDL_PLATFORM_WINDOWS
 	BOOL animates = TRUE;

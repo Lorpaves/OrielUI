@@ -568,7 +568,7 @@ static void append_property(DBusMessageIter *iter, Object object, const Property
 	C(message_iter_open_container)(iter, 'v', property->type == VALUE_PARENT ? "(so)" : signature, &inner);
 	if (SDL_strcmp(name, "Name") == 0) string = object.type == OBJECT_APPLICATION ? SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING) : node.role == ACCESSIBILITY_ROLE_RADIO_GROUP || node.role == ACCESSIBILITY_ROLE_TAB_GROUP ? "" : node.label; // 这两种为选中的一项
 	else if (SDL_strcmp(name, "Description") == 0 || SDL_strcmp(name, "HelpText") == 0) string = node.help && (!node.label || SDL_strcmp(node.help, node.label) != 0) ? node.help : "";
-	else if (SDL_strcmp(name, "ToolkitName") == 0) string = "CView";
+	else if (SDL_strcmp(name, "ToolkitName") == 0) string = "OrielUI";
 	else if (SDL_strcmp(name, "AtspiVersion") == 0) string = "2.1";
 	else if (SDL_strcmp(name, "ChildCount") == 0) number = get_children(object, NULL, 0);
 	else if (SDL_strcmp(name, "NActions") == 0) number = is_pressable(&node);
@@ -851,6 +851,6 @@ void system_accessibility_attach(SDL_Window *window, const SystemAccessibilitySo
 	C(bus_add_match)(session, "type='signal',path='/org/a11y/bus',interface='org.freedesktop.DBus.Properties'", NULL);
 	connect_bus();
 	processed = SDL_CreateSemaphore(0);
-	watcher = processed ? SDL_CreateThread(watch, "cview.accessibility", NULL) : NULL;
+	watcher = processed ? SDL_CreateThread(watch, "orielui.accessibility", NULL) : NULL;
 	if (watcher) SDL_DetachThread(watcher); // 一直运行到程序结束
 }

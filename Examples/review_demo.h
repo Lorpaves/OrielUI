@@ -1,5 +1,5 @@
 #pragma once
-#include "CView.h"
+#include "OrielUI.h"
 
 // 逐项验收：每页只有一个效果，写明怎样操作、应该看到什么。用左右方向键或按钮换页。
 typedef struct ReviewDemo ReviewDemo;

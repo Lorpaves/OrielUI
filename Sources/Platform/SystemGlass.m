@@ -8,10 +8,10 @@ static void read_tint_amount(void) {
 	tint_amount = SDL_clamp([NSUserDefaults.standardUserDefaults floatForKey:tint_key], 0.0f, 1.0f);
 }
 
-@interface CViewGlassObserver : NSObject
+@interface OrielUIGlassObserver : NSObject
 @end
 
-@implementation CViewGlassObserver
+@implementation OrielUIGlassObserver
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
 	float before = tint_amount;
 	read_tint_amount();
@@ -22,10 +22,10 @@ static void read_tint_amount(void) {
 @end
 
 float system_glass_get_tint_amount(void) {
-	static CViewGlassObserver *observer;
+	static OrielUIGlassObserver *observer;
 	if (!observer) {
 		@autoreleasepool {
-			observer = [CViewGlassObserver new];
+			observer = [OrielUIGlassObserver new];
 			[NSUserDefaults.standardUserDefaults addObserver:observer forKeyPath:tint_key options:0 context:NULL];
 			read_tint_amount();
 		}

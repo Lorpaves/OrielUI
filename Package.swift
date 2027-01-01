@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// 让 Swift 使用 CView：import CView 之后就是 Sources/CView.h 中的全部接口。
+// 让 Swift 使用 OrielUI：import OrielUI 之后就是 Sources/OrielUI.h 中的全部接口。
 // 需要先安装 SDL3、SDL3_ttf 和 SDL3_image，见 README.md。源文件与 CMakeLists.txt 保持一致，增删 Platform 中的文件时两边都要改。
 import PackageDescription
 
@@ -40,22 +40,22 @@ targets += [
 	.systemLibrary(name: "CSDL3TTF", path: "Swift/CSDL3TTF", pkgConfig: "sdl3-ttf", providers: [.brew(["sdl3_ttf"])]),
 	.systemLibrary(name: "CSDL3Image", path: "Swift/CSDL3Image", pkgConfig: "sdl3-image", providers: [.brew(["sdl3_image"])]),
 	.target(
-		name: "CView", dependencies: libraries, path: "Sources",
+		name: "OrielUI", dependencies: libraries, path: "Sources",
 		exclude: ["compile.sh", "embed.cmake", "view_shader.hlsl", "view_shader_mac.metal"].map { "Graphics/Shaders/" + $0 },
 		sources: ["Foundation", "Text", "Graphics", "View", "Controls"] + platform.map { "Platform/" + $0 },
 		publicHeadersPath: ".", cSettings: cSettings, linkerSettings: linkerSettings
 	),
-	.target(name: "CViewMainQueue", dependencies: ["CView"], path: "Swift/CViewMainQueue"),
-	.target(name: "CViewMainActor", dependencies: ["CView", "CViewMainQueue"], path: "Swift/CViewMainActor"),
-	.executableTarget(name: "SwiftDemo", dependencies: ["CView", "CViewMainActor"], path: "Examples/SwiftDemo"),
+	.target(name: "OrielUIMainQueue", dependencies: ["OrielUI"], path: "Swift/OrielUIMainQueue"),
+	.target(name: "OrielUIMainActor", dependencies: ["OrielUI", "OrielUIMainQueue"], path: "Swift/OrielUIMainActor"),
+	.executableTarget(name: "SwiftDemo", dependencies: ["OrielUI", "OrielUIMainActor"], path: "Examples/SwiftDemo"),
 ]
 
 let package = Package(
-	name: "CView",
+	name: "OrielUI",
 	platforms: [.macOS(.v14)],
 	products: [
-		.library(name: "CView", targets: ["CView"]),
-		.library(name: "CViewMainActor", targets: ["CViewMainActor"]),
+		.library(name: "OrielUI", targets: ["OrielUI"]),
+		.library(name: "OrielUIMainActor", targets: ["OrielUIMainActor"]),
 	],
 	targets: targets,
 	cLanguageStandard: .c11

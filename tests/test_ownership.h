@@ -1,5 +1,5 @@
 #pragma once
-#include "CView.h"
+#include "OrielUI.h"
 #include "Foundation/StringPool.h"
 #include "test_grid_view.h"
 #include "test_menu.h"

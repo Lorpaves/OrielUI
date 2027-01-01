@@ -63,7 +63,7 @@ static Button *find_titled_button(View *view, const char *title) {
 // 提示框用自己画的，所有平台都相同。窗口透明，不会在屏幕上闪一下。
 static void test_dialogs(void) {
 	SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
-	SDL_SetHint("CVIEW_SYSTEM_ALERT", "0");
+	SDL_SetHint("ORIELUI_SYSTEM_ALERT", "0");
 	bool ready = SDL_InitSubSystem(SDL_INIT_VIDEO);
 	Window *window = ready ? window_create("dialogs", 400, 300, WINDOW_STYLE_TITLED) : NULL;
 	if (!window) {
@@ -165,7 +165,7 @@ static void test_dialogs(void) {
 	view_release(&dialog_sample->base);
 	window_take_closed();
 	SDL_QuitSubSystem(SDL_INIT_VIDEO);
-	SDL_ResetHint("CVIEW_SYSTEM_ALERT");
+	SDL_ResetHint("ORIELUI_SYSTEM_ALERT");
 	SDL_ResetHint(SDL_HINT_MAC_BACKGROUND_APP);
 	printf("PASS: %s\n", __func__);
 }

@@ -15,7 +15,7 @@ find_package(SDL3_image REQUIRED)
 # 每个文件夹的用途见 README.md。这里是所有平台共用的源文件。
 # 需要系统接口的功能放在 Sources/Platform，在下面各平台的部分添加，三个平台都要有实现。
 add_library(
-	cview STATIC
+	orielui STATIC
 	Sources/Foundation/CallbackContext.c
 	Sources/Foundation/DateMath.c
 	Sources/Foundation/math.c
@@ -140,23 +140,23 @@ add_library(
 	Sources/Controls/TokenField.c
 	Sources/Controls/Toolbar.c
 )
-target_include_directories(cview PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Sources>" "$<INSTALL_INTERFACE:include/cview>")
-target_link_libraries(cview PUBLIC SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
+target_include_directories(orielui PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Sources>" "$<INSTALL_INTERFACE:include/OrielUI>")
+target_link_libraries(orielui PUBLIC SDL3::SDL3 SDL3_ttf::SDL3_ttf SDL3_image::SDL3_image)
 
 if(APPLE)
 	# SystemImage.c 补充 SDL_image 不支持的格式
-	target_link_libraries(cview PRIVATE "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
+	target_link_libraries(orielui PRIVATE "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
 	# SystemText_mac.c 查找字体、分词，FontOutline_mac.c 提供苹方的字形，SystemDate_mac.c 读取日期的格式
-	target_sources(cview PRIVATE Sources/Platform/SystemDate_mac.c Sources/Platform/SystemText_mac.c Sources/Platform/FontOutline_mac.c)
-	target_link_libraries(cview PRIVATE "-framework CoreText")
+	target_sources(orielui PRIVATE Sources/Platform/SystemDate_mac.c Sources/Platform/SystemText_mac.c Sources/Platform/FontOutline_mac.c)
+	target_link_libraries(orielui PRIVATE "-framework CoreText")
 	# 触控板手势、屏幕节拍和键盘导航设置需要使用系统接口
 	enable_language(OBJC)
 	set(objc_sources Sources/Platform/ScrollGesture.m Sources/Platform/FrameClock.m Sources/Platform/SystemAccessibility.m Sources/Platform/SystemAlert.m Sources/Platform/SystemApplication.m Sources/Platform/SystemFocus.m Sources/Platform/SystemGlass.m
 		Sources/Platform/SystemBackdrop.m Sources/Platform/SystemClipboard.m Sources/Platform/SystemColorSampler.m Sources/Platform/SystemDrag.m Sources/Platform/SystemFilePanel.m Sources/Platform/SystemMenu.m
 		Sources/Platform/SystemMotion.m Sources/Platform/SystemMouse.m Sources/Platform/SystemPanel.m Sources/Platform/SystemPopup.m Sources/Platform/SystemSheet.m Sources/Platform/SystemSpelling.m Sources/Platform/SystemSearch.m Sources/Platform/SystemTextCheck.m Sources/Platform/SystemTextMenu.m Sources/Platform/SystemToolbar.m Sources/Platform/SystemWindow.m Sources/Platform/TouchpadGesture.m)
-	target_sources(cview PRIVATE ${objc_sources})
+	target_sources(orielui PRIVATE ${objc_sources})
 	set_source_files_properties(${objc_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-	target_link_libraries(cview PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Carbon" "-framework UniformTypeIdentifiers")
+	target_link_libraries(orielui PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Carbon" "-framework UniformTypeIdentifiers")
 
 	# 把 Metal 着色器编进程序。Vulkan 和 D3D12 的已经生成好，见 Sources/Graphics/Shaders/compile.sh
 	set(shaders "${CMAKE_CURRENT_SOURCE_DIR}/Sources/Graphics/Shaders")
@@ -169,34 +169,35 @@ if(APPLE)
 		DEPENDS "${metal_source}" "${shaders}/embed.cmake"
 		VERBATIM
 	)
-	target_sources(cview PRIVATE "${metal_header}")
-	target_include_directories(cview PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+	target_sources(orielui PRIVATE "${metal_header}")
+	target_include_directories(orielui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 else()
-	target_sources(cview PRIVATE
+	target_sources(orielui PRIVATE
 		Sources/Platform/ScrollGesture.c Sources/Platform/FrameClock.c Sources/Platform/SystemApplication.c Sources/Platform/SystemFocus.c
 		Sources/Platform/SystemGlass.c Sources/Platform/SystemBackdrop.c Sources/Platform/SystemColorSampler.c Sources/Platform/SystemDrag.c Sources/Platform/SystemFilePanel.c Sources/Platform/SystemMotion.c Sources/Platform/SystemMouse.c Sources/Platform/SystemPanel.c Sources/Platform/SystemPopup.c Sources/Platform/SystemSheet.c Sources/Platform/SystemSpelling.c Sources/Platform/SystemSearch.c Sources/Platform/SystemTextCheck.c Sources/Platform/SystemTextMenu.c Sources/Platform/SystemToolbar.c Sources/Platform/TouchpadGesture.c Sources/Platform/SystemText_icu.c)
 	if(WIN32)
-		target_sources(cview PRIVATE Sources/Platform/SystemAccessibility_windows.c Sources/Platform/SystemAlert_windows.c Sources/Platform/SystemClipboard_windows.c Sources/Platform/SystemDate_windows.c Sources/Platform/SystemSpelling_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
-		target_link_libraries(cview PRIVATE advapi32 ole32 oleaut32 uiautomationcore) # 读取主题色，检查拼写，读屏软件
+		target_sources(orielui PRIVATE Sources/Platform/SystemAccessibility_windows.c Sources/Platform/SystemAlert_windows.c Sources/Platform/SystemClipboard_windows.c Sources/Platform/SystemDate_windows.c Sources/Platform/SystemSpelling_windows.c Sources/Platform/SystemText_windows.c Sources/Platform/SystemMenu_windows.c)
+		target_link_libraries(orielui PRIVATE advapi32 ole32 oleaut32 uiautomationcore) # 读取主题色，检查拼写，读屏软件
 	else()
 		# 查找系统字体。Debian、Ubuntu：apt install libfontconfig-dev
 		find_package(Fontconfig REQUIRED)
-		target_sources(cview PRIVATE Sources/Platform/SystemAccessibility_linux.c Sources/Platform/SystemAlert.c Sources/Platform/SystemDate_linux.c Sources/Platform/SystemSpelling_linux.c Sources/Platform/SystemText_linux.c Sources/Platform/SystemMenu.c)
-		target_link_libraries(cview PRIVATE Fontconfig::Fontconfig m)
+		target_sources(orielui PRIVATE Sources/Platform/SystemAccessibility_linux.c Sources/Platform/SystemAlert.c Sources/Platform/SystemDate_linux.c Sources/Platform/SystemSpelling_linux.c Sources/Platform/SystemText_linux.c Sources/Platform/SystemMenu.c)
+		target_link_libraries(orielui PRIVATE Fontconfig::Fontconfig m)
 	endif()
 endif()
 
 if(MSVC)
-	target_compile_options(cview PUBLIC /utf-8) # 源码和字符串都是 UTF-8
+	target_compile_options(orielui PUBLIC /utf-8) # 源码和字符串都是 UTF-8
 endif()
 
 # MARK: ---安装---
-# cmake --install build --prefix 路径。之后其他项目用 find_package(cview) 和 target_link_libraries(应用 cview::cview)，Swift 用其中的 module.modulemap。
+# cmake --install build --prefix 路径。之后其他项目用 find_package(OrielUI) 和 target_link_libraries(应用 OrielUI::OrielUI)，Swift 用其中的 module.modulemap。
 include(GNUInstallDirs)
-install(TARGETS cview EXPORT cviewTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(DIRECTORY Sources/ DESTINATION include/cview FILES_MATCHING PATTERN "*.h" PATTERN "module.modulemap" PATTERN "Shaders" EXCLUDE)
-install(EXPORT cviewTargets NAMESPACE cview:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/cview)
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cviewConfig.cmake" [[
+set_target_properties(orielui PROPERTIES EXPORT_NAME OrielUI)
+install(TARGETS orielui EXPORT OrielUITargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY Sources/ DESTINATION include/OrielUI FILES_MATCHING PATTERN "*.h" PATTERN "module.modulemap" PATTERN "Shaders" EXCLUDE)
+install(EXPORT OrielUITargets NAMESPACE OrielUI:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OrielUI)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/OrielUIConfig.cmake" [[
 include(CMakeFindDependencyMacro)
 find_dependency(SDL3)
 find_dependency(SDL3_ttf)
@@ -204,14 +205,14 @@ find_dependency(SDL3_image)
 if(UNIX AND NOT APPLE)
 	find_dependency(Fontconfig)
 endif()
-include("${CMAKE_CURRENT_LIST_DIR}/cviewTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/OrielUITargets.cmake")
 ]])
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cviewConfig.cmake" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/cview)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/OrielUIConfig.cmake" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OrielUI)
 
 # MARK: ---演示和测试---
 # 不带参数时运行全部测试，带参数时运行演示，如 ./build/app --table
 add_executable(app Examples/main.c Examples/control_demo.c Examples/render_demo.c Examples/review_demo.c Examples/window_demo.c)
-target_link_libraries(app PRIVATE cview)
+target_link_libraries(app PRIVATE orielui)
 if(APPLE)
 	# 系统按应用声明的语言显示自己的文字，如右键菜单。没有打包成 .app 时，把 Info.plist 放进程序里
 	target_link_options(app PRIVATE "LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_SOURCE_DIR}/Examples/Info.plist")

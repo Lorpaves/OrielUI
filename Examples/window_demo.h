@@ -1,5 +1,5 @@
 #pragma once
-#include "CView.h"
+#include "OrielUI.h"
 
 // 用 application_run 编写的多窗口应用，返回值用作 main 的返回值。
 int window_demo_run(void);

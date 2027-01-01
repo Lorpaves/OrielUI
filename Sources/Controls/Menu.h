@@ -12,7 +12,7 @@
 //	row->menu = menu;
 //
 // macOS 和 Windows 上显示为系统的菜单，Linux 没有，由自己画在窗口以内，放不下时换到另一边。
-// 在其他系统上查看 Linux 的样子：CVIEW_SYSTEM_MENU=0 ./build/app --review menu
+// 在其他系统上查看 Linux 的样子：ORIELUI_SYSTEM_MENU=0 ./build/app --review menu
 // 快捷键在菜单打开时有效。需要随时有效，或者显示在 macOS 的菜单栏中时，放到主菜单里，见 MainMenu.h。
 typedef struct MenuItem MenuItem;
 

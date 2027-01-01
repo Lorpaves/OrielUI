@@ -61,7 +61,7 @@ bool system_toolbar_attach(SDL_Window *handle, SystemToolbarBlankHandler handler
 		window.titleVisibility = NSWindowTitleHidden;
 		window.titlebarAppearsTransparent = YES;
 		if (!window.toolbar) { // 空的工具栏让标题栏变高，三个按钮移到正确的位置
-			window.toolbar = [[NSToolbar alloc] initWithIdentifier:@"CViewToolbar"];
+			window.toolbar = [[NSToolbar alloc] initWithIdentifier:@"OrielUIToolbar"];
 			window.toolbar.allowsUserCustomization = NO;
 			window.toolbar.displayMode = NSToolbarDisplayModeIconOnly; // 否则会为文字留出地方
 		}
