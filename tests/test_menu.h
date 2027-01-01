@@ -406,7 +406,7 @@ static View *SDLCALL create_plain_cell(TableView *table, int row) {
 static const View *get_edit_row(const View *root, Command command) {
 	int row = 0;
 	bool line = true; // 开头和连着的分隔线不显示
-	for (const MenuItem *item = text_get_edit_menu()->first_item; item; item = item->next) {
+	for (const MenuItem *item = text_get_edit_menu(NULL)->first_item; item; item = item->next) {
 		if (item->command == command) return get_menu_row(root, 0, row);
 		if (item->hidden || (item->is_separator && line)) continue;
 		line = item->is_separator;

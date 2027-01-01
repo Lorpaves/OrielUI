@@ -1,6 +1,7 @@
 #include "TextEditing.h"
 #include "Menu.h"
 #include "Foundation/utils.h"
+#include "Platform/SystemSearch.h"
 
 // MARK: ---光标---
 // 由实测得到，毫秒：显示 463，淡出 150，隐藏 200，淡入 150。
@@ -67,28 +68,69 @@ static void add_items(Menu *menu, const EditItem *items, size_t count) {
 
 void text_add_edit_items(Menu *menu) {
 	static const EditItem items[] = {
-		{COMMAND_LOOK_UP, "Look Up", "查询"}, {COMMAND_TRANSLATE, "Translate", "翻译"}, {COMMAND_NONE, NULL, NULL}, {COMMAND_SEARCH_WEB, "Search", "搜索"}, {COMMAND_NONE, NULL, NULL},
+		{COMMAND_SEARCH_WEB, "Search", "搜索"}, {COMMAND_NONE, NULL, NULL},
 		{COMMAND_CUT, "Cut", "剪切"}, {COMMAND_COPY, "Copy", "拷贝"}, {COMMAND_PASTE, "Paste", "粘贴"}, {COMMAND_PASTE_AND_MATCH_STYLE, "Paste and Match Style", "粘贴并匹配样式"},
-		{COMMAND_SELECT_ALL, "Select All", "全选"}, {COMMAND_NONE, NULL, NULL}, {COMMAND_SHARE, "Share…", "共享…"}
+		{COMMAND_SELECT_ALL, "Select All", "全选"}
 	};
 	add_items(menu, items, SDL_arraysize(items));
 }
 
-Menu *text_get_edit_menu(void) {
-	if (edit_menu) return edit_menu;
-	edit_menu = menu_create();
-	if (edit_menu) text_add_edit_items(edit_menu);
+Menu *text_get_edit_menu(const TextMenuSource *source) {
+	if (!edit_menu) {
+		edit_menu = menu_create();
+		if (edit_menu) text_add_edit_items(edit_menu);
+	}
+	if (edit_menu) edit_menu->text_source = source;
 	return edit_menu;
 }
 
-Menu *text_get_secure_edit_menu(void) {
+Menu *text_get_secure_edit_menu(const TextMenuSource *source) {
 	static const EditItem items[] = {
 		{COMMAND_CUT, "Cut", "剪切"}, {COMMAND_COPY, "Copy", "拷贝"}, {COMMAND_PASTE, "Paste", "粘贴"}, {COMMAND_DELETE, "Delete", "删除"}, {COMMAND_SELECT_ALL, "Select All", "全选"}
 	};
-	if (secure_menu) return secure_menu;
-	secure_menu = menu_create();
-	if (secure_menu) add_items(secure_menu, items, SDL_arraysize(items));
+	if (!secure_menu) {
+		secure_menu = menu_create();
+		if (secure_menu) add_items(secure_menu, items, SDL_arraysize(items));
+	}
+	if (secure_menu) secure_menu->text_source = source;
 	return secure_menu;
+}
+
+static const struct { SystemTextAction action; Command command; } text_actions[] = {
+	{SYSTEM_TEXT_ACTION_CUT, COMMAND_CUT}, {SYSTEM_TEXT_ACTION_COPY, COMMAND_COPY}, {SYSTEM_TEXT_ACTION_PASTE, COMMAND_PASTE},
+	{SYSTEM_TEXT_ACTION_PASTE_AND_MATCH_STYLE, COMMAND_PASTE_AND_MATCH_STYLE}, {SYSTEM_TEXT_ACTION_DELETE, COMMAND_DELETE}, {SYSTEM_TEXT_ACTION_SELECT_ALL, COMMAND_SELECT_ALL}
+};
+
+Uint32 text_get_available_actions(View *view) {
+	Uint32 actions = 0;
+	for (size_t i = 0; i < SDL_arraysize(text_actions); i++) {
+		if (view->responder->validate_command(view, text_actions[i].command, NULL) == COMMAND_ENABLED) actions |= 1u << text_actions[i].action;
+	}
+	return actions;
+}
+
+bool text_perform_action(View *view, SystemTextAction action) {
+	for (size_t i = 0; i < SDL_arraysize(text_actions); i++) {
+		if (text_actions[i].action != action) continue;
+		if (view->responder->validate_command(view, text_actions[i].command, NULL) == COMMAND_ENABLED) view->responder->perform_command(view, text_actions[i].command);
+		return true;
+	}
+	return false;
+}
+
+CommandState text_validate_search(const char *selected, MenuItem *item) {
+	bool any = false;
+	for (const char *p = selected ? selected : ""; *p && !any;) {
+		const Uint32 character = SDL_StepUTF8(&p, NULL);
+		any = character > ' ' && character != 0xA0 && character != 0x3000 && character != 0xFFFC; // 最后一个为图片等附件
+	}
+	if (item) {
+		char title[128];
+		SDL_snprintf(title, sizeof title, prefers_chinese() ? "用“%s”搜索" : "Search with %s", system_search_get_provider());
+		menu_item_set_title(item, title);
+		if (item->menu->is_context) item->hidden = !any; // 与系统相同，没有选中时不显示
+	}
+	return any ? COMMAND_ENABLED : COMMAND_DISABLED;
 }
 
 void text_close_edit_menu(const View *view) {

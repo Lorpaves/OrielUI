@@ -1,14 +1,17 @@
 #include "MenuSource.h"
+#include "TextEditing.h"
 
 static const MainMenuSource *main_source;
 // 最近弹出的菜单。关闭之后仍然保留，选择的一项要回到主循环才执行。
 static struct { Menu *menu; View *view; SDL_Window *window; bool is_context; } popped;
 static const void *chosen; // 可能已经销毁
 static bool chosen_in_popup;
+static SystemTextAction chosen_action; // 系统的文字菜单中的一项
 static Uint32 event_type;
 
 typedef enum MenuEvent {
 	MENU_EVENT_CHOOSE,
+	MENU_EVENT_CHOOSE_TEXT,
 	MENU_EVENT_CLOSE
 } MenuEvent;
 
@@ -88,6 +91,22 @@ static void choose(const void *item) {
 	push_event(MENU_EVENT_CHOOSE);
 }
 
+static void choose_text(SystemTextAction action) {
+	chosen_action = action;
+	push_event(MENU_EVENT_CHOOSE_TEXT);
+}
+
+// 输入框可能已经移除，这时放弃修改。
+static void perform_text(void) {
+	SystemTextChanges changes = chosen_action == SYSTEM_TEXT_ACTION_EDIT ? system_text_menu_take_changes() : (SystemTextChanges){0};
+	View *view = popped.menu && popped.menu->text_source && popped.view && get_popup_view() == popped.view ? popped.view : NULL;
+	if (view && (chosen_action != SYSTEM_TEXT_ACTION_EDIT || changes.edit_count)) {
+		view_set_needs_display(view);
+		popped.menu->text_source->perform(view, chosen_action, &changes);
+	}
+	system_text_changes_destroy(&changes);
+}
+
 static void close_popup(void) {
 	push_event(MENU_EVENT_CLOSE);
 }
@@ -102,6 +121,7 @@ static void finish_popup(void) {
 static bool SDLCALL handle_event(View *responder, const SDL_Event *event) {
 	if (!event_type || event->type != event_type || event->user.data1 != &event_type) return false;
 	finish_popup(); // did_close 在 action 之前调用，里面可能销毁菜单
+	if (event->user.code == MENU_EVENT_CHOOSE_TEXT) perform_text();
 	if (event->user.code != MENU_EVENT_CHOOSE) return true;
 	MenuItem *item = chosen && is_known(chosen) ? (MenuItem *)chosen : NULL;
 	chosen = NULL;
@@ -117,7 +137,7 @@ static bool SDLCALL perform_key_equivalent(View *view, const KeyPress *press) {
 
 static const SystemMenuSource *get_source(void) {
 	static const SystemMenuSource source = {
-		.update = update, .get_item = get_item, .choose = choose, .begin_tracking = menu_cancel_tracking, .tick = view_refresh_windows, .close = close_popup
+		.update = update, .get_item = get_item, .choose = choose, .begin_tracking = menu_cancel_tracking, .tick = view_refresh_windows, .close = close_popup, .choose_text = choose_text
 	};
 	if (!event_type) event_type = SDL_RegisterEvents(1);
 	view_set_main_menu_handler(perform_key_equivalent, handle_event);
@@ -135,6 +155,14 @@ bool menu_source_uses_system(void) {
 	return SDL_GetHintBoolean("CVIEW_SYSTEM_MENU", true);
 }
 
+// 选中的第一行在窗口中的范围。
+static SDL_FRect get_text_rect(View *view, float unit) {
+	SDL_FRect rect;
+	if (!view->responder->selection_anchor_rect || !view->responder->selection_anchor_rect(view, &rect)) rect = (SDL_FRect){view->x, view->y, view->width, view->height};
+	const SDL_FPoint first = view_convert_to_root(view, (SDL_FPoint){rect.x, rect.y}), last = view_convert_to_root(view, (SDL_FPoint){rect.x + rect.w, rect.y + rect.h});
+	return (SDL_FRect){first.x * unit, first.y * unit, (last.x - first.x) * unit, (last.y - first.y) * unit};
+}
+
 bool menu_source_pop_up(Menu *menu, const MenuItem *item, View *view, SDL_FPoint point, bool is_context) {
 	if (!menu_source_uses_system()) return false;
 	SDL_Window *window = view_get_window(view);
@@ -145,10 +173,20 @@ bool menu_source_pop_up(Menu *menu, const MenuItem *item, View *view, SDL_FPoint
 	popped.window = window;
 	popped.is_context = is_context;
 	menu->is_open = true;
+	SystemTextMenu text = {0};
+	const bool has_text = is_context && menu->text_source && system_text_menu_is_available() && menu->text_source->describe(view, &text);
+	if (has_text) {
+		text.rect = get_text_rect(view, unit);
+		text.font_size *= unit;
+		text.width *= unit;
+	}
 	const SystemMenuPlacement placement = {
-		.point = {point.x * unit, point.y * unit}, .item = item, .minimum_width = menu->minimum_width * unit, .is_context = is_context, .dark = view_is_dark(view)
+		.point = {point.x * unit, point.y * unit}, .item = item, .minimum_width = menu->minimum_width * unit, .is_context = is_context, .text = has_text ? &text : NULL, .dark = view_is_dark(view)
 	};
-	if (system_menu_pop_up(get_source(), window, menu, &placement)) return true;
+	const bool shown = system_menu_pop_up(get_source(), window, menu, &placement);
+	SDL_free((void *)text.text);
+	SDL_free((void *)text.selections);
+	if (shown) return true;
 	menu->is_open = false;
 	popped.menu = NULL;
 	return false;

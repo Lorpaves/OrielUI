@@ -294,3 +294,7 @@ void text_spelling_destroy(TextSpelling *spelling) {
 	SDL_free(spelling->checked.ranges);
 	SDL_free(spelling);
 }
+
+int text_spelling_get_document(const TextSpelling *spelling) {
+	return spelling->document;
+}

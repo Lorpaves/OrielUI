@@ -1,18 +1,12 @@
-#include "SystemTextService.h"
+#include "SystemSearch.h"
 
-bool system_text_service_is_available(SystemTextService service, const char *text) {
-	return service == SYSTEM_TEXT_SEARCH && text && *text;
-}
-
-const char *system_text_service_get_search_provider(void) {
+const char *system_search_get_provider(void) {
 	return "Bing";
 }
 
-void system_text_service_perform(SystemTextService service, SDL_Window *window, const char *text, SDL_FRect rect, float font_size) {
+void system_search_perform(const char *text) {
 	static const char prefix[] = "https://www.bing.com/search?q=";
 	enum { LENGTH_LIMIT = 2000 }; // 更长的网址有的浏览器不接受
-	(void)window, (void)rect, (void)font_size;
-	if (service != SYSTEM_TEXT_SEARCH) return;
 	char url[LENGTH_LIMIT + sizeof prefix];
 	size_t length = SDL_strlcpy(url, prefix, sizeof url);
 	while (*text) {

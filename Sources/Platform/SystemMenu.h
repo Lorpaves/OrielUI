@@ -1,5 +1,5 @@
 #pragma once
-#include <SDL3/SDL.h>
+#include "SystemTextMenu.h"
 
 // 系统的菜单：macOS 为 NSMenu，Windows 为 Win32 的菜单。Linux 没有，都返回 false，由 Controls/Menu.c 自己画。
 // 由 Controls/MenuSource.c 使用，应用使用 Controls/Menu.h 和 Controls/MainMenu.h。
@@ -34,6 +34,7 @@ typedef struct SystemMenuSource {
 	void (*begin_tracking)(void);     // 打开了菜单栏
 	void (*tick)(void);               // 打开时每次屏幕刷新大约调用一次，需要在这里更新和绘制
 	void (*close)(void);              // system_menu_pop_up 弹出的菜单已经关闭
+	void (*choose_text)(SystemTextAction action); // 选择了 SystemTextMenu 中的一项，同样回到主循环之后再执行
 } SystemMenuSource;
 
 // 显示在菜单栏中，最上面一级有变化时再次调用。source 为 NULL 时恢复。返回 false 时没有菜单栏，或者还没有创建。
@@ -47,6 +48,7 @@ typedef struct SystemMenuPlacement {
 	const void *item;    // 不为 NULL 时，point 为这一项的左上角，见 system_menu_can_position_item
 	float minimum_width; // 菜单至少多宽，只有 macOS 支持
 	bool is_context;     // 由右键弹出
+	const SystemTextMenu *text; // 不为 NULL 时使用系统为文字准备的菜单，只有 macOS 支持，其他系统仍然使用 menu
 	bool dark;
 } SystemMenuPlacement;
 

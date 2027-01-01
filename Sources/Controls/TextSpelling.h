@@ -13,6 +13,7 @@ bool text_spelling_update(TextSpelling *spelling, const TextContentStorage *stor
 const StringRange *text_spelling_get_words(const TextSpelling *spelling, int *count); // 从前到后
 StringRange text_spelling_get_word_at(const TextSpelling *spelling, size_t offset);   // 没有时长度为 0
 char **text_spelling_copy_guesses(const TextSpelling *spelling, const char *word, const char *language, int *count); // 都用 SDL_free 释放
+int text_spelling_get_document(const TextSpelling *spelling); // 忽略的词记在系统的哪一份里
 void text_spelling_ignore(TextSpelling *spelling, const char *word);
 void text_spelling_learn(TextSpelling *spelling, const char *word); // 所有输入框重新检查
 

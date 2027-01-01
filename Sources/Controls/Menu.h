@@ -55,6 +55,7 @@ struct Menu {
 	int references; // menu_retain 的次数
 	float minimum_width; // 弹出时至少多宽，与 NSMenu 的 minimumWidth 相同，默认为 0。Windows 的系统菜单不支持
 	MenuRole role; // 在主菜单中的用途，由系统补充内容，见 MainMenu.h
+	const struct TextMenuSource *text_source; // 由输入框设置，点右键时使用系统的文字菜单，见 TextEditing.h
 	View *view;    // 在哪个视图上弹出的。由快捷键触发时为第一响应者，没有时为窗口最外层的视图
 	bool is_context; // 点右键弹出的
 	bool is_open;

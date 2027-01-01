@@ -1,7 +1,7 @@
 #include "TextField.h"
 #include "ControlText.h"
 #include "TextEditing.h"
-#include "TextService.h"
+#include "Platform/SystemSearch.h"
 #include "Graphics/Renderer.h"
 #include "Platform/SystemFocus.h"
 #include "View/Cursor.h"
@@ -444,10 +444,9 @@ static char *create_selected(const TextField *field) {
 
 static CommandState SDLCALL validate_command(View *view, Command command, MenuItem *item) {
 	const TextField *field = TO_VIEW(view, TextField);
-	if (text_service_has_command(command)) {
-		if (hides_text(field)) return COMMAND_DISABLED;
-		char *selected = create_selected(field);
-		const CommandState state = text_service_validate(command, selected, field->length, item);
+	if (command == COMMAND_SEARCH_WEB) {
+		char *selected = hides_text(field) ? NULL : create_selected(field);
+		const CommandState state = text_validate_search(selected, item);
 		SDL_free(selected);
 		return state;
 	}
@@ -471,9 +470,9 @@ static void SDLCALL perform_command(View *view, Command command) {
 	TextField *field = TO_VIEW(view, TextField);
 	bool changed = false;
 	finish_composition(field);
-	if (text_service_has_command(command)) {
+	if (command == COMMAND_SEARCH_WEB) {
 		char *selected = create_selected(field);
-		text_service_perform(view, command, selected ? selected : field->text, field->label.font ? TTF_GetFontSize(field->label.font) : metrics[field->control_size].font_size);
+		if (selected) system_search_perform(selected);
 		SDL_free(selected);
 		return;
 	}
@@ -659,6 +658,42 @@ static SDL_SystemCursor SDLCALL cursor_for_location(View *view, SDL_FPoint locat
 }
 
 // MARK: ---Menu---
+static bool describe_menu(View *view, SystemTextMenu *menu) {
+	const TextField *field = TO_VIEW(view, TextField);
+	SystemTextRange *selection = SDL_malloc(sizeof *selection);
+	char *text = hides_text(field) ? NULL : SDL_strdup(field->text);
+	if (!selection || (!text && !hides_text(field))) {
+		SDL_free(selection);
+		SDL_free(text);
+		return false;
+	}
+	*selection = (SystemTextRange){get_start(field), get_end(field) - get_start(field)};
+	*menu = (SystemTextMenu){
+		.text = text, .selections = selection, .selection_count = 1, .actions = text_get_available_actions(view), .editable = field->enabled, .width = 100000, // 只有一行
+		.font_size = field->label.font ? TTF_GetFontSize(field->label.font) : metrics[field->control_size].font_size
+	};
+	return true;
+}
+
+static void perform_action(View *view, SystemTextAction action, const SystemTextChanges *changes) {
+	TextField *field = TO_VIEW(view, TextField);
+	if (text_perform_action(view, action) || action != SYSTEM_TEXT_ACTION_EDIT || !field->enabled || hides_text(field)) return;
+	finish_composition(field);
+	end_step(field);
+	record(field, EDIT_OTHER); // 几处修改只需要撤销一次
+	for (int i = 0; i < changes->edit_count; i++) {
+		const SystemTextEdit *edit = &changes->edits[i];
+		if (edit->range.start + edit->range.length > field->length || !replace_range(field, edit->range.start, edit->range.start + edit->range.length, edit->text)) break;
+	}
+	if (changes->selection_count) text_field_select(field, changes->selections[0].start, changes->selections[0].start + changes->selections[0].length);
+	end_step(field);
+	reset_caret(field);
+	view_set_needs_display(view);
+	send_change(field);
+}
+
+static const TextMenuSource menu_source = {.describe = describe_menu, .perform = perform_action};
+
 // 与系统相同：点在选中的文字上时保留选择，否则选中点击处的词，再弹出菜单。
 static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	TextField *field = TO_VIEW(view, TextField);
@@ -675,7 +710,7 @@ static Menu *SDLCALL menu_for_location(View *view, SDL_FPoint location) {
 	field->keeps_selection = !view->is_first_responder;
 	view_become_first_responder(view);
 	view_set_needs_display(view);
-	return view->menu ? view->menu : hides_text(field) ? text_get_secure_edit_menu() : text_get_edit_menu();
+	return view->menu ? view->menu : hides_text(field) ? text_get_secure_edit_menu(&menu_source) : text_get_edit_menu(&menu_source);
 }
 
 // 选中的文字，没有选中时为光标。

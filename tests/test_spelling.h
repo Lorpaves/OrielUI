@@ -110,7 +110,7 @@ static void test_spelling(void) {
 	const SDL_FPoint point = get_character_point(view, 9);
 	Menu *(SDLCALL *get_menu)(View *view, SDL_FPoint location) = view->base.responder->menu_for_location;
 	Menu *menu = get_menu(&view->base, point);
-	assert(SDL_strcmp(menu_item_get_title(find_menu_item(menu, 0)), "good") == 0 && find_menu_item(menu, 2)->is_separator && find_menu_item(menu, 5)->is_separator && find_menu_item(menu, 6)->command == COMMAND_LOOK_UP && has_selected(view, 8, 11));
+	assert(SDL_strcmp(menu_item_get_title(find_menu_item(menu, 0)), "good") == 0 && find_menu_item(menu, 2)->is_separator && find_menu_item(menu, 5)->is_separator && find_menu_item(menu, 6)->command == COMMAND_SEARCH_WEB && has_selected(view, 8, 11));
 	text_calls.changes = 0;
 	menu_perform_action(find_menu_item(menu, 0), &view->base);
 	assert(SDL_strncmp(text_view_get_text(view), "fix the good xa", 15) == 0 && text_calls.changes == 1 && spelling_is(view, "fix@0 xa@13 max@25"));
@@ -129,7 +129,7 @@ static void test_spelling(void) {
 	advance(&root, 400);
 	advance(&root, 10);
 	assert(SDL_strcmp(spelling_calls.learned, "box") == 0 && spelling_is(view, "xa@12 max@24"));
-	assert(get_menu(&view->base, get_character_point(view, 5))->first_item->command == COMMAND_LOOK_UP);
+	assert(get_menu(&view->base, get_character_point(view, 5))->first_item->command == COMMAND_SEARCH_WEB);
 	// 很长时只检查看得见的。
 	char *many = SDL_calloc(1, 40001);
 	for (int i = 0; i < 5000; i++) SDL_memcpy(many + i * 8, "xy a bb\n", 8);

@@ -361,13 +361,14 @@ void view_set_menu_presenter(void (SDLCALL *present)(Menu *menu, View *view, SDL
 }
 
 static bool has_menu(const View *view) {
-	return present_menu && (view->menu || (view->responder && view->responder->menu_for_location));
+	return view->menu || (view->responder && view->responder->menu_for_location);
 }
 
 static Menu *get_menu(View *view, SDL_FPoint location) {
 	if (!has_menu(view)) return NULL;
 	bool custom = view->responder && view->responder->menu_for_location;
-	return custom ? view->responder->menu_for_location(view, view_convert_from_root(view, location)) : view->menu;
+	Menu *menu = custom ? view->responder->menu_for_location(view, view_convert_from_root(view, location)) : view->menu;
+	return present_menu ? menu : NULL; // 创建第一个菜单时才设置，可能就在上面
 }
 
 static void show_menu(Menu *menu, View *view, SDL_FPoint location) {

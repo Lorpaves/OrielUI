@@ -52,7 +52,7 @@
 #include "test_column_resize.h"
 #include "test_find_bar.h"
 #include "test_spelling.h"
-#include "test_text_services.h"
+#include "test_text_menu.h"
 #include "test_clock_view.h"
 #include "test_color_pages.h"
 
@@ -379,7 +379,7 @@ void test(){
 	test_find_bar();
 	test_spelling();
 	test_spelling_random();
-	test_text_services();
+	test_text_menu();
 	test_clock_view();
 	test_date_first_mouse();
 	test_color_pencils();

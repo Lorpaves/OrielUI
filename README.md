@@ -53,6 +53,12 @@ int main(void) {
 - 用 `button_set_action` 注册动作及其上下文；`button_set_radio_group` 单独指定同一父视图中的互斥组，未设置时不分组。`window_set_delegate` 复制代理方法表。传了上下文释放函数时，每次设置都交给控件一份所有权，替换、清除或销毁时归还。避免上下文再强持有控件自身。菜单、菜单项和手势用 `menu_set_context`、`menu_item_set_context` 和 `gesture_set_context`，`event_add_local_monitor` 和 `animation_on_complete` 直接传入，规则相同，回调途中替换或销毁时等到它返回才释放。
 - 视图和窗口只能在主线程使用。其他线程用 `application_perform_on_main_thread` 回到主线程。主循环休眠时改变视图会自动唤醒它，如 macOS 上 GCD 的主队列和 Swift 的 `MainActor` 中的代码。Linux 和 Windows 的主循环不执行这两种任务，需要自己转交给上面的函数。
 
+## macOS 上的语言
+
+输入框的右键菜单等由系统提供的文字，按应用声明支持的语言显示，没有声明时为英文。在 `Info.plist` 的 `CFBundleLocalizations` 中列出，没有打包成 `.app` 的程序可以在链接时放进去，见 `Examples/Info.plist` 和 `CMakeLists.txt`。
+
+程序放在 iCloud 云盘里运行时，翻译和共享的弹出框是空的：内容由系统的扩展显示，而系统不允许扩展服务读取云盘里的程序。编译到别的文件夹就可以，如 `cmake -S . -B ~/Library/Caches/cview && cmake --build ~/Library/Caches/cview --parallel`。
+
 ## 目录
 
 ```
@@ -105,7 +111,6 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `GlassEffectView` | 液态玻璃，以及把几块融合在一起的容器。玻璃样式的按钮为 `Button` |
 | `TextField` | 单行输入框，其中有一个 `Label` |
 | `TextView` | 多行输入框，用法与 `UITextView` 和 `NSTextView` 相同，在 `ScrollView` 的基础上实现。支持富文本、列表、表格、图片和视图附件、断字、两端对齐、几处同时编辑、拖动选中的文字，可以与其他应用互相粘贴 RTF 和 HTML。表格可以拖动列宽，也可以放在另一个表格的格子里。很长时只排版看得见的部分，其余的在另一条线程测量。内容为 `TextContentStorage`，由 `TextLayoutManager` 排版 |
-| `TextService` | 输入框右键菜单中的查询、翻译、搜索和共享，由 `TextField` 和 `TextView` 使用 |
 | `TextSpelling` | 多行输入框的拼写检查：什么时候检查，以及右键菜单中的建议。由 `TextView` 使用 |
 | `FindBar` | 查找和替换，用法与 `NSTextFinder` 相同，放在 `TextView` 的上面，其中有 `SearchField`、`TextField`、`SegmentedControl` 和 `Button` |
 | `SecureTextField` | 密码框，用法与 `NSSecureTextField` 相同，在 `TextField` 的基础上实现 |
@@ -231,7 +236,8 @@ Controls → View → Graphics → Text → Platform → Foundation
 | `SystemMenu` | 系统的菜单和菜单栏，用键盘打开右键菜单的键 | `.m` | 没有，由 `Controls/Menu` 自己画 | `_windows.c` |
 | `SystemMouse` | 窗口没有激活时的第一次点击，双击的时间 | `.m` | `.c` | `.c` |
 | `SystemPanel` | 显示窗口但不激活，工具面板，应用是否激活，点击时只有输入框接收键盘 | `.m` | `.c`，Wayland 由系统决定顺序，点击总是接收键盘 | `.c`，点击总是接收键盘 |
-| `SystemTextService` | 对选中的文字查询、翻译、搜索和共享 | `.m` | `.c`，只有搜索 | `.c`，只有搜索 |
+| `SystemTextMenu` | 系统为文字准备的整份右键菜单，包括查询、翻译、共享、转换和语音 | `.m` | 没有，由 `Controls/TextEditing` 列出 | 没有，由 `Controls/TextEditing` 列出 |
+| `SystemSearch` | 在浏览器中搜索选中的文字 | `.m`，系统设置的搜索引擎 | `.c`，必应 | `.c`，必应 |
 | `SystemPopup` | 小窗口的圆角和阴影，以及带箭头的形状 | `.m` | `.c`，只有直角 | `.c`，需要 Windows 11，没有箭头 |
 | `SystemApplication` | 点击程序坞中的图标，提示音 | `.m` | 没有 | 没有 |
 | `ScrollGesture` | 触控板滚动 | `.m` | `.c` | `.c` |
